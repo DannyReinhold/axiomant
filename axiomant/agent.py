@@ -6,12 +6,14 @@ import datetime
 import json
 import os
 import platform
+import time
 from typing import Any, Callable
 
 from rich.panel import Panel
 from rich.text import Text
 
 from .config import AppConfig
+from .compaction import compact_history, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError
 from .powershell_tool import TOOL_NAME as POWERSHELL_NAME
 from .powershell_tool import TOOL_SCHEMA as POWERSHELL_TOOL
@@ -61,6 +63,8 @@ class Agent:
         self._renderer = None
         self._always_approve = False
         self._tools_unavailable = False
+        self._last_prompt_tokens: int | None = None
+        self._overflow_handled = False
 
     # ------------------------------------------------------------------ tools
 
@@ -98,23 +102,56 @@ class Agent:
         chat.model = self.cfg.llm.model
         self.store.save(chat)
 
-        api_messages: list[dict] = [{"role": "system", "content": build_system_prompt(self.cfg)}]
+        self._overflow_handled = False
+        system_prompt = build_system_prompt(self.cfg)
+        self._compact_if_needed(
+            chat, renderer, last_prompt_tokens=self._last_prompt_tokens,
+            system_prompt=system_prompt,
+        )
+
+        api_messages: list[dict] = [{"role": "system", "content": system_prompt}]
         api_messages.extend(messages_for_api(chat.messages))
         tools = self.tools()
         max_rounds = max(1, self.cfg.llm.max_tool_rounds)
+
+        # Live stats rendered in the status strip (and the idle toolbar).
+        stats: dict[str, Any] = {"rounds": max_rounds, "round": 0}
+        renderer.set_stats(stats)
 
         for _round in range(max_rounds):
             thinking_parts: list[str] = []
             text_parts: list[str] = []
             tool_calls: list[dict] = []
+            stats.update(
+                round=_round + 1, ttft=None, prompt_tokens=None,
+                completion_tokens=None, tok_s=None, tok_est=False,
+                elapsed=None, t0=time.monotonic(),
+            )
+            renderer.set_stats(stats)
+            t_stream = stats["t0"]
+            n_chars = 0
             try:
                 for kind, payload in self.client.stream_chat(api_messages, tools or None):
-                    if kind == "thinking":
+                    if kind == "ttft":
+                        stats["ttft"] = payload
+                        renderer.set_stats(stats)
+                    elif kind == "usage":
+                        stats["prompt_tokens"] = payload.get("prompt_tokens")
+                        stats["completion_tokens"] = payload.get("completion_tokens")
+                        self._last_prompt_tokens = stats["prompt_tokens"]
+                    elif kind == "thinking":
                         thinking_parts.append(payload)
                         renderer.thinking("".join(thinking_parts))
                     elif kind == "content":
                         text_parts.append(payload)
+                        n_chars += len(payload)
                         renderer.content(payload)
+                        # live token-rate estimate until real usage arrives
+                        if stats.get("ttft") is not None and not stats.get("completion_tokens"):
+                            gen = time.monotonic() - t_stream - stats["ttft"]
+                            if gen > 0.2:
+                                stats["tok_s"] = (n_chars / 4) / gen
+                                stats["tok_est"] = True
                     elif kind == "tool_calls":
                         tool_calls = payload
             except KeyboardInterrupt:
@@ -122,6 +159,18 @@ class Agent:
                 raise
             except LLMError as exc:
                 message = str(exc).lower()
+                if not self._overflow_handled and is_context_overflow(message):
+                    # The endpoint says the prompt no longer fits: compact and retry once.
+                    self._overflow_handled = True
+                    renderer.notice("[compaction] endpoint reports the context is full - compacting and retrying")
+                    if compact_history(self.cfg, chat, self.client):
+                        self.store.save(chat)
+                        self._last_prompt_tokens = None
+                        api_messages = [{"role": "system", "content": system_prompt}]
+                        api_messages.extend(messages_for_api(chat.messages))
+                        renderer.notice("[compaction] history compacted - retrying")
+                        continue
+                    renderer.notice("[compaction] compaction could not shrink the history")
                 if (
                     tools
                     and not self._tools_unavailable
@@ -133,6 +182,16 @@ class Agent:
                     renderer.notice("⚠ endpoint rejected tool calling — retrying without tools")
                     continue
                 raise
+
+            t_end = time.monotonic()
+            stats["elapsed"] = t_end - t_stream
+            ct = stats.get("completion_tokens")
+            if ct:
+                gen = stats["elapsed"] - (stats.get("ttft") or 0.0)
+                if gen > 0.05:
+                    stats["tok_s"] = ct / gen
+                    stats["tok_est"] = False
+            renderer.set_stats(stats)
 
             if not tool_calls:
                 message: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts) or None}
@@ -174,10 +233,44 @@ class Agent:
                 renderer.tool_done(panel, ok=ok)
                 self.store.save(chat)
                 renderer.checkpoint()
+
+            # Tool output may have filled the context: compact before the next round.
+            if self._compact_if_needed(
+                chat, renderer, last_prompt_tokens=stats.get("prompt_tokens"),
+                system_prompt=system_prompt,
+            ):
+                api_messages = [{"role": "system", "content": system_prompt}]
+                api_messages.extend(messages_for_api(chat.messages))
         else:
             renderer.notice(f"⚠ stopped after {max_rounds} tool rounds")
 
         self.store.save(chat)
+
+    def _compact_if_needed(
+        self, chat: Chat, renderer, last_prompt_tokens: int | None = None,
+        system_prompt: str = "",
+    ) -> bool:
+        """Compact the chat history when the context is (nearly) full."""
+        if not should_compact(
+            self.cfg, chat.messages, last_prompt_tokens, extra_text=system_prompt
+        ):
+            return False
+        renderer.notice("[compaction] context nearly full - compacting history...")
+        try:
+            ok = compact_history(self.cfg, chat, self.client)
+        except KeyboardInterrupt:
+            renderer.notice("[compaction] compaction interrupted")
+            raise
+        except Exception as exc:
+            renderer.notice(f"[compaction] compaction failed ({type(exc).__name__}) - continuing")
+            return False
+        if ok:
+            self.store.save(chat)
+            self._last_prompt_tokens = None  # stale: the history just shrank
+            renderer.notice("[compaction] history compacted into a summary")
+        else:
+            renderer.notice("[compaction] nothing to compact yet")
+        return ok
 
     def _save_partial(self, chat: Chat, thinking_parts: list[str], text_parts: list[str]) -> None:
         text = "".join(text_parts)

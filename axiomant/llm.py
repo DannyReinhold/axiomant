@@ -7,6 +7,8 @@ translated into a small event stream:
     ("thinking", str)     reasoning / chain-of-thought text
     ("content", str)      answer text
     ("tool_calls", list)  assembled tool calls (emitted once, at the end)
+    ("ttft", float)       seconds from request start to first token (prefill)
+    ("usage", dict)       token usage, when the endpoint reports it
     ("done", str)         finish reason
 """
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import time
 from typing import Any, Iterator
 
 from .config import LLMConfig
@@ -119,36 +122,59 @@ class LLMClient:
     # ---------------------------------------------------------------- streaming
 
     def stream_chat(
-        self, messages: list[dict], tools: list[dict] | None = None
+        self, messages: list[dict], tools: list[dict] | None = None,
+        model: str | None = None, max_tokens: int | None = None,
     ) -> Iterator[tuple[str, Any]]:
-        if not self.cfg.model:
+        use_model = (model or self.cfg.model or "").strip()
+        if not use_model:
             raise LLMError("no model configured — set [llm].model, --model, or AXIOMANT_MODEL")
         kwargs: dict[str, Any] = {
-            "model": self.cfg.model,
+            "model": use_model,
             "messages": messages,
             "stream": True,
         }
         if self.cfg.temperature is not None:
             kwargs["temperature"] = self.cfg.temperature
-        if self.cfg.max_tokens:
-            kwargs["max_tokens"] = self.cfg.max_tokens
+        eff_max = max_tokens if max_tokens is not None else self.cfg.max_tokens
+        if eff_max:
+            kwargs["max_tokens"] = eff_max
         if tools:
             kwargs["tools"] = tools
         if self.cfg.extra_body:
             kwargs["extra_body"] = dict(self.cfg.extra_body)
 
+        # Ask for token-usage stats; endpoints that reject the parameter
+        # get a transparent retry without it.
         try:
-            stream = self._client.chat.completions.create(**kwargs)
-        except Exception as exc:
-            raise self._wrap(exc) from exc
+            stream = self._client.chat.completions.create(
+                stream_options={"include_usage": True}, **kwargs
+            )
+        except Exception:
+            try:
+                stream = self._client.chat.completions.create(**kwargs)
+            except Exception as exc:
+                raise self._wrap(exc) from exc
 
         tool_acc: dict[int, dict] = {}
         finish: str | None = None
+        usage: dict | None = None
+        t_start = time.monotonic()
+        first_token = False
         try:
             for chunk in stream:
+                u = getattr(chunk, "usage", None)
+                if u is not None:
+                    usage = {
+                        "prompt_tokens": getattr(u, "prompt_tokens", None),
+                        "completion_tokens": getattr(u, "completion_tokens", None),
+                        "total_tokens": getattr(u, "total_tokens", None),
+                    }
                 choices = getattr(chunk, "choices", None)
                 if not choices:  # e.g. the trailing usage-only chunk
                     continue
+                if not first_token:
+                    first_token = True
+                    yield ("ttft", time.monotonic() - t_start)
                 choice = choices[0]
                 if choice.finish_reason:
                     finish = choice.finish_reason
@@ -207,6 +233,8 @@ class LLMClient:
             calls.append(acc)
         if calls:
             yield ("tool_calls", calls)
+        if usage and any(usage.values()):
+            yield ("usage", usage)
         yield ("done", finish)
 
 def probe_endpoint(base_url: str, api_key: str = "", timeout: float = 8.0) -> bool:

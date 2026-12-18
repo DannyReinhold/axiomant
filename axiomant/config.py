@@ -63,6 +63,24 @@ class UIConfig:
 
 
 @dataclass
+class CompactionConfig:
+    """Automatic context compaction: when a conversation approaches the
+    model's context window, older history is summarized into a single system
+    message so long chats keep working instead of hitting an overflow error."""
+
+    enabled: bool = True
+    threshold: float = 0.8               # trigger at this fraction of usable context
+    context_tokens: int = 0             # 0 = auto: catalog `context`, else fallback
+    fallback_context_tokens: int = 16384
+    reserve_tokens: int = 0             # 0 = auto: llm.max_tokens, else 1024
+    keep_recent: int = 12               # recent messages kept verbatim
+    min_messages: int = 8               # never compact shorter chats
+    chars_per_token: float = 4.0        # history size estimate
+    max_summary_chars: int = 4800       # cap for the generated summary
+    summarize_model: str = ""           # empty = current model
+
+
+@dataclass
 class MCPServerConfig:
     name: str
     command: str = ""
@@ -82,6 +100,7 @@ class AppConfig:
     catalog: list[ModelSpec] = field(default_factory=list)
     selected: ModelSpec | None = None
     mcp_connect_timeout: float = 45.0
+    compaction: CompactionConfig = field(default_factory=CompactionConfig)
     store_thinking: bool = True
     chat_dir: Path = field(default_factory=lambda: config_dir() / "chats")
     history_file: Path = field(default_factory=lambda: config_dir() / "history")
@@ -214,6 +233,21 @@ def load_config(args: Any = None) -> AppConfig:
         markdown=bool(ui_d.get("markdown", True)),
     )
 
+    # --- compaction ----------------------------------------------------------------
+    comp_d = data.get("compaction") or {}
+    comp = CompactionConfig(
+        enabled=bool(comp_d.get("enabled", True)),
+        threshold=float(comp_d.get("threshold", 0.8)),
+        context_tokens=int(comp_d.get("context_tokens", 0)),
+        fallback_context_tokens=int(comp_d.get("fallback_context_tokens", 16384)),
+        reserve_tokens=int(comp_d.get("reserve_tokens", 0)),
+        keep_recent=int(comp_d.get("keep_recent", 12)),
+        min_messages=int(comp_d.get("min_messages", 8)),
+        chars_per_token=float(comp_d.get("chars_per_token", 4.0)),
+        max_summary_chars=int(comp_d.get("max_summary_chars", 4800)),
+        summarize_model=str(comp_d.get("summarize_model", "")),
+    )
+
     # --- options ------------------------------------------------------------------
     opts = data.get("options") or {}
     store_thinking = bool(opts.get("store_thinking", True))
@@ -267,6 +301,7 @@ def load_config(args: Any = None) -> AppConfig:
         ui=ui,
         mcp_servers=servers,
         mcp_connect_timeout=mcp_connect_timeout,
+        compaction=comp,
         store_thinking=store_thinking,
         chat_dir=config_dir() / "chats",
         history_file=config_dir() / "history",
@@ -312,6 +347,23 @@ markdown = true                   # render assistant answers as Markdown
 [options]
 store_thinking = true             # keep thinking text in chat history (display only,
                                   #  never sent back to the API)
+
+[compaction]
+# Automatic context compaction: when a conversation approaches the model's
+# context window, older history is summarized so long chats keep working.
+# All keys are optional; the defaults shown here are the built-in ones.
+enabled = true
+threshold = 0.8                  # trigger at this fraction of the usable context
+# context_tokens = 0             # 0 = auto: the model catalog's `context` field,
+                                 #   else fallback_context_tokens below
+# fallback_context_tokens = 16384
+# reserve_tokens = 0             # tokens reserved for the reply: 0 = auto
+                                 #   (llm.max_tokens, else 1024)
+keep_recent = 12                 # recent messages kept verbatim after compaction
+min_messages = 8                 # never compact shorter chats than this
+# chars_per_token = 4.0          # history size estimate (characters per token)
+# max_summary_chars = 4800       # cap for the generated summary
+# summarize_model = ""           # model used for summarization (empty = current)
 
 # MCP servers. Repeat [[mcp.servers]] for each server.
 #

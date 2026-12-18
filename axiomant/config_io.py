@@ -66,6 +66,27 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "display thinking panels"),
     SettingSpec("ui.markdown", "ui", "markdown", "markdown", "bool",
                 "render answers as Markdown"),
+    SettingSpec("compaction.enabled", "compaction", "enabled", "enabled", "bool",
+                "auto-compact history when the context fills up"),
+    SettingSpec("compaction.threshold", "compaction", "threshold", "threshold", "float",
+                "fraction of the usable context that triggers compaction (0-1)"),
+    SettingSpec("compaction.context_tokens", "compaction", "context_tokens", "context_tokens", "int",
+                "context window in tokens (0 = auto from the model catalog)"),
+    SettingSpec("compaction.fallback_context_tokens", "compaction", "fallback_context_tokens",
+                "fallback_context_tokens", "int",
+                "context window assumed when the model's size is unknown"),
+    SettingSpec("compaction.reserve_tokens", "compaction", "reserve_tokens", "reserve_tokens", "int",
+                "tokens reserved for the reply (0 = auto: llm.max_tokens, else 1024)"),
+    SettingSpec("compaction.keep_recent", "compaction", "keep_recent", "keep_recent", "int",
+                "recent messages kept verbatim after compaction"),
+    SettingSpec("compaction.min_messages", "compaction", "min_messages", "min_messages", "int",
+                "never compact chats with fewer messages than this"),
+    SettingSpec("compaction.chars_per_token", "compaction", "chars_per_token", "chars_per_token",
+                "float", "characters per token for the history size estimate"),
+    SettingSpec("compaction.max_summary_chars", "compaction", "max_summary_chars",
+                "max_summary_chars", "int", "cap for the generated summary (characters)"),
+    SettingSpec("compaction.summarize_model", "compaction", "summarize_model", "summarize_model",
+                "str", "model used for summarization (empty = current model)"),
     SettingSpec("options.store_thinking", "options", "store_thinking", "store_thinking",
                 "bool", "keep thinking text in chat history"),
     SettingSpec("mcp.connect_timeout", "mcp", "connect_timeout", "mcp_connect_timeout",
@@ -128,6 +149,22 @@ def _validate(spec: SettingSpec, value: Any) -> None:
         raise ValueError(f"{spec.key} must be > 0")
     if spec.key == "powershell.max_output_chars" and int(value) <= 0:
         raise ValueError("powershell.max_output_chars must be > 0")
+    if spec.key == "compaction.threshold" and not 0 < float(value) <= 1:
+        raise ValueError("compaction.threshold must be in (0, 1]")
+    if spec.key == "compaction.keep_recent" and int(value) < 1:
+        raise ValueError("compaction.keep_recent must be >= 1")
+    if spec.key == "compaction.min_messages" and int(value) < 0:
+        raise ValueError("compaction.min_messages must be >= 0")
+    if spec.key == "compaction.context_tokens" and int(value) < 0:
+        raise ValueError("compaction.context_tokens must be >= 0 (0 = auto)")
+    if spec.key == "compaction.fallback_context_tokens" and int(value) <= 0:
+        raise ValueError("compaction.fallback_context_tokens must be > 0")
+    if spec.key == "compaction.reserve_tokens" and int(value) < 0:
+        raise ValueError("compaction.reserve_tokens must be >= 0 (0 = auto)")
+    if spec.key == "compaction.chars_per_token" and float(value) <= 0:
+        raise ValueError("compaction.chars_per_token must be > 0")
+    if spec.key == "compaction.max_summary_chars" and int(value) <= 0:
+        raise ValueError("compaction.max_summary_chars must be > 0")
 
 
 def _target(cfg: AppConfig, section: str) -> Any:
@@ -137,6 +174,8 @@ def _target(cfg: AppConfig, section: str) -> Any:
         return cfg.powershell
     if section == "ui":
         return cfg.ui
+    if section == "compaction":
+        return cfg.compaction
     return cfg  # options.* and mcp.* live directly on AppConfig
 
 

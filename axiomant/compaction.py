@@ -1,0 +1,285 @@
+"""Automatic context compaction for axiomant.
+
+When a conversation approaches the model's context window, older history is
+summarized into a single system message so the turn can continue instead of
+failing with a context-overflow error.
+
+How it works
+------------
+1.  The prompt size is estimated - either from the endpoint's reported
+    ``prompt_tokens`` (most accurate) or from a characters-per-token heuristic
+    over the stored messages (plus the system prompt).
+2.  When the estimate reaches ``threshold`` of the *usable* context
+    (``context_tokens - reserve_tokens``), compaction runs.
+3.  The oldest messages are cut at a user-message boundary (so no tool result
+    is ever orphaned), summarized by the LLM, and replaced by one
+    ``{"role": "system", "compacted": true}`` message. The most recent
+    ``keep_recent`` messages are kept verbatim.
+4.  If the summarization call fails, a short mechanical note replaces the
+    dropped history instead, so the context still shrinks.
+
+The context window comes from ``compaction.context_tokens`` when set, else the
+current model's ``context`` field in the model catalog, else
+``compaction.fallback_context_tokens``.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .config import AppConfig
+from .llm import LLMError
+from .storage import Chat
+
+# Rough per-message framing overhead (role, separators) in tokens.
+_PER_MESSAGE_OVERHEAD = 4
+
+# The summarization transcript is capped so the summary request itself fits
+# in the context window; the middle is dropped when it is too long.
+_TRANSCRIPT_CAP = 24000
+_TOOL_RESULT_CAP = 1500
+
+SUMMARY_SYSTEM_PROMPT = (
+    "You are a compaction assistant. You receive a transcript of an AI "
+    "assistant conversation that must be summarized because its context "
+    "window is full. Write a dense summary that lets the assistant continue "
+    "seamlessly. Keep: the user's goals and requirements, decisions and "
+    "agreements, important file paths, names, code and configuration, "
+    "commands that were run and their key results, errors encountered and "
+    "how they were resolved, and any open tasks. Omit: greetings, verbose or "
+    "repetitive tool output, and details that can be re-derived from the "
+    "machine. Be factual and third-person. Reply with the summary only."
+)
+
+# Error fragments that mean "the prompt no longer fits the context window".
+_CONTEXT_OVERFLOW_RE = re.compile(
+    r"context length|context window|maximum context|context_length_exceeded|"
+    r"prompt is too long|input is too long|too many tokens|context overflow|"
+    r"reduce the (?:prompt|length|context)"
+)
+
+
+def is_context_overflow(message: str) -> bool:
+    """True when an LLM error says the context window was exceeded."""
+    return bool(_CONTEXT_OVERFLOW_RE.search(message or ""))
+
+
+def estimate_tokens(
+    messages: list[dict], chars_per_token: float = 4.0, extra_text: str = ""
+) -> int:
+    """Heuristic token count for a message list (no tokenizer required)."""
+    cpt = max(0.5, float(chars_per_token or 4.0))
+    chars = len(extra_text or "")
+    for m in messages:
+        chars += len(str(m.get("content") or ""))
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            chars += len(str(fn.get("name") or "")) + len(str(fn.get("arguments") or ""))
+    n_msgs = len(messages) + (1 if extra_text else 0)
+    return int(chars / cpt) + _PER_MESSAGE_OVERHEAD * n_msgs
+
+
+def resolve_context_tokens(cfg: AppConfig) -> int:
+    """The context window in tokens: explicit setting, else the model catalog."""
+    c = cfg.compaction
+    if c.context_tokens > 0:
+        return c.context_tokens
+    cur = (cfg.llm.model or "").strip().lower()
+    if cur:
+        candidates = []
+        if cfg.selected is not None and cfg.selected.id.lower() == cur:
+            candidates.append(cfg.selected)
+        for m in cfg.catalog:
+            if m.enabled and (
+                m.id.lower() == cur or m.id.rsplit("/", 1)[-1].lower() == cur
+            ):
+                candidates.append(m)
+        for m in candidates:
+            if m.context > 0:
+                return m.context
+    return max(1, c.fallback_context_tokens)
+
+
+def resolve_reserve_tokens(cfg: AppConfig) -> int:
+    """Tokens to keep free for the model's reply."""
+    r = cfg.compaction.reserve_tokens
+    if r > 0:
+        return r
+    mt = cfg.llm.max_tokens
+    return mt if mt and mt > 0 else 1024
+
+
+def usable_context_tokens(cfg: AppConfig) -> int:
+    return max(1, resolve_context_tokens(cfg) - resolve_reserve_tokens(cfg))
+
+
+def should_compact(
+    cfg: AppConfig,
+    messages: list[dict],
+    last_prompt_tokens: int | None = None,
+    extra_text: str = "",
+) -> bool:
+    """True when compaction should run before the next API request.
+
+    ``last_prompt_tokens`` is the endpoint's reported prompt size from the
+    previous request; when present it is used instead of the heuristic.
+    """
+    c = cfg.compaction
+    if not c.enabled:
+        return False
+    if len(messages) < max(2, c.min_messages):
+        return False
+    trigger = usable_context_tokens(cfg) * max(0.0, min(1.0, c.threshold))
+    if trigger <= 0:
+        return False
+    if last_prompt_tokens:
+        tokens = int(last_prompt_tokens)
+    else:
+        tokens = estimate_tokens(messages, c.chars_per_token, extra_text)
+    return tokens >= trigger
+
+
+def find_cut_index(messages: list[dict], keep_recent: int) -> int:
+    """Index where the kept window starts - always on a user message.
+
+    Keeps at most ``keep_recent`` recent messages; the start is advanced to
+    the next user message so no tool result is ever orphaned (tool messages
+    only make sense together with the assistant tool-call message before
+    them). Returns 0 when there is nothing safe to cut.
+    """
+    n = len(messages)
+    keep_recent = max(1, keep_recent)
+    start = max(0, n - keep_recent)
+    while start < n and messages[start].get("role") != "user":
+        start += 1
+    if start >= n:
+        for i in range(n - 1, -1, -1):
+            if messages[i].get("role") == "user":
+                start = i
+                break
+        else:
+            return 0
+    return start
+
+
+def _clip(text: str, cap: int) -> str:
+    if len(text) <= cap:
+        return text
+    return text[:cap] + " ...[truncated]"
+
+
+def render_messages_for_summary(
+    messages: list[dict],
+    tool_result_cap: int = _TOOL_RESULT_CAP,
+    transcript_cap: int = _TRANSCRIPT_CAP,
+) -> str:
+    """Flatten messages into a transcript for the summarization prompt."""
+    lines: list[str] = []
+    for m in messages:
+        role = m.get("role")
+        if role == "system":
+            if m.get("compacted"):
+                lines.append(
+                    "PREVIOUS SUMMARY: " + _clip(str(m.get("content") or ""), tool_result_cap)
+                )
+            continue
+        if role == "user":
+            lines.append("USER: " + _clip(str(m.get("content") or ""), tool_result_cap))
+        elif role == "assistant":
+            content = str(m.get("content") or "").strip()
+            if content:
+                lines.append("ASSISTANT: " + _clip(content, tool_result_cap))
+            for call in m.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                lines.append(
+                    "TOOL CALL: " + str(fn.get("name", "?")) + " "
+                    + _clip(str(fn.get("arguments") or ""), tool_result_cap)
+                )
+        elif role == "tool":
+            lines.append("TOOL RESULT: " + _clip(str(m.get("content") or ""), tool_result_cap))
+    transcript = "\n".join(lines)
+    if len(transcript) > transcript_cap:
+        head = transcript_cap // 3
+        tail = transcript_cap - head
+        transcript = (
+            transcript[:head]
+            + "\n...[middle of the transcript omitted]...\n"
+            + transcript[-tail:]
+        )
+    return transcript
+
+
+def summarize_with_llm(cfg: AppConfig, client, old_messages: list[dict]) -> str | None:
+    """Ask the model to summarize the old history. None when it fails."""
+    c = cfg.compaction
+    transcript = render_messages_for_summary(old_messages)
+    if not transcript.strip():
+        return None
+    prompt = [
+        {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+        {"role": "user", "content": "Transcript to summarize:\n\n" + transcript},
+    ]
+    max_tokens = max(256, c.max_summary_chars // 4)
+    parts: list[str] = []
+    try:
+        for kind, payload in client.stream_chat(
+            prompt,
+            None,
+            model=(c.summarize_model or "").strip() or None,
+            max_tokens=max_tokens,
+        ):
+            if kind == "content":
+                parts.append(payload)
+    except LLMError:
+        return None
+    text = "".join(parts).strip()
+    if not text:
+        return None
+    if len(text) > c.max_summary_chars:
+        text = text[: c.max_summary_chars].rstrip() + " ...[summary truncated]"
+    return text
+
+
+def mechanical_summary(old_messages: list[dict]) -> str:
+    """Fallback when the LLM summarization fails: a short note + the first ask."""
+    n = len(old_messages)
+    first_user = ""
+    for m in old_messages:
+        if m.get("role") == "user":
+            first_user = str(m.get("content") or "").strip()
+            break
+    note = (
+        f"[compaction] The earlier part of this conversation ({n} messages) was "
+        "replaced automatically because the context limit was reached; live "
+        "summarization was unavailable."
+    )
+    if first_user:
+        note += "\nOriginal first request: " + first_user.splitlines()[0][:200]
+    return note
+
+
+def compact_history(cfg: AppConfig, chat: Chat, client) -> bool:
+    """Compact the chat in place. Returns True when something was replaced."""
+    c = cfg.compaction
+    messages = chat.messages
+    cut = find_cut_index(messages, c.keep_recent)
+    if cut <= 0:
+        return False
+    if cut == 1 and messages[0].get("role") == "system" and messages[0].get("compacted"):
+        return False  # only a previous summary would be re-summarized
+    old = messages[:cut]
+    kept = messages[cut:]
+    summary = summarize_with_llm(cfg, client, old)
+    if summary is None:
+        summary = mechanical_summary(old)
+        # keep any earlier summary so nothing is lost on repeated failures
+        if messages[0].get("role") == "system" and messages[0].get("compacted"):
+            summary = str(messages[0].get("content") or "") + "\n\n" + summary
+    summary_msg: dict[str, Any] = {
+        "role": "system",
+        "content": summary,
+        "compacted": True,
+    }
+    chat.messages = [summary_msg] + kept
+    return True

@@ -13,7 +13,7 @@
 #      base_url           OpenAI-compatible endpoint (include /v1)
 #      api_key            literal key (avoid committing keys - prefer api_key_env)
 #      api_key_env        name of the environment variable holding the key
-#      context            context window in tokens (used later for autocompaction)
+#      context            context window in tokens (used for autocompaction)
 #      max_output         default max tokens per response (0 = server default)
 #      supports_tools     true/false - can the model call tools?
 #      supports_thinking  true/false - does the model emit reasoning text?
