@@ -3,7 +3,7 @@
 **Axiomant** is a rich terminal AI assistant for any OpenAI-compatible LLM
 endpoint. It gives you multi-turn chat history, clearly separated *thinking*
 and *answer* panels, and lets the model drive your machine through a built-in
-**PowerShell tool** — plus any number of **MCP servers**.
+**shell tool** (PowerShell on Windows, bash on macOS/Linux) — plus any number of **MCP servers**.
 
 ```
  ❯ list my network adapters
@@ -39,12 +39,12 @@ and *answer* panels, and lets the model drive your machine through a built-in
 - **Thinking is a first-class citizen** — reasoning content streams into its
   own `🧠 thinking` panel, visually distinct (dim italic) from the `🤖
   answer`, and can be stored in history or hidden (`/thinking off`).
-- **PowerShell tool calling** — the model executes PowerShell commands on
+- **Shell tool calling** — the model executes shell commands on
   your machine and reads the output; commands run non-interactively with a
   configurable timeout and an optional confirmation prompt.
 - **MCP server support** — connect stdio or streamable-HTTP MCP servers, including authenticated
   remote servers via custom ``headers`` and ``${VAR}`` environment expansion;
-  their tools are merged with the PowerShell tool and exposed to the model
+  their tools are merged with the shell tool and exposed to the model
   automatically.
 - **Chat management** — chats persist as JSON under `~/.axiomant/chats/`,
   with create / rename / delete / resume / search / export (JSON or Markdown),
@@ -68,7 +68,7 @@ pip install -e .
 python -m axiomant --help
 ```
 
-Requires Python ≥ 3.10 and (on Windows) PowerShell. Optional MCP support needs
+Requires Python ≥ 3.10 and a shell (PowerShell on Windows, bash/zsh on macOS/Linux). Optional MCP support needs
 the `mcp` package — included in the default install above.
 
 ## Quick start
@@ -217,25 +217,34 @@ min_messages = 8           # never compact shorter chats
 /compact
 ```
 
-## The PowerShell tool
+## The shell tool
 
-When `[powershell].enabled` is true, the model sees a `powershell` tool and
-can execute commands on your machine:
+Axiomant adapts to your platform: on Windows the model gets a `powershell`
+tool, on macOS/Linux a `bash` tool (configurable to `zsh`, `sh`, `pwsh`, ...).
+When `[shell].enabled` is true, the model can execute commands on your machine:
 
-```
+```text
  you:      what's listening on my ports?
- model →   powershell({"command": "Get-NetTCPConnection -State Listen | Select LocalPort, OwningProcess"})
+ model ->  powershell({"command": "Get-NetTCPConnection -State Listen | Select LocalPort, OwningProcess"})
 ```
+
+(on macOS/Linux the same question arrives as a `bash` tool call with the
+equivalent command, e.g. `lsof -iTCP -sTCP:LISTEN -n -P`.)
 
 Safety & behaviour:
 
-- commands run as `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command …`
-- default timeout 120 s (per-call override in the tool schema, or `[powershell].timeout`)
-- stdout/stderr captured and fed back to the model (truncated to `[powershell].max_output_chars`)
-- **confirmation**: set `[powershell].confirm = true` (or `--confirm`) to approve
+- Windows: commands run as `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ...`
+- macOS/Linux: commands run as `bash -lc ...` (login shell, so your profile's
+  PATH is set up); `sh`/`dash` use plain `-c`, and a missing `bash` falls back
+  to `sh`
+- default timeout 120 s (per-call override in the tool schema, or `[shell].timeout`)
+- stdout/stderr captured and fed back to the model (truncated to `[shell].max_output_chars`)
+- **confirmation**: set `[shell].confirm = true` (or `--confirm`) to approve
   each command interactively (`y` / `n` / `a` for always / `q`), or use `--yes`
   to skip prompts entirely
-- works on Windows PowerShell 5.1 and PowerShell 7 (`shell = "pwsh"`)
+- Windows PowerShell 5.1 and PowerShell 7 (`command = "pwsh"`) are both
+  supported; on macOS/Linux a `powershell` setting is routed to `pwsh`
+- the old `[powershell]` config section is still accepted; `[shell]` wins
 
 ## MCP servers
 
@@ -256,7 +265,7 @@ url = "http://localhost:8000/mcp"
 
 Axiomant connects at startup (in parallel, on a dedicated background thread so
 the UI never blocks), lists each server's tools, and exposes them to the model
-as `mcp_<server>_<tool>` functions alongside `powershell`. Tool failures and
+as `mcp_<server>_<tool>` functions alongside the shell tool. Tool failures and
 server disconnects are reported to the model instead of crashing the turn.
 
 Inspect what you'd get with `axiomant tools`.
@@ -273,7 +282,7 @@ preserved):
 /config list                   # every settable key with its current value
 /config get llm.temperature    # one value
 /config set llm.temperature 0.9
-/config set powershell.confirm true
+/config set shell.confirm true
 
 /config mcp                    # MCP servers + connection status
 /config mcp add                # guided wizard: add, test and save a server
@@ -353,7 +362,8 @@ axiomant/
   ui.py               interactive loop, streaming renderer, panels
   agent.py            tool-calling loop (LLM <-> tools)
   llm.py              OpenAI-compatible streaming client (reasoning-aware)
-  powershell_tool.py  built-in PowerShell tool
+  shell_tool.py       built-in shell tool (PowerShell on Windows, bash elsewhere)
+  powershell_tool.py  backwards-compatible wrapper around the shell tool
   mcp_manager.py      MCP server connections (stdio + HTTP), tool registry
   config.py           TOML config with CLI/env/file precedence
   storage.py          chat persistence (JSON), resolution, markdown export

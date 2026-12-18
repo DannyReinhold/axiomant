@@ -1,4 +1,4 @@
-"""Unit tests for storage, config, powershell tool and mcp helpers.
+"""Unit tests for storage, config, shell tool and mcp helpers.
 
 Run with:  python -m pytest   (or .venv/Scripts/python -m pytest)
 No LLM or network required.
@@ -31,7 +31,7 @@ def test_config_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("AXIOMANT_API_KEY", "")
     cfg = load_config(type("A", (), {})())
     assert cfg.llm.base_url.startswith("http")
-    assert isinstance(cfg.powershell.confirm, bool)
+    assert isinstance(cfg.shell.confirm, bool)
 
 
 def test_config_file_precedence(tmp_path, monkeypatch):
@@ -197,6 +197,80 @@ def test_powershell_truncation():
     res = run_powershell("'x' * 50000", max_output_chars=100)
     assert res["truncated"]
     assert len(res["stdout"]) < 1000
+
+
+# ---------------------------------------------------------------- shell tool
+
+
+def test_shell_tool_name_and_schema():
+    from axiomant.shell_tool import build_tool_schema, default_shell, tool_name
+
+    expected = "powershell" if sys.platform == "win32" else "bash"
+    assert default_shell() == expected
+    assert tool_name("") == expected
+    assert tool_name("pwsh") == "powershell"
+    assert tool_name("zsh") == "zsh"
+    schema = build_tool_schema("")
+    assert schema["function"]["name"] == expected
+    assert "command" in schema["function"]["parameters"]["properties"]
+
+
+def test_run_shell_argv_dispatch(monkeypatch):
+    import axiomant.shell_tool as st
+
+    captured: list[list[str]] = []
+
+    class FakeProc:
+        returncode = 0
+        stdout = b"ok"
+        stderr = b""
+
+    def fake_run(argv, **kwargs):
+        captured.append(list(argv))
+        return FakeProc()
+
+    monkeypatch.setattr(st.subprocess, "run", fake_run)
+    res = st.run_shell("echo hi", shell="bash")
+    assert captured[-1][:2] == ["bash", "-lc"]
+    assert res["ok"] and res["stdout"] == "ok"
+    res = st.run_shell("Get-Date", shell="powershell")
+    assert captured[-1][0] in ("powershell", "pwsh")
+    assert "-Command" in captured[-1]
+    st.run_shell("x")  # empty shell -> platform default
+    assert captured[-1][0] == st.default_shell()
+
+
+def test_run_shell_missing_binary(monkeypatch):
+    import axiomant.shell_tool as st
+
+    def boom(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(st.subprocess, "run", boom)
+    res = st.run_shell("x", shell="definitely-not-a-shell")
+    assert not res["ok"]
+    assert "shell not found" in res["error"]
+
+
+def test_config_shell_section_and_legacy_alias(tmp_path, monkeypatch):
+    monkeypatch.setenv("AXIOMANT_HOME", str(tmp_path / "home"))
+    args = type("A", (), {"config": None})()
+    f = tmp_path / "c.toml"
+    f.write_text('[shell]\ncommand = "zsh"\ntimeout = 30\n', encoding="utf-8")
+    args.config = str(f)
+    cfg = load_config(args)
+    assert cfg.shell.shell == "zsh"
+    assert cfg.shell.timeout == 30.0
+    # legacy [powershell] section is still accepted; [shell] wins per key
+    f.write_text(
+        '[powershell]\nshell = "pwsh"\nenabled = false\ntimeout = 5\n'
+        '[shell]\ntimeout = 99\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(args)
+    assert cfg.shell.shell == "pwsh"
+    assert cfg.shell.enabled is False
+    assert cfg.shell.timeout == 99.0
 
 
 # ---------------------------------------------------------------- mcp helpers
