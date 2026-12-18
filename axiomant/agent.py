@@ -76,6 +76,20 @@ class Agent:
             out.extend(self.mcp.openai_tools)
         return out
 
+    def reset_chat_state(self) -> None:
+        """Forget per-conversation state when the UI switches to another chat.
+
+        ``_last_prompt_tokens`` is the endpoint-reported prompt size of the
+        previous conversation; carrying it into a fresh chat would make that
+        chat look nearly full and trigger pointless compaction.
+        ``_tools_unavailable`` and ``_overflow_handled`` are per-conversation
+        fallback flags for the same reason. The UI calls this on ``/new``,
+        ``/use`` and model switches.
+        """
+        self._last_prompt_tokens = None
+        self._tools_unavailable = False
+        self._overflow_handled = False
+
     # ------------------------------------------------------------------- run
 
     def run(self, user_text: str, renderer) -> None:
@@ -171,9 +185,12 @@ class Agent:
                         renderer.notice("[compaction] history compacted - retrying")
                         continue
                     renderer.notice("[compaction] compaction could not shrink the history")
+                # A context-overflow error (often HTTP 400) is not a tool-call
+                # rejection: retrying without tools cannot fix a full context.
                 if (
                     tools
                     and not self._tools_unavailable
+                    and not is_context_overflow(message)
                     and ("tool" in message or "function" in message or "400" in message)
                 ):
                     # The endpoint may not accept tools — retry once without them.

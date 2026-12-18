@@ -706,6 +706,9 @@ class InteractiveApp:
             self.chat = self.store.draft(self.cfg.llm.model)
             if rest:
                 self.chat.title = rest[:60]
+            if self.agent is not None:
+                # fresh chat: drop token/tool state from the previous conversation
+                self.agent.reset_chat_state()
             self.console.print(f"[dim]new chat started:[/] [bold]{self.chat.title}[/]")
             self._print_chat_header()
         elif cmd == "/chats":
@@ -721,6 +724,9 @@ class InteractiveApp:
                     chat = None
                 if chat:
                     self.chat = chat
+                    if self.agent is not None:
+                        # different conversation: drop stale per-chat state
+                        self.agent.reset_chat_state()
                     self.console.print(
                         f"[dim]switched to[/] [bold]{chat.title}[/] "
                         f"[dim]({len(chat.messages)} messages)[/]"
@@ -978,6 +984,8 @@ class InteractiveApp:
         self.client = LLMClient(self.cfg.llm)
         if self.agent is not None:
             self.agent.client = self.client
+            # token stats and tool-fallback flags belong to the old endpoint
+            self.agent.reset_chat_state()
         with self.console.status("[dim]checking reachability\u2026[/]"):
             reachable = probe_endpoint(self.cfg.llm.base_url, self.cfg.llm.api_key)
         if reachable:
@@ -1169,6 +1177,8 @@ class InteractiveApp:
             return
         if self.agent is not None:
             self.agent.client = self.client
+            # endpoint/key changes invalidate stale per-chat state
+            self.agent.reset_chat_state()
 
     # -- /config mcp ---------------------------------------------------------------
 
