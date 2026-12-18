@@ -345,3 +345,104 @@ def test_agent_overflow_compacts_and_retries(tmp_path):
     assert chat.messages[-1]["content"] == "ok"
     # only 3 API calls: overflow, summarize, retry
     assert agent.client.calls == 3
+
+
+# ------------------------------------------------- regression: chat-switch state leak
+
+
+def test_reset_chat_state_clears_per_chat_flags():
+    from axiomant.agent import Agent
+    agent = Agent(AppConfig(), None, None)
+    agent._last_prompt_tokens = 123456
+    agent._tools_unavailable = True
+    agent._overflow_handled = True
+    agent.reset_chat_state()
+    assert agent._last_prompt_tokens is None
+    assert agent._tools_unavailable is False
+    assert agent._overflow_handled is False
+
+
+def test_can_compact():
+    assert compaction.can_compact(make_chat(4).messages, 12)
+    # no user message -> nothing safe to cut
+    assert not compaction.can_compact([{"role": "assistant", "content": "x"}], 5)
+    # only a previous summary would be left to re-summarize -> refuse
+    only_summary = [
+        {"role": "system", "content": "OLD", "compacted": True},
+        {"role": "user", "content": "q"},
+    ]
+    assert not compaction.can_compact(only_summary, 12)
+
+
+def test_should_compact_quiet_when_nothing_to_compact():
+    # past min_messages and over the trigger, but the only cut point would
+    # leave just the previous summary -> no compaction, and no announcement
+    cfg = cfg_with(context_tokens=1000, reserve_tokens=0, threshold=0.5, min_messages=2)
+    msgs = [
+        {"role": "system", "content": "OLD SUMMARY", "compacted": True},
+        {"role": "user", "content": "q" * 4000},
+        {"role": "assistant", "content": "a"},
+    ]
+    assert compaction.estimate_tokens(msgs) > 500  # over the trigger...
+    assert not compaction.should_compact(cfg, msgs)  # ...but nothing compactable
+
+
+class AlwaysOverflowClient:
+    """Raises a context-overflow (HTTP 400) error on every call."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def stream_chat(self, messages, tools=None, model=None, max_tokens=None):
+        self.calls += 1
+        raise LLMError("400: context length exceeded")
+
+
+class ToolRejectThenOkClient:
+    """Rejects tool calls on the first call, succeeds on the retry."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def stream_chat(self, messages, tools=None, model=None, max_tokens=None):
+        self.calls += 1
+        if self.calls == 1 and tools:
+            raise LLMError("400: tools are not supported by this endpoint")
+        yield ("content", "ok")
+
+
+def test_agent_overflow_not_mistaken_for_tool_rejection(tmp_path):
+    from axiomant.agent import Agent
+    cfg = AppConfig()
+    cfg.compaction.context_tokens = 100000  # trigger far away: no pre-turn compaction
+    cfg.compaction.min_messages = 2
+    store = ChatStore(tmp_path / "chats")
+    chat = store.draft("m")
+    chat.messages.append({"role": "user", "content": "q"})
+    agent = Agent(cfg, store, AlwaysOverflowClient())
+    agent.chat = chat
+    r = StubRenderer()
+    with pytest.raises(LLMError):
+        agent.run("final question", r)
+    assert any("endpoint reports the context is full" in n for n in r.notices)
+    assert any("could not shrink" in n for n in r.notices)
+    # the overflow error must NOT be reported as a tool-call rejection
+    assert not any("tool" in n.lower() for n in r.notices)
+    # one call only: retrying without tools cannot fix a full context
+    assert agent.client.calls == 1
+
+
+def test_agent_tool_rejection_still_retries_without_tools(tmp_path):
+    from axiomant.agent import Agent
+    cfg = AppConfig()
+    cfg.compaction.context_tokens = 100000
+    cfg.compaction.min_messages = 2
+    store = ChatStore(tmp_path / "chats")
+    chat = store.draft("m")
+    agent = Agent(cfg, store, ToolRejectThenOkClient())
+    agent.chat = chat
+    r = StubRenderer()
+    agent.run("q", r)
+    assert any("retrying without tools" in n for n in r.notices)
+    assert agent.client.calls == 2
+    assert chat.messages[-1]["role"] == "assistant"

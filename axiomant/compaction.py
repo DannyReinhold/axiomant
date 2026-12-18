@@ -130,6 +130,8 @@ def should_compact(
         return False
     if len(messages) < max(2, c.min_messages):
         return False
+    if not can_compact(messages, c.keep_recent):
+        return False  # compact_history would refuse - do not announce it
     trigger = usable_context_tokens(cfg) * max(0.0, min(1.0, c.threshold))
     if trigger <= 0:
         return False
@@ -161,6 +163,22 @@ def find_cut_index(messages: list[dict], keep_recent: int) -> int:
         else:
             return 0
     return start
+
+
+def can_compact(messages: list[dict], keep_recent: int) -> bool:
+    """True when ``compact_history`` would actually replace something.
+
+    Mirrors the refusal conditions in ``compact_history``: there must be a
+    safe cut point (a user message, so no tool result is orphaned), and the
+    cut must not leave only a previous summary to re-summarize. Callers use
+    this to avoid announcing compaction when there is nothing to compact.
+    """
+    cut = find_cut_index(messages, keep_recent)
+    if cut <= 0:
+        return False
+    if cut == 1 and messages[0].get("role") == "system" and messages[0].get("compacted"):
+        return False
+    return True
 
 
 def _clip(text: str, cap: int) -> str:

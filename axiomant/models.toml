@@ -29,14 +29,15 @@
 # =============================================================================
 
 # --- Local -------------------------------------------------------------------
-# The llama.cpp server currently serving this machine (Axiomant's own model).
+# The local polystrata (strata engine) server currently serving this machine
+# (Axiomant's own model), configured with a 131072-token context window.
 
 [[models]]
 id = "qwen4-35b-a3b-ud-iq4_xs"
 provider = "local"
-name = "Qwen4 35B-A3B (local llama.cpp)"
+name = "Qwen4 35B-A3B (local polystrata)"
 base_url = "http://localhost:8081/v1"
-context = 32768
+context = 131072
 supports_tools = true
 supports_thinking = true
 tags = ["local", "qwen", "moe"]
