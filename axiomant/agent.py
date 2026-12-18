@@ -1,0 +1,307 @@
+"""The agent loop: stream from the LLM, execute tool calls, repeat."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import platform
+from typing import Any, Callable
+
+from rich.panel import Panel
+from rich.text import Text
+
+from .config import AppConfig
+from .llm import LLMClient, LLMError
+from .powershell_tool import TOOL_NAME as POWERSHELL_NAME
+from .powershell_tool import TOOL_SCHEMA as POWERSHELL_TOOL
+from .powershell_tool import format_for_model, run_powershell
+from .storage import Chat, messages_for_api
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are Axiomant, an AI assistant embedded in the user's terminal on their machine. "
+    "You help with coding, system administration and general tasks. "
+    "When a tool can answer better than your knowledge (current state of the machine, "
+    "running processes, installed software, file contents), use it instead of guessing. "
+    "Prefer short, direct answers. Use the powershell tool for anything involving the "
+    "local system. PowerShell commands run non-interactively: never wait for input, "
+    "avoid commands that require confirmation, and prefer -Force/-Yes/-Confirm:$false "
+    "flags where appropriate."
+)
+
+
+def build_system_prompt(cfg: AppConfig) -> str:
+    base = cfg.llm.system_prompt.strip() or DEFAULT_SYSTEM_PROMPT
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    env = (
+        f"Environment: {platform.system()} {platform.release()} ({platform.machine()}), "
+        f"shell: {cfg.powershell.shell}, working directory: {os.getcwd()}, "
+        f"current date: {now}."
+    )
+    return f"{base}\n\n{env}"
+
+
+class Agent:
+    """Drives one conversation turn: LLM stream <-> tool execution."""
+
+    def __init__(
+        self,
+        cfg: AppConfig,
+        store,
+        client: LLMClient,
+        mcp=None,
+        confirm_fn: Callable[[str], str] | None = None,
+    ):
+        self.cfg = cfg
+        self.store = store
+        self.client = client
+        self.mcp = mcp
+        self.confirm_fn = confirm_fn
+        self.chat: Chat | None = None
+        self._renderer = None
+        self._always_approve = False
+        self._tools_unavailable = False
+
+    # ------------------------------------------------------------------ tools
+
+    def tools(self) -> list[dict]:
+        out: list[dict] = []
+        if self.cfg.powershell.enabled:
+            out.append(POWERSHELL_TOOL)
+        if self.mcp is not None:
+            out.extend(self.mcp.openai_tools)
+        return out
+
+    # ------------------------------------------------------------------- run
+
+    def run(self, user_text: str, renderer) -> None:
+        if self.chat is None:
+            raise RuntimeError("no chat set on agent")
+        self._renderer = renderer
+        try:
+            self._run_turn(user_text)
+        finally:
+            self._renderer = None
+
+    # ------------------------------------------------------------- internals
+
+    def _run_turn(self, user_text: str) -> None:
+        chat = self.chat
+        assert chat is not None
+        renderer = self._renderer
+        assert renderer is not None
+
+        chat.messages.append({"role": "user", "content": user_text})
+        if not chat.title or chat.title == "untitled":
+            first = user_text.strip().splitlines()[0] if user_text.strip() else "untitled"
+            chat.title = first[:48]
+        chat.model = self.cfg.llm.model
+        self.store.save(chat)
+
+        api_messages: list[dict] = [{"role": "system", "content": build_system_prompt(self.cfg)}]
+        api_messages.extend(messages_for_api(chat.messages))
+        tools = self.tools()
+        max_rounds = max(1, self.cfg.llm.max_tool_rounds)
+
+        for _round in range(max_rounds):
+            thinking_parts: list[str] = []
+            text_parts: list[str] = []
+            tool_calls: list[dict] = []
+            try:
+                for kind, payload in self.client.stream_chat(api_messages, tools or None):
+                    if kind == "thinking":
+                        thinking_parts.append(payload)
+                        renderer.thinking("".join(thinking_parts))
+                    elif kind == "content":
+                        text_parts.append(payload)
+                        renderer.content(payload)
+                    elif kind == "tool_calls":
+                        tool_calls = payload
+            except KeyboardInterrupt:
+                self._save_partial(chat, thinking_parts, text_parts)
+                raise
+            except LLMError as exc:
+                message = str(exc).lower()
+                if (
+                    tools
+                    and not self._tools_unavailable
+                    and ("tool" in message or "function" in message or "400" in message)
+                ):
+                    # The endpoint may not accept tools — retry once without them.
+                    self._tools_unavailable = True
+                    tools = []
+                    renderer.notice("⚠ endpoint rejected tool calling — retrying without tools")
+                    continue
+                raise
+
+            if not tool_calls:
+                message: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts) or None}
+                if thinking_parts and self.cfg.store_thinking:
+                    message["thinking"] = "".join(thinking_parts)
+                chat.messages.append(message)
+                return
+
+            # The model wants to call tools: persist its message, then run each call.
+            assistant_message: dict[str, Any] = {
+                "role": "assistant",
+                "content": "".join(text_parts) or None,
+                "tool_calls": [
+                    {
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["function"]["name"],
+                            "arguments": call["function"]["arguments"],
+                        },
+                    }
+                    for call in tool_calls
+                ],
+            }
+            if thinking_parts and self.cfg.store_thinking:
+                assistant_message["thinking"] = "".join(thinking_parts)
+            chat.messages.append(assistant_message)
+            api_messages.append(assistant_message)
+            renderer.commit()
+            self.store.save(chat)
+
+            for call in tool_calls:
+                name = call["function"]["name"]
+                raw_args = call["function"].get("arguments") or "{}"
+                result_text, panel, ok = self._execute_tool(name, raw_args)
+                tool_message = {"role": "tool", "tool_call_id": call["id"], "content": result_text}
+                chat.messages.append(tool_message)
+                api_messages.append(tool_message)
+                renderer.tool_done(panel, ok=ok)
+                self.store.save(chat)
+                renderer.checkpoint()
+        else:
+            renderer.notice(f"⚠ stopped after {max_rounds} tool rounds")
+
+        self.store.save(chat)
+
+    def _save_partial(self, chat: Chat, thinking_parts: list[str], text_parts: list[str]) -> None:
+        text = "".join(text_parts)
+        thinking = "".join(thinking_parts)
+        if not text.strip() and not thinking:
+            return
+        message: dict[str, Any] = {"role": "assistant", "content": text or None, "interrupted": True}
+        if thinking and self.cfg.store_thinking:
+            message["thinking"] = thinking
+        chat.messages.append(message)
+        self.store.save(chat)
+
+    def _execute_tool(self, name: str, raw_args: str) -> tuple[str, Panel, bool]:
+        renderer = self._renderer
+        assert renderer is not None
+
+        # -- built-in PowerShell tool -----------------------------------------
+        if name == POWERSHELL_NAME:
+            if not self.cfg.powershell.enabled:
+                return (
+                    "ERROR: the powershell tool is disabled in the configuration.",
+                    Panel(Text("powershell tool disabled", style="red"), title="❌ powershell",
+                          border_style="red", title_align="left"),
+                    False,
+                )
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be a JSON object")
+            except (json.JSONDecodeError, ValueError) as exc:
+                body = Text.assemble(("invalid arguments:\n", "red"), (raw_args, "dim"))
+                return (
+                    f"ERROR: invalid arguments: {exc}",
+                    Panel(body, title="❌ powershell", border_style="red", title_align="left"),
+                    False,
+                )
+            command = str(args.get("command", "")).strip()
+            if not command:
+                return (
+                    "ERROR: no command provided.",
+                    Panel(Text("(empty command)", style="red"), title="❌ powershell",
+                          border_style="red", title_align="left"),
+                    False,
+                )
+            try:
+                timeout = float(args.get("timeout") or self.cfg.powershell.timeout)
+            except (TypeError, ValueError):
+                timeout = self.cfg.powershell.timeout
+
+            if self.cfg.powershell.confirm and not self._always_approve:
+                decision = self.confirm_fn(command) if self.confirm_fn else "no"
+                if decision == "always":
+                    self._always_approve = True
+                elif decision != "yes":
+                    body = Text.assemble(
+                        (f"$ {command}\n\n", "bold yellow"),
+                        ("not executed — user declined", "dim"),
+                    )
+                    return (
+                        "User declined to run this command. Ask the user before trying again, "
+                        "or suggest an alternative.",
+                        Panel(body, title="⛔ powershell (declined)", border_style="yellow",
+                              title_align="left"),
+                        False,
+                    )
+
+            renderer.tool_start(f"powershell: {command[:70]}")
+            result = run_powershell(
+                command,
+                shell=self.cfg.powershell.shell,
+                timeout=timeout,
+                max_output_chars=self.cfg.powershell.max_output_chars,
+                cwd=self.cfg.powershell.working_dir or None,
+            )
+            ok = bool(result.get("ok"))
+            if result.get("error"):
+                body = Text(result["error"], style="red")
+            else:
+                body = Text.assemble(
+                    (f"$ {command}\n\n", "bold yellow"),
+                    (result.get("stdout") or "", ""),
+                    (result.get("stderr") or "", "red"),
+                )
+            title = "✅ powershell" if ok else "❌ powershell"
+            border = "green" if ok else "red"
+            return (
+                format_for_model(result),
+                Panel(body, title=title, border_style=border, title_align="left"),
+                ok,
+            )
+
+        # -- MCP tools -----------------------------------------------------------
+        if self.mcp is not None and name in self.mcp.tool_map:
+            server_name, tool_name = self.mcp.tool_map[name]
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict):
+                    args = {}
+            except json.JSONDecodeError:
+                args = {}
+            renderer.tool_start(f"mcp: {server_name}.{tool_name}")
+            output = self.mcp.call(name, args)
+            ok = not output.startswith("ERROR")
+            try:
+                pretty_args = json.dumps(args, ensure_ascii=False)
+            except Exception:
+                pretty_args = raw_args
+            body = Text.assemble(
+                (f"{server_name}.{tool_name} {pretty_args}\n\n", "bold magenta"),
+                (output, ""),
+            )
+            title = f"🔌 {name}" if ok else f"❌ {name}"
+            border = "magenta" if ok else "red"
+            return output, Panel(body, title=title, border_style=border, title_align="left"), ok
+
+        # -- unknown ------------------------------------------------------------------
+        available = "powershell" if self.cfg.powershell.enabled else ""
+        if self.mcp:
+            available = (available + ", " if available else "") + "mcp tools"
+        message = f"ERROR: unknown tool {name!r}. Available: {available or 'none'}."
+        panel = Panel(
+            Text(f"unknown tool: {name}", style="red"),
+            title=f"❌ {name}",
+            border_style="red",
+            title_align="left",
+        )
+        return message, panel, False

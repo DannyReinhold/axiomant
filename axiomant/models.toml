@@ -1,0 +1,201 @@
+# =============================================================================
+#  Axiomant model catalog
+# =============================================================================
+#  This file lists the models you can switch to with:
+#      /models                 - show this catalog in chat
+#      /model <id|name|#>      - switch to a model (becomes the default)
+#      axiomant model <id>     - same, from the command line
+#
+#  Each entry is a [[models]] table. Fields:
+#      id                 (required) model id sent to the API
+#      provider           free-form label, e.g. "local", "openrouter"
+#      name               human-friendly name shown in /models
+#      base_url           OpenAI-compatible endpoint (include /v1)
+#      api_key            literal key (avoid committing keys - prefer api_key_env)
+#      api_key_env        name of the environment variable holding the key
+#      context            context window in tokens (used later for autocompaction)
+#      max_output         default max tokens per response (0 = server default)
+#      supports_tools     true/false - can the model call tools?
+#      supports_thinking  true/false - does the model emit reasoning text?
+#      temperature        per-model sampling override (optional)
+#      max_tokens         per-model output cap (optional)
+#      extra_body         provider-specific request fields (optional)
+#      tags               free-form labels for filtering/completion
+#      cost_in/cost_out   USD per 1M tokens, informational only
+#      notes              anything worth remembering
+#
+#  Tip: copy this file to ~/.axiomant/models.toml and edit your copy -
+#  entries there override/extend the bundled ones (same id wins).
+# =============================================================================
+
+# --- Local -------------------------------------------------------------------
+# The llama.cpp server currently serving this machine (Axiomant's own model).
+
+[[models]]
+id = "qwen4-35b-a3b-ud-iq4_xs"
+provider = "local"
+name = "Qwen4 35B-A3B (local llama.cpp)"
+base_url = "http://localhost:8081/v1"
+context = 32768
+supports_tools = true
+supports_thinking = true
+tags = ["local", "qwen", "moe"]
+notes = "Default model on this machine; no API key needed."
+
+# More local servers - uncomment / edit to match your setup:
+#
+# [[models]]
+# id = "lmstudio"
+# provider = "local"
+# name = "LM Studio"
+# base_url = "http://localhost:12345/v1"
+# context = 8192
+# tags = ["local"]
+#
+# [[models]]
+# id = "ollama"
+# provider = "local"
+# name = "Ollama"
+# base_url = "http://localhost:11434/v1"
+# context = 8192
+# tags = ["local"]
+
+# --- OpenRouter ---------------------------------------------------------------
+# Set the OPENROUTER_API_KEY environment variable (or api_key below).
+# https://openrouter.ai/models - ids are "provider/model".
+# Context figures and prices are typical values; verify at openrouter.ai.
+
+[[models]]
+id = "openai/gpt-4o"
+provider = "openrouter"
+name = "GPT-4o"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 128000
+max_output = 16384
+supports_tools = true
+tags = ["openrouter", "openai", "vision"]
+cost_in = 2.50
+cost_out = 10.00
+
+[[models]]
+id = "openai/gpt-4o-mini"
+provider = "openrouter"
+name = "GPT-4o mini"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 128000
+max_output = 16384
+supports_tools = true
+tags = ["openrouter", "openai", "cheap", "vision"]
+cost_in = 0.15
+cost_out = 0.60
+
+[[models]]
+id = "openai/o4-mini"
+provider = "openrouter"
+name = "o4-mini (reasoning)"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 200000
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "openai", "reasoning"]
+
+[[models]]
+id = "anthropic/claude-3.5-sonnet"
+provider = "openrouter"
+name = "Claude 3.5 Sonnet"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 200000
+max_output = 8192
+supports_tools = true
+tags = ["openrouter", "anthropic", "vision"]
+cost_in = 3.00
+cost_out = 15.00
+
+[[models]]
+id = "anthropic/claude-3.7-sonnet"
+provider = "openrouter"
+name = "Claude 3.7 Sonnet (hybrid reasoning)"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 200000
+max_output = 64000
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "anthropic", "reasoning", "vision"]
+
+[[models]]
+id = "google/gemini-2.0-flash-001"
+provider = "openrouter"
+name = "Gemini 2.0 Flash"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 1000000
+supports_tools = true
+tags = ["openrouter", "google", "cheap", "vision", "long-context"]
+
+[[models]]
+id = "google/gemini-2.5-pro"
+provider = "openrouter"
+name = "Gemini 2.5 Pro"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 1000000
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "google", "reasoning", "vision", "long-context"]
+
+[[models]]
+id = "meta-llama/llama-3.3-70b-instruct"
+provider = "openrouter"
+name = "Llama 3.3 70B Instruct"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 131072
+supports_tools = true
+tags = ["openrouter", "meta", "open-weights"]
+
+[[models]]
+id = "deepseek/deepseek-chat"
+provider = "openrouter"
+name = "DeepSeek V3 Chat"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 64000
+supports_tools = true
+tags = ["openrouter", "deepseek", "cheap"]
+
+[[models]]
+id = "deepseek/deepseek-r1"
+provider = "openrouter"
+name = "DeepSeek R1 (reasoning)"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 64000
+supports_thinking = true
+tags = ["openrouter", "deepseek", "reasoning", "cheap"]
+
+[[models]]
+id = "qwen/qwq-32b"
+provider = "openrouter"
+name = "QwQ 32B (reasoning)"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 32768
+supports_thinking = true
+tags = ["openrouter", "qwen", "reasoning"]
+
+# --- Direct providers (optional) ----------------------------------------------
+#
+# [[models]]
+# id = "gpt-4o"
+# provider = "openai"
+# name = "GPT-4o (direct)"
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# context = 128000
+# supports_tools = true
+# tags = ["openai", "vision"]

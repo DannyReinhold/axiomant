@@ -1,0 +1,63 @@
+# Axiomant configuration
+# ----------------------
+# Copy to ~/.axiomant/config.toml (or: axiomant init) and edit.
+# Values here are overridden by environment variables and CLI flags.
+#
+# Precedence (highest wins): CLI flags  >  environment  >  this file  >  defaults.
+#
+# Most settings can also be changed inside a session with /config (no restart,
+# written back to this file automatically).
+
+[llm]
+# Any OpenAI-compatible endpoint (base URL must include /v1):
+#   LM Studio     http://localhost:12345/v1
+#   llama.cpp     http://localhost:8081/v1
+#   Ollama        http://localhost:11434/v1
+#   vLLM          http://localhost:8000/v1
+#   OpenRouter    https://openrouter.ai/api/v1   (+ api_key)
+#   OpenAI        https://api.openai.com/v1     (+ api_key)
+base_url = "http://localhost:12345/v1"
+model = ""                  # empty = use the first model the endpoint reports
+#
+# Prefer the model catalog instead? See axiomant/models.toml (copy it to
+# ~/.axiomant/models.toml to customize), then pick a model with /model <id>
+# in chat or `axiomant model <id>`. A reachable choice becomes your default.
+api_key = ""                # empty = no auth (local servers); falls back to OPENAI_API_KEY
+temperature = 0.6
+max_tokens = 0              # 0 = server default
+request_timeout = 300       # seconds for the whole streaming request
+max_tool_rounds = 30        # safety limit on tool-call rounds per turn
+system_prompt = """You are Axiomant, an AI assistant embedded in the user's terminal on their machine."""
+# Extra request fields merged into every completion request (provider extensions):
+extra_body = { reasoning_effort = "high" }
+
+[powershell]
+enabled = true
+shell = "powershell"        # or "pwsh" (PowerShell 7+)
+timeout = 120               # seconds per command
+confirm = false             # true = ask before every command
+max_output_chars = 8000
+# working_dir = "C:\\some\\dir"   # default: current working directory
+
+[ui]
+markdown = true
+show_thinking = true
+store_thinking = true       # keep thinking text in chat history files
+
+# MCP servers — uncomment and adjust, or just run `/config mcp add` in
+# a session for a guided wizard (explains both types, defaults to http,
+# and turns a pasted API key into an Authorization: Bearer header).
+# Each entry needs either:
+#   command + args  (a stdio server, launched as a subprocess)
+#   url             (a streamable-HTTP server)
+#   headers         (optional, for remote servers that require auth)
+[[mcp.servers]]
+name = "example"
+# command = "npx"
+# args = ["-y", "some-mcp-server"]
+# env = { API_KEY = "..." }
+url = "http://localhost:3000/mcp"
+# headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }   # ${VAR} expands from env
+# enabled = true
+
+# Chat history: JSON files under ~/.axiomant/chats/ (set AXIOMANT_HOME to relocate).

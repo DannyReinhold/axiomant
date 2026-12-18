@@ -1,0 +1,338 @@
+"""Configuration loading for axiomant.
+
+Config is TOML. Precedence (highest first): CLI flags > environment variables >
+config file > built-in defaults.
+
+The config file lives at ``~/.axiomant/config.toml`` (override the directory
+with the ``AXIOMANT_HOME`` environment variable, or pass ``--config``).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .catalog import ModelSpec, load_catalog, load_selected_id, resolve_model
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    import tomli as tomllib  # type: ignore
+
+APP_NAME = "axiomant"
+
+
+def config_dir() -> Path:
+    """Directory for config, chats and history. Override with AXIOMANT_HOME."""
+    env = os.environ.get("AXIOMANT_HOME")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".axiomant"
+
+
+@dataclass
+class LLMConfig:
+    base_url: str = "http://localhost:12345/v1"
+    api_key: str = ""
+    model: str = ""
+    temperature: float | None = 0.7
+    max_tokens: int | None = None
+    system_prompt: str = ""
+    extra_body: dict[str, Any] = field(default_factory=dict)
+    request_timeout: float = 600.0
+    max_tool_rounds: int = 12
+
+
+@dataclass
+class PowerShellConfig:
+    enabled: bool = True
+    shell: str = "powershell"
+    confirm: bool = False
+    timeout: float = 120.0
+    working_dir: str = ""
+    max_output_chars: int = 8000
+
+
+@dataclass
+class UIConfig:
+    show_thinking: bool = True
+    markdown: bool = True
+
+
+@dataclass
+class MCPServerConfig:
+    name: str
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    enabled: bool = True
+
+
+@dataclass
+class AppConfig:
+    llm: LLMConfig = field(default_factory=LLMConfig)
+    powershell: PowerShellConfig = field(default_factory=PowerShellConfig)
+    ui: UIConfig = field(default_factory=UIConfig)
+    mcp_servers: list[MCPServerConfig] = field(default_factory=list)
+    catalog: list[ModelSpec] = field(default_factory=list)
+    selected: ModelSpec | None = None
+    mcp_connect_timeout: float = 45.0
+    store_thinking: bool = True
+    chat_dir: Path = field(default_factory=lambda: config_dir() / "chats")
+    history_file: Path = field(default_factory=lambda: config_dir() / "history")
+    config_path: Path = field(default_factory=lambda: config_dir() / "config.toml")
+
+
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_env(value: str) -> str:
+    """Expand ``${VAR}`` references against the environment.
+
+    Applied to MCP server string fields (command / args / env / url / headers)
+    so secrets stay out of the config file, e.g.::
+
+        headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
+
+    Unset variables are left untouched (envsubst behaviour), so a missing token
+    stays visible instead of silently becoming an empty string.
+    """
+    return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), value)
+
+
+def load_config(args: Any = None) -> AppConfig:
+    """Build the effective configuration from file + environment + CLI flags."""
+    cfg_path: Path
+    cli_config = getattr(args, "config", None)
+    if cli_config:
+        cfg_path = Path(cli_config).expanduser()
+    else:
+        cfg_path = config_dir() / "config.toml"
+
+    data: dict[str, Any] = {}
+    if cfg_path.is_file():
+        try:
+            raw = cfg_path.read_bytes()
+            if raw.startswith(b"\xef\xbb\xbf"):  # strip UTF-8 BOM (Windows editors)
+                raw = raw[3:]
+            data = tomllib.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"could not parse config {cfg_path}: {exc}") from exc
+
+    # --- model catalog + selected default ----------------------------------
+    catalog = load_catalog()
+    selected: ModelSpec | None = None
+    _sel_id = load_selected_id()
+    if _sel_id:
+        try:
+            selected = resolve_model(catalog, _sel_id)
+        except ValueError:
+            selected = None
+
+    # --- LLM -----------------------------------------------------------------
+    llm_d = data.get("llm") or {}
+    llm = LLMConfig(
+        base_url=str(llm_d.get("base_url", LLMConfig.base_url)),
+        api_key=str(llm_d.get("api_key", "")),
+        model=str(llm_d.get("model", "")),
+        temperature=llm_d.get("temperature", 0.7),
+        max_tokens=llm_d.get("max_tokens"),
+        system_prompt=str(llm_d.get("system_prompt", "")),
+        extra_body=dict(llm_d.get("extra_body") or {}),
+        request_timeout=float(llm_d.get("request_timeout", 600.0)),
+        max_tool_rounds=int(llm_d.get("max_tool_rounds", 12)),
+    )
+    # A model chosen via /model (state.toml) becomes the default, overriding the
+    # [llm] section. CLI flags and environment variables still win (below).
+    if selected is not None:
+        if selected.base_url:
+            llm.base_url = selected.base_url
+        if selected.id:
+            llm.model = selected.id
+        _key = selected.resolve_api_key()
+        if _key:
+            llm.api_key = _key
+        if selected.temperature is not None:
+            llm.temperature = selected.temperature
+        if selected.max_tokens:
+            llm.max_tokens = selected.max_tokens
+        if selected.extra_body:
+            llm.extra_body = dict(selected.extra_body)
+
+    env_base = os.environ.get("AXIOMANT_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+    if env_base:
+        llm.base_url = env_base
+    env_key = os.environ.get("AXIOMANT_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if env_key:
+        llm.api_key = env_key
+    if os.environ.get("AXIOMANT_MODEL"):
+        llm.model = os.environ["AXIOMANT_MODEL"]
+    if args is not None:
+        if getattr(args, "base_url", None):
+            llm.base_url = args.base_url
+        if getattr(args, "api_key", None):
+            llm.api_key = args.api_key
+        if getattr(args, "model", None):
+            llm.model = args.model
+        if getattr(args, "system", None):
+            llm.system_prompt = args.system
+    if not llm.base_url.startswith(("http://", "https://")):
+        raise ValueError(
+            f"invalid llm.base_url {llm.base_url!r} — must start with http:// or https:// "
+            "(include /v1 for OpenAI-compatible servers)"
+        )
+
+    # --- PowerShell -----------------------------------------------------------
+    ps_d = data.get("powershell") or {}
+    ps = PowerShellConfig(
+        enabled=bool(ps_d.get("enabled", True)),
+        shell=str(ps_d.get("shell", "powershell")),
+        confirm=bool(ps_d.get("confirm", False)),
+        timeout=float(ps_d.get("timeout", 120.0)),
+        working_dir=str(ps_d.get("working_dir", "")),
+        max_output_chars=int(ps_d.get("max_output_chars", 8000)),
+    )
+    if args is not None:
+        if getattr(args, "yes", False):
+            ps.confirm = False
+        if getattr(args, "confirm", False):
+            ps.confirm = True
+        if getattr(args, "no_powershell", False):
+            ps.enabled = False
+        if getattr(args, "ps_timeout", None):
+            ps.timeout = float(args.ps_timeout)
+
+    # --- UI ---------------------------------------------------------------------
+    ui_d = data.get("ui") or {}
+    ui = UIConfig(
+        show_thinking=bool(ui_d.get("show_thinking", True)),
+        markdown=bool(ui_d.get("markdown", True)),
+    )
+
+    # --- options ------------------------------------------------------------------
+    opts = data.get("options") or {}
+    store_thinking = bool(opts.get("store_thinking", True))
+
+    # --- MCP ------------------------------------------------------------------------
+    servers: list[MCPServerConfig] = []
+    mcp_connect_timeout = 45.0
+    mcp_raw = data.get("mcp", {})
+    entries: list[Any] = []
+    if isinstance(mcp_raw, dict):
+        entries = list(mcp_raw.get("servers") or [])
+        if mcp_raw.get("connect_timeout") is not None:
+            mcp_connect_timeout = float(mcp_raw["connect_timeout"])
+    elif isinstance(mcp_raw, list):
+        entries = list(mcp_raw)
+    # Back-compat: older configs (and the shipped example) used a top-level
+    # [[mcp_servers]] array-of-tables, which the [mcp] table above ignores.
+    if not entries:
+        legacy = data.get("mcp_servers")
+        if isinstance(legacy, list):
+            entries = legacy
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or f"server{i + 1}")
+        servers.append(
+            MCPServerConfig(
+                name=name,
+                command=_expand_env(str(entry.get("command", ""))),
+                args=[_expand_env(str(a)) for a in (entry.get("args") or [])],
+                env={
+                    str(k): _expand_env(str(v))
+                    for k, v in (entry.get("env") or {}).items()
+                },
+                url=_expand_env(str(entry.get("url", ""))),
+                headers={
+                    str(k): _expand_env(str(v))
+                    for k, v in (entry.get("headers") or {}).items()
+                },
+                enabled=bool(entry.get("enabled", True)),
+            )
+        )
+    if args is not None and getattr(args, "no_mcp", False):
+        servers = []
+
+    return AppConfig(
+        llm=llm,
+        catalog=catalog,
+        selected=selected,
+        powershell=ps,
+        ui=ui,
+        mcp_servers=servers,
+        mcp_connect_timeout=mcp_connect_timeout,
+        store_thinking=store_thinking,
+        chat_dir=config_dir() / "chats",
+        history_file=config_dir() / "history",
+        config_path=cfg_path,
+    )
+
+
+SAMPLE_CONFIG = """\
+# axiomant configuration
+# Location: ~/.axiomant/config.toml  (or pass --config path/to/file.toml)
+# Precedence: CLI flags > environment variables > this file > defaults.
+# Most settings can also be changed inside a session with /config (no restart).
+#
+# Models live in a catalog, not here: see the bundled axiomant/models.toml.
+# Copy it to ~/.axiomant/models.toml to customize, then pick one with
+# /model <id> in chat or `axiomant model <id>`. The choice is saved as default.
+
+[llm]
+# Any OpenAI-compatible endpoint. For most servers include /v1 in the URL.
+base_url = "http://localhost:12345/v1"
+# api_key = "sk-..."              # or set AXIOMANT_API_KEY / OPENAI_API_KEY
+model = ""                        # empty = first model reported by the endpoint
+temperature = 0.7
+# max_tokens = 4096
+# system_prompt = "You are a helpful assistant."
+# request_timeout = 600           # seconds
+# max_tool_rounds = 12            # tool-call rounds per user message
+# Provider-specific parameters merged into every request:
+# extra_body = { reasoning_effort = "high" }
+
+[powershell]
+enabled = true
+shell = "powershell"              # or "pwsh" for PowerShell 7+
+confirm = false                   # ask before running LLM-proposed commands
+timeout = 120                     # seconds per command
+# working_dir = "C:/src/myproject"
+max_output_chars = 8000           # per-stream cap for command output
+
+[ui]
+show_thinking = true              # display the model's thinking/reasoning
+markdown = true                   # render assistant answers as Markdown
+
+[options]
+store_thinking = true             # keep thinking text in chat history (display only,
+                                  #  never sent back to the API)
+
+# MCP servers. Repeat [[mcp.servers]] for each server.
+#
+# Stdio server (launched as a subprocess):
+# [[mcp.servers]]
+# name = "filesystem"
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/me/Documents"]
+# env = {}
+#
+# Streamable-HTTP server:
+# [[mcp.servers]]
+# name = "remote"
+# url = "http://localhost:3000/mcp"
+#
+# Remote servers that require authentication: add a headers table. ${VAR} is
+# expanded from the environment, so the token itself stays out of this file:
+# [[mcp.servers]]
+# name = "github"
+# url = "https://api.githubcopilot.com/mcp/"
+# headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
+#
+# connect_timeout = 45            # seconds to wait for each server at startup
+"""

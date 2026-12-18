@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "axiomant"
+version = "0.1.0"
+description = "Rich terminal AI assistant: chat management, visible thinking, PowerShell tool calling and MCP server support"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["llm", "ai", "chat", "mcp", "powershell", "openai", "terminal", "rich"]
+dependencies = [
+    "openai>=1.40",
+    "rich>=13.7",
+    "prompt-toolkit>=3.0.43",
+    "mcp>=1.8",
+    "tomli>=2.0; python_version<'3.11'",
+]
+
+[project.scripts]
+axiomant = "axiomant.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+include = ["axiomant*"]
+
+[tool.setuptools.package-data]
+axiomant = ["models.toml"]

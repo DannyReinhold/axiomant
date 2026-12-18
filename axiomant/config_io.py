@@ -1,0 +1,269 @@
+"""In-session configuration for axiomant.
+
+Most of the config file can be changed from inside an interactive session
+with ``/config`` instead of hand-editing ``~/.axiomant/config.toml``.
+Every change is
+
+1. applied to the running ``AppConfig`` immediately (live activation), and
+2. written back to the config file with a comment-preserving line editor
+   (see :mod:`axiomant.toml_edit`).
+
+This module holds the schema (``SETTINGS``), value coercion/validation and
+the persistence helpers for both plain settings and ``[[mcp.servers]]``
+entries.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .config import AppConfig, MCPServerConfig
+from .toml_edit import TomlEditor
+
+
+@dataclass(frozen=True)
+class SettingSpec:
+    key: str        # canonical /config name, e.g. "llm.temperature"
+    section: str    # TOML table, e.g. "llm"
+    toml_key: str   # key inside that table, e.g. "temperature"
+    attr: str       # attribute on the target object, e.g. "temperature"
+    kind: str       # "str" | "bool" | "int" | "float"
+    help: str
+
+
+SETTINGS: tuple[SettingSpec, ...] = (
+    SettingSpec("llm.base_url", "llm", "base_url", "base_url", "str",
+                "OpenAI-compatible endpoint URL (include /v1)"),
+    SettingSpec("llm.model", "llm", "model", "model", "str",
+                "model id sent to the API (empty = endpoint default)"),
+    SettingSpec("llm.api_key", "llm", "api_key", "api_key", "str",
+                "API key (environment variables are safer for secrets)"),
+    SettingSpec("llm.temperature", "llm", "temperature", "temperature", "float",
+                "sampling temperature"),
+    SettingSpec("llm.max_tokens", "llm", "max_tokens", "max_tokens", "int",
+                "max response tokens (0 = server default)"),
+    SettingSpec("llm.request_timeout", "llm", "request_timeout", "request_timeout", "float",
+                "seconds for a whole streaming request"),
+    SettingSpec("llm.max_tool_rounds", "llm", "max_tool_rounds", "max_tool_rounds", "int",
+                "tool-call rounds per user message"),
+    SettingSpec("llm.system_prompt", "llm", "system_prompt", "system_prompt", "str",
+                "system prompt"),
+    SettingSpec("powershell.enabled", "powershell", "enabled", "enabled", "bool",
+                "enable the powershell tool"),
+    SettingSpec("powershell.shell", "powershell", "shell", "shell", "str",
+                "powershell or pwsh"),
+    SettingSpec("powershell.confirm", "powershell", "confirm", "confirm", "bool",
+                "ask before running model-proposed commands"),
+    SettingSpec("powershell.timeout", "powershell", "timeout", "timeout", "float",
+                "seconds per command"),
+    SettingSpec("powershell.working_dir", "powershell", "working_dir", "working_dir", "str",
+                "working directory for commands (empty = cwd)"),
+    SettingSpec("powershell.max_output_chars", "powershell", "max_output_chars",
+                "max_output_chars", "int", "output cap per command"),
+    SettingSpec("ui.show_thinking", "ui", "show_thinking", "show_thinking", "bool",
+                "display thinking panels"),
+    SettingSpec("ui.markdown", "ui", "markdown", "markdown", "bool",
+                "render answers as Markdown"),
+    SettingSpec("options.store_thinking", "options", "store_thinking", "store_thinking",
+                "bool", "keep thinking text in chat history"),
+    SettingSpec("mcp.connect_timeout", "mcp", "connect_timeout", "mcp_connect_timeout",
+                "float", "seconds to wait for each MCP server at startup"),
+)
+
+_BY_KEY = {s.key: s for s in SETTINGS}
+
+_TRUE = {"true", "1", "yes", "on"}
+_FALSE = {"false", "0", "no", "off"}
+
+
+def find_setting(key: str) -> SettingSpec | None:
+    return _BY_KEY.get(key.strip().lower())
+
+
+def setting_keys() -> list[str]:
+    return [s.key for s in SETTINGS]
+
+
+def coerce(spec: SettingSpec, raw: str) -> Any:
+    """Convert user input to the setting's type; ValueError on bad input."""
+    raw = raw.strip()
+    if spec.kind == "bool":
+        low = raw.lower()
+        if low in _TRUE:
+            return True
+        if low in _FALSE:
+            return False
+        raise ValueError(f"{spec.key} expects true/false (got {raw!r})")
+    if spec.kind == "int":
+        try:
+            return int(raw)
+        except ValueError:
+            raise ValueError(f"{spec.key} expects a whole number (got {raw!r})") from None
+    if spec.kind == "float":
+        try:
+            return float(raw)
+        except ValueError:
+            raise ValueError(f"{spec.key} expects a number (got {raw!r})") from None
+    return raw
+
+
+def _validate(spec: SettingSpec, value: Any) -> None:
+    if spec.key == "llm.base_url" and not str(value).startswith(("http://", "https://")):
+        raise ValueError(
+            "llm.base_url must start with http:// or https:// "
+            "(include /v1 for OpenAI-compatible servers)"
+        )
+    if spec.key == "powershell.shell" and str(value).lower() not in ("powershell", "pwsh"):
+        raise ValueError("powershell.shell must be 'powershell' or 'pwsh'")
+    if spec.key == "llm.temperature" and float(value) < 0:
+        raise ValueError("llm.temperature must be >= 0")
+    if spec.key == "llm.max_tokens" and int(value) < 0:
+        raise ValueError("llm.max_tokens must be >= 0 (0 = server default)")
+    if spec.key == "llm.max_tool_rounds" and int(value) < 1:
+        raise ValueError("llm.max_tool_rounds must be >= 1")
+    if spec.key in ("llm.request_timeout", "powershell.timeout", "mcp.connect_timeout") \
+            and float(value) <= 0:
+        raise ValueError(f"{spec.key} must be > 0")
+    if spec.key == "powershell.max_output_chars" and int(value) <= 0:
+        raise ValueError("powershell.max_output_chars must be > 0")
+
+
+def _target(cfg: AppConfig, section: str) -> Any:
+    if section == "llm":
+        return cfg.llm
+    if section == "powershell":
+        return cfg.powershell
+    if section == "ui":
+        return cfg.ui
+    return cfg  # options.* and mcp.* live directly on AppConfig
+
+
+def get_setting(cfg: AppConfig, key: str) -> Any:
+    spec = find_setting(key)
+    if spec is None:
+        raise ValueError(f"unknown setting {key!r} - see /config list")
+    return getattr(_target(cfg, spec.section), spec.attr)
+
+
+def apply_setting(cfg: AppConfig, key: str, raw: str) -> Any:
+    """Validate, coerce and apply one setting to the live config. Returns value."""
+    spec = find_setting(key)
+    if spec is None:
+        raise ValueError(f"unknown setting {key!r} - see /config list")
+    value = coerce(spec, raw)
+    _validate(spec, value)
+    setattr(_target(cfg, spec.section), spec.attr, value)
+    return value
+
+
+# -- persistence --------------------------------------------------------------------
+
+
+def save_setting(path: Path, spec: SettingSpec, value: Any) -> None:
+    """Write one setting into the config file, preserving comments elsewhere."""
+    editor = TomlEditor(_read_text(path))
+    editor.set_key(spec.section, spec.toml_key, serialize_value(value))
+    _write(path, editor.text())
+
+
+def serialize_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    return toml_str(str(value))
+
+
+def toml_str(s: str) -> str:
+    """A TOML basic string literal with proper escaping."""
+    out = ['"']
+    for ch in s:
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ord(ch) < 0x20:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def toml_list(items: list[str]) -> str:
+    return "[" + ", ".join(toml_str(i) for i in items) + "]"
+
+
+def _bare_key(key: str) -> str:
+    if key and all(c.isalnum() or c in "_-" for c in key):
+        return key
+    return toml_str(key)
+
+
+def toml_inline_table(d: dict[str, str]) -> str:
+    return "{" + ", ".join(f"{_bare_key(k)} = {toml_str(str(v))}" for k, v in d.items()) + "}"
+
+
+# -- MCP servers ----------------------------------------------------------------------
+
+
+def add_mcp_server_to_file(path: Path, server: MCPServerConfig) -> None:
+    """Append a ``[[mcp.servers]]`` block for ``server`` (values are written as given)."""
+    fields = [("name", toml_str(server.name))]
+    if server.command:
+        fields.append(("command", toml_str(server.command)))
+    if server.args:
+        fields.append(("args", toml_list(server.args)))
+    if server.env:
+        fields.append(("env", toml_inline_table(server.env)))
+    if server.url:
+        fields.append(("url", toml_str(server.url)))
+    if server.headers:
+        fields.append(("headers", toml_inline_table(server.headers)))
+    fields.append(("enabled", "true" if server.enabled else "false"))
+    editor = TomlEditor(_read_text(path))
+    editor.append_array_table("mcp.servers", fields)
+    _write(path, editor.text())
+
+
+def remove_mcp_server_from_file(path: Path, name: str) -> bool:
+    editor = TomlEditor(_read_text(path))
+    removed = editor.remove_array_table("mcp.servers", "name", name)
+    if removed:
+        _write(path, editor.text())
+    return removed
+
+
+def set_mcp_server_enabled(path: Path, name: str, enabled: bool) -> bool:
+    editor = TomlEditor(_read_text(path))
+    changed = editor.set_in_array_table(
+        "mcp.servers", "enabled", "true" if enabled else "false", "name", name
+    )
+    if changed:
+        _write(path, editor.text())
+    return changed
+
+
+def _read_text(path: Path) -> str:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return ""
+    if raw.startswith(b"\xef\xbb\xbf"):  # strip UTF-8 BOM (Windows editors)
+        raw = raw[3:]
+    return raw.decode("utf-8")
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
