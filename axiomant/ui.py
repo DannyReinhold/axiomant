@@ -38,6 +38,7 @@ from .catalog import (
     resolve_model,
     save_selected_id,
 )
+from .compaction import compact_history
 from .llm import LLMClient, LLMError, probe_endpoint
 from .mcp_manager import MCPManager
 from .storage import Chat, ChatStore, chat_to_markdown
@@ -330,6 +331,12 @@ def print_chat_transcript(
                         title_align="left",
                     )
                 )
+        elif role == "system":
+            if msg.get("compacted"):
+                console.print(
+                    Panel(Text(str(msg.get("content", ""))), title="[compaction] context summary",
+                          border_style="bright_black", title_align="left")
+                )
         elif role == "tool":
             content = str(msg.get("content", ""))
             if len(content) > 1200:
@@ -363,7 +370,7 @@ class SlashCompleter(Completer):
     COMMANDS = [
         "/help", "/new", "/chats", "/use", "/rename", "/delete", "/history",
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
-        "/clear", "/quit", "/exit", "/config",
+        "/clear", "/quit", "/exit", "/config", "/compact",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -763,6 +770,8 @@ class InteractiveApp:
             )
         elif cmd == "/tools":
             self._print_tools()
+        elif cmd == "/compact":
+            self._compact_now()
         elif cmd == "/config":
             self._config_command(rest)
         elif cmd == "/clear":
@@ -787,6 +796,7 @@ class InteractiveApp:
             ("/thinking [on|off]", "toggle thinking display"),
             ("/tools", "list tools the model can call"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
+            ("/compact", "summarize old history to free up context"),
             ("/clear", "clear the screen"),
             ("/quit", "leave (also Ctrl+D)"),
         ]
@@ -985,6 +995,36 @@ class InteractiveApp:
 
     # -- cleanup ---------------------------------------------------------------
     # -- in-session configuration -----------------------------------------------
+
+    def _compact_now(self) -> None:
+        """Manually compact the current chat (/compact)."""
+        chat = self.chat
+        if chat is None or not chat.messages:
+            self.console.print("[dim]nothing to compact[/]")
+            return
+        if not self.cfg.compaction.enabled:
+            self.console.print(
+                "[yellow]compaction is disabled - enable it with "
+                "/config set compaction.enabled true[/]"
+            )
+            return
+        with self.console.status("[dim]summarizing old history...[/]"):
+            try:
+                ok = compact_history(self.cfg, chat, self.client)
+            except Exception as exc:
+                self.console.print(f"[red]compaction failed:[/] {type(exc).__name__}: {exc}")
+                ok = False
+        if ok:
+            self.store.save(chat)
+            self.console.print(
+                f"[green]compacted[/] - {len(chat.messages)} messages remain "
+                "[dim](summary + recent history)[/]"
+            )
+        else:
+            self.console.print(
+                "[yellow]nothing to compact yet - the chat fits inside the "
+                "keep_recent window[/]"
+            )
 
     def _config_command(self, rest: str) -> None:
         tokens = rest.split(maxsplit=1)

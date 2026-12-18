@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .config import AppConfig
+from .compaction import compact_history, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError
 from .powershell_tool import TOOL_NAME as POWERSHELL_NAME
 from .powershell_tool import TOOL_SCHEMA as POWERSHELL_TOOL
@@ -62,6 +63,8 @@ class Agent:
         self._renderer = None
         self._always_approve = False
         self._tools_unavailable = False
+        self._last_prompt_tokens: int | None = None
+        self._overflow_handled = False
 
     # ------------------------------------------------------------------ tools
 
@@ -99,7 +102,14 @@ class Agent:
         chat.model = self.cfg.llm.model
         self.store.save(chat)
 
-        api_messages: list[dict] = [{"role": "system", "content": build_system_prompt(self.cfg)}]
+        self._overflow_handled = False
+        system_prompt = build_system_prompt(self.cfg)
+        self._compact_if_needed(
+            chat, renderer, last_prompt_tokens=self._last_prompt_tokens,
+            system_prompt=system_prompt,
+        )
+
+        api_messages: list[dict] = [{"role": "system", "content": system_prompt}]
         api_messages.extend(messages_for_api(chat.messages))
         tools = self.tools()
         max_rounds = max(1, self.cfg.llm.max_tool_rounds)
@@ -128,6 +138,7 @@ class Agent:
                     elif kind == "usage":
                         stats["prompt_tokens"] = payload.get("prompt_tokens")
                         stats["completion_tokens"] = payload.get("completion_tokens")
+                        self._last_prompt_tokens = stats["prompt_tokens"]
                     elif kind == "thinking":
                         thinking_parts.append(payload)
                         renderer.thinking("".join(thinking_parts))
@@ -148,6 +159,18 @@ class Agent:
                 raise
             except LLMError as exc:
                 message = str(exc).lower()
+                if not self._overflow_handled and is_context_overflow(message):
+                    # The endpoint says the prompt no longer fits: compact and retry once.
+                    self._overflow_handled = True
+                    renderer.notice("[compaction] endpoint reports the context is full - compacting and retrying")
+                    if compact_history(self.cfg, chat, self.client):
+                        self.store.save(chat)
+                        self._last_prompt_tokens = None
+                        api_messages = [{"role": "system", "content": system_prompt}]
+                        api_messages.extend(messages_for_api(chat.messages))
+                        renderer.notice("[compaction] history compacted - retrying")
+                        continue
+                    renderer.notice("[compaction] compaction could not shrink the history")
                 if (
                     tools
                     and not self._tools_unavailable
@@ -210,10 +233,44 @@ class Agent:
                 renderer.tool_done(panel, ok=ok)
                 self.store.save(chat)
                 renderer.checkpoint()
+
+            # Tool output may have filled the context: compact before the next round.
+            if self._compact_if_needed(
+                chat, renderer, last_prompt_tokens=stats.get("prompt_tokens"),
+                system_prompt=system_prompt,
+            ):
+                api_messages = [{"role": "system", "content": system_prompt}]
+                api_messages.extend(messages_for_api(chat.messages))
         else:
             renderer.notice(f"⚠ stopped after {max_rounds} tool rounds")
 
         self.store.save(chat)
+
+    def _compact_if_needed(
+        self, chat: Chat, renderer, last_prompt_tokens: int | None = None,
+        system_prompt: str = "",
+    ) -> bool:
+        """Compact the chat history when the context is (nearly) full."""
+        if not should_compact(
+            self.cfg, chat.messages, last_prompt_tokens, extra_text=system_prompt
+        ):
+            return False
+        renderer.notice("[compaction] context nearly full - compacting history...")
+        try:
+            ok = compact_history(self.cfg, chat, self.client)
+        except KeyboardInterrupt:
+            renderer.notice("[compaction] compaction interrupted")
+            raise
+        except Exception as exc:
+            renderer.notice(f"[compaction] compaction failed ({type(exc).__name__}) - continuing")
+            return False
+        if ok:
+            self.store.save(chat)
+            self._last_prompt_tokens = None  # stale: the history just shrank
+            renderer.notice("[compaction] history compacted into a summary")
+        else:
+            renderer.notice("[compaction] nothing to compact yet")
+        return ok
 
     def _save_partial(self, chat: Chat, thinking_parts: list[str], text_parts: list[str]) -> None:
         text = "".join(text_parts)

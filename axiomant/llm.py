@@ -122,19 +122,22 @@ class LLMClient:
     # ---------------------------------------------------------------- streaming
 
     def stream_chat(
-        self, messages: list[dict], tools: list[dict] | None = None
+        self, messages: list[dict], tools: list[dict] | None = None,
+        model: str | None = None, max_tokens: int | None = None,
     ) -> Iterator[tuple[str, Any]]:
-        if not self.cfg.model:
+        use_model = (model or self.cfg.model or "").strip()
+        if not use_model:
             raise LLMError("no model configured — set [llm].model, --model, or AXIOMANT_MODEL")
         kwargs: dict[str, Any] = {
-            "model": self.cfg.model,
+            "model": use_model,
             "messages": messages,
             "stream": True,
         }
         if self.cfg.temperature is not None:
             kwargs["temperature"] = self.cfg.temperature
-        if self.cfg.max_tokens:
-            kwargs["max_tokens"] = self.cfg.max_tokens
+        eff_max = max_tokens if max_tokens is not None else self.cfg.max_tokens
+        if eff_max:
+            kwargs["max_tokens"] = eff_max
         if tools:
             kwargs["tools"] = tools
         if self.cfg.extra_body:

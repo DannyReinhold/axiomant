@@ -44,6 +44,22 @@ markdown = true
 show_thinking = true
 store_thinking = true       # keep thinking text in chat history files
 
+# Automatic context compaction: when the conversation approaches the model's
+# context window, older history is summarized into a system message so long
+# chats keep working. All keys are optional; the defaults are shown.
+[compaction]
+enabled = true
+threshold = 0.8                  # trigger at this fraction of the usable context
+# context_tokens = 0             # 0 = auto: the catalog's `context` field, else
+                                 # fallback_context_tokens (16384)
+# fallback_context_tokens = 16384
+# reserve_tokens = 0             # 0 = auto: llm.max_tokens, else 1024
+keep_recent = 12                 # recent messages kept verbatim after compaction
+min_messages = 8                 # never compact shorter chats
+# chars_per_token = 4.0          # history size estimate
+# max_summary_chars = 4800       # cap for the generated summary
+# summarize_model = ""           # model used for summarization (empty = current)
+
 # MCP servers — uncomment and adjust, or just run `/config mcp add` in
 # a session for a guided wizard (explains both types, defaults to http,
 # and turns a pasted API key into an Authorization: Bearer header).

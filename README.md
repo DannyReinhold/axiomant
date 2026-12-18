@@ -53,6 +53,10 @@ and *answer* panels, and lets the model drive your machine through a built-in
 - **Model catalog** — a built-in catalog of models (your local servers +
   typical OpenRouter models) with context sizes and capabilities. Switch
   with `/model <id|name|#>`; a reachable choice becomes your default.
+- **Autocompaction** - when a conversation approaches the model's context
+  window, older history is summarized automatically (threshold, keep-window
+  and more are configurable; see [Autocompaction](#autocompaction)).
+  `/compact` compacts on demand.
 
 ## Install
 
@@ -136,8 +140,8 @@ Ollama's `options`.
 Axiomant ships with a catalog of models in `axiomant/models.toml` — your
 local server plus typical OpenRouter models. Each entry records provider,
 model id, endpoint, context window, tool/thinking support, tags and (for
-OpenRouter) typical prices. The `context` field is what future features
-(autocompaction) will use to decide when to summarize history.
+OpenRouter) typical prices. The `context` field feeds autocompaction:
+it decides when history gets summarized (see [Autocompaction](#autocompaction)).
 
 Browse and switch interactively:
 
@@ -172,6 +176,46 @@ To customize, copy the catalog to `~/.axiomant/models.toml` (or point
 `api_key` / `api_key_env`, `context`, `max_output`, `supports_tools`,
 `supports_thinking`, `temperature`, `max_tokens`, `extra_body`, `tags`,
 `cost_in`/`cost_out`, `notes`.
+
+## Autocompaction
+
+Long conversations eventually fill the model's context window. Axiomant
+summarizes older history automatically so chats can keep going:
+
+- Before each turn (and between tool rounds), the prompt size is estimated
+  (endpoint-reported `prompt_tokens` when available, else a characters-per-
+  token heuristic) and compared against the usable context
+  (`context - reserved output tokens`).
+- At `compaction.threshold` (default **0.8**) of the usable window, the
+  conversation is compacted: the oldest messages are replaced by a single
+  LLM-generated summary, while the most recent `keep_recent` messages
+  (default **12**, always cut at a user-message boundary so tool calls stay
+  valid) are kept verbatim.
+- If the endpoint still reports a context overflow, Axiomant compacts and
+  retries the request once.
+- `/compact` compacts on demand; the summary shows up in the transcript as a
+  `[compaction] context summary` panel and in Markdown exports.
+
+The context window is taken from the model catalog's `context` field for the
+current model, or from `compaction.context_tokens` when set. Every knob lives
+in the `[compaction]` config section and can be changed live:
+
+```toml
+[compaction]
+enabled = true
+threshold = 0.8            # trigger fraction of the usable context
+keep_recent = 12           # recent messages kept verbatim
+min_messages = 8           # never compact shorter chats
+# context_tokens = 0       # 0 = auto (catalog), else fallback_context_tokens
+# reserve_tokens = 0       # 0 = auto (llm.max_tokens, else 1024)
+# summarize_model = ""     # model used for the summary (empty = current)
+```
+
+```text
+/config set compaction.threshold 0.7
+/config set compaction.keep_recent 20
+/compact
+```
 
 ## The PowerShell tool
 

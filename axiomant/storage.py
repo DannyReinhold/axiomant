@@ -201,6 +201,9 @@ def chat_to_markdown(chat: Chat) -> str:
                     "```",
                     "",
                 ]
+        elif role == "system":
+            if msg.get("compacted"):
+                lines += ["## [compaction] Context summary", "", str(msg.get("content", "")), ""]
         elif role == "tool":
             lines += ["**↩ tool result**", "", "```", str(msg.get("content", "")), "```", ""]
     return "\n".join(lines)
