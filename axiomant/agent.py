@@ -15,29 +15,45 @@ from rich.text import Text
 from .config import AppConfig
 from .compaction import compact_history, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError
-from .powershell_tool import TOOL_NAME as POWERSHELL_NAME
-from .powershell_tool import TOOL_SCHEMA as POWERSHELL_TOOL
-from .powershell_tool import format_for_model, run_powershell
+from . import shell_tool
 from .storage import Chat, messages_for_api
 
-DEFAULT_SYSTEM_PROMPT = (
-    "You are Axiomant, an AI assistant embedded in the user's terminal on their machine. "
-    "You help with coding, system administration and general tasks. "
-    "When a tool can answer better than your knowledge (current state of the machine, "
-    "running processes, installed software, file contents), use it instead of guessing. "
-    "Prefer short, direct answers. Use the powershell tool for anything involving the "
-    "local system. PowerShell commands run non-interactively: never wait for input, "
-    "avoid commands that require confirmation, and prefer -Force/-Yes/-Confirm:$false "
-    "flags where appropriate."
-)
+def _default_system_prompt(shell_name: str) -> str:
+    """Built-in system prompt, adapted to the platform's shell tool."""
+    if shell_name == "powershell":
+        shell_hint = (
+            "Use the powershell tool for anything involving the local system. "
+            "PowerShell commands run non-interactively: never wait for input, "
+            "avoid commands that require confirmation, and prefer -Force/-Yes/"
+            "-Confirm:$false flags where appropriate."
+        )
+    else:
+        shell_hint = (
+            f"Use the {shell_name} tool for anything involving the local system. "
+            "Shell commands run non-interactively in a login shell: never wait for "
+            "input, avoid commands that require confirmation, and prefer "
+            "non-interactive flags (e.g. -y, --force) where appropriate."
+        )
+    return (
+        "You are Axiomant, an AI assistant embedded in the user's terminal on their "
+        "machine. You help with coding, system administration and general tasks. "
+        "When a tool can answer better than your knowledge (current state of the "
+        "machine, running processes, installed software, file contents), use it "
+        "instead of guessing. Prefer short, direct answers. " + shell_hint
+    )
+
+
+# Kept for backwards compatibility; new code uses _default_system_prompt().
+DEFAULT_SYSTEM_PROMPT = _default_system_prompt("powershell")
 
 
 def build_system_prompt(cfg: AppConfig) -> str:
-    base = cfg.llm.system_prompt.strip() or DEFAULT_SYSTEM_PROMPT
+    shell_name = shell_tool.tool_name(cfg.shell.shell)
+    base = cfg.llm.system_prompt.strip() or _default_system_prompt(shell_name)
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     env = (
         f"Environment: {platform.system()} {platform.release()} ({platform.machine()}), "
-        f"shell: {cfg.powershell.shell}, working directory: {os.getcwd()}, "
+        f"shell: {shell_name}, working directory: {os.getcwd()}, "
         f"current date: {now}."
     )
     return f"{base}\n\n{env}"
@@ -70,8 +86,8 @@ class Agent:
 
     def tools(self) -> list[dict]:
         out: list[dict] = []
-        if self.cfg.powershell.enabled:
-            out.append(POWERSHELL_TOOL)
+        if self.cfg.shell.enabled:
+            out.append(shell_tool.build_tool_schema(self.cfg.shell.shell))
         if self.mcp is not None:
             out.extend(self.mcp.openai_tools)
         return out
@@ -304,13 +320,15 @@ class Agent:
         renderer = self._renderer
         assert renderer is not None
 
-        # -- built-in PowerShell tool -----------------------------------------
-        if name == POWERSHELL_NAME:
-            if not self.cfg.powershell.enabled:
+        # -- built-in shell tool ----------------------------------------------
+        shell_name = shell_tool.tool_name(self.cfg.shell.shell)
+        if name == shell_name:
+            if not self.cfg.shell.enabled:
                 return (
-                    "ERROR: the powershell tool is disabled in the configuration.",
-                    Panel(Text("powershell tool disabled", style="red"), title="❌ powershell",
-                          border_style="red", title_align="left"),
+                    f"ERROR: the {shell_name} tool is disabled in the configuration.",
+                    Panel(Text(f"{shell_name} tool disabled", style="red"),
+                          title=f"[x] {shell_name}", border_style="red",
+                          title_align="left"),
                     False,
                 )
             try:
@@ -321,46 +339,47 @@ class Agent:
                 body = Text.assemble(("invalid arguments:\n", "red"), (raw_args, "dim"))
                 return (
                     f"ERROR: invalid arguments: {exc}",
-                    Panel(body, title="❌ powershell", border_style="red", title_align="left"),
+                    Panel(body, title=f"[x] {shell_name}", border_style="red",
+                          title_align="left"),
                     False,
                 )
             command = str(args.get("command", "")).strip()
             if not command:
                 return (
                     "ERROR: no command provided.",
-                    Panel(Text("(empty command)", style="red"), title="❌ powershell",
+                    Panel(Text("(empty command)", style="red"), title=f"[x] {shell_name}",
                           border_style="red", title_align="left"),
                     False,
                 )
             try:
-                timeout = float(args.get("timeout") or self.cfg.powershell.timeout)
+                timeout = float(args.get("timeout") or self.cfg.shell.timeout)
             except (TypeError, ValueError):
-                timeout = self.cfg.powershell.timeout
+                timeout = self.cfg.shell.timeout
 
-            if self.cfg.powershell.confirm and not self._always_approve:
+            if self.cfg.shell.confirm and not self._always_approve:
                 decision = self.confirm_fn(command) if self.confirm_fn else "no"
                 if decision == "always":
                     self._always_approve = True
                 elif decision != "yes":
                     body = Text.assemble(
                         (f"$ {command}\n\n", "bold yellow"),
-                        ("not executed — user declined", "dim"),
+                        ("not executed - user declined", "dim"),
                     )
                     return (
-                        "User declined to run this command. Ask the user before trying again, "
-                        "or suggest an alternative.",
-                        Panel(body, title="⛔ powershell (declined)", border_style="yellow",
-                              title_align="left"),
+                        "User declined to run this command. Ask the user before trying "
+                        "again, or suggest an alternative.",
+                        Panel(body, title=f"[>] {shell_name} (declined)",
+                              border_style="yellow", title_align="left"),
                         False,
                     )
 
-            renderer.tool_start(f"powershell: {command[:70]}")
-            result = run_powershell(
+            renderer.tool_start(f"{shell_name}: {command[:70]}")
+            result = shell_tool.run_shell(
                 command,
-                shell=self.cfg.powershell.shell,
+                shell=self.cfg.shell.shell,
                 timeout=timeout,
-                max_output_chars=self.cfg.powershell.max_output_chars,
-                cwd=self.cfg.powershell.working_dir or None,
+                max_output_chars=self.cfg.shell.max_output_chars,
+                cwd=self.cfg.shell.working_dir or None,
             )
             ok = bool(result.get("ok"))
             if result.get("error"):
@@ -371,10 +390,10 @@ class Agent:
                     (result.get("stdout") or "", ""),
                     (result.get("stderr") or "", "red"),
                 )
-            title = "✅ powershell" if ok else "❌ powershell"
+            title = f"[ok] {shell_name}" if ok else f"[x] {shell_name}"
             border = "green" if ok else "red"
             return (
-                format_for_model(result),
+                shell_tool.format_for_model(result),
                 Panel(body, title=title, border_style=border, title_align="left"),
                 ok,
             )
@@ -404,7 +423,7 @@ class Agent:
             return output, Panel(body, title=title, border_style=border, title_align="left"), ok
 
         # -- unknown ------------------------------------------------------------------
-        available = "powershell" if self.cfg.powershell.enabled else ""
+        available = shell_tool.tool_name(self.cfg.shell.shell) if self.cfg.shell.enabled else ""
         if self.mcp:
             available = (available + ", " if available else "") + "mcp tools"
         message = f"ERROR: unknown tool {name!r}. Available: {available or 'none'}."

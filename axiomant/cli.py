@@ -7,6 +7,7 @@ import sys
 
 from . import __version__
 from .config import SAMPLE_CONFIG, AppConfig, load_config
+from .shell_tool import build_tool_schema
 
 
 def _common_flags(parser: argparse.ArgumentParser) -> None:
@@ -23,15 +24,21 @@ def _common_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--yes", "-y", action="store_true", default=S,
-        help="auto-approve PowerShell commands (no confirmation)",
+        help="auto-approve shell commands (no confirmation)",
     )
     parser.add_argument(
         "--confirm", action="store_true", default=S,
-        help="require approval before PowerShell commands",
+        help="require approval before shell commands",
     )
-    parser.add_argument("--no-powershell", action="store_true", default=S, help="disable the powershell tool")
+    parser.add_argument(
+        "--no-shell", "--no-powershell", dest="no_shell", action="store_true", default=S,
+        help="disable the built-in shell tool",
+    )
     parser.add_argument("--no-mcp", action="store_true", default=S, help="disable all MCP servers")
-    parser.add_argument("--ps-timeout", type=float, default=S, help="PowerShell timeout in seconds")
+    parser.add_argument(
+        "--shell-timeout", "--ps-timeout", dest="shell_timeout", type=float, default=S,
+        help="shell command timeout in seconds",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", default=S, help="show full tracebacks on errors")
 
 
@@ -43,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="axiomant",
         description=(
             "Axiomant — rich terminal AI assistant: chat management, visible thinking, "
-            "PowerShell tool calling and MCP server support."
+            "shell tool calling and MCP server support."
         ),
         parents=[common],
     )
@@ -89,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
         "selector", nargs="?", default=None,
         help="catalog id, name, tag or #index (see `axiomant models`)",
     )
-    add("tools", help="list the tools the model can call (powershell + MCP)")
+    add("tools", help="list the tools the model can call (shell + MCP)")
 
     init = add("init", help="write a sample config file")
     init.add_argument("--force", action="store_true", help="overwrite an existing config")
@@ -152,9 +159,9 @@ def _cmd_ask(cfg: AppConfig, args) -> int:
                 console.print(f"[yellow]mcp {name}: {status}[/]")
 
     if getattr(args, "yes", False):
-        cfg.powershell.confirm = False
+        cfg.shell.confirm = False
     confirm_fn = None
-    if cfg.powershell.confirm:
+    if cfg.shell.confirm:
         if sys.stdin.isatty():
             def confirm_fn(command):
                 console.print(
@@ -451,8 +458,9 @@ def _cmd_tools(cfg: AppConfig, args) -> int:
     table.add_column("name", style="cyan", no_wrap=True)
     table.add_column("source")
     table.add_column("description", overflow="fold", max_width=70)
-    if cfg.powershell.enabled:
-        table.add_row("powershell", "builtin", "Execute a PowerShell command on this machine")
+    if cfg.shell.enabled:
+        fn = build_tool_schema(cfg.shell.shell)["function"]
+        table.add_row(fn["name"], "builtin", fn["description"])
     servers = [s for s in cfg.mcp_servers if s.enabled]
     if servers:
         mcp = MCPManager(servers)

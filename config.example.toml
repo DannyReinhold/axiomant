@@ -31,9 +31,11 @@ system_prompt = """You are Axiomant, an AI assistant embedded in the user's term
 # Extra request fields merged into every completion request (provider extensions):
 extra_body = { reasoning_effort = "high" }
 
-[powershell]
+[shell]
 enabled = true
-shell = "powershell"        # or "pwsh" (PowerShell 7+)
+# command = ""              # empty = platform default: "powershell" on Windows,
+                            # "bash" on macOS/Linux. Override with e.g. "pwsh",
+                            # "zsh" or "sh".
 timeout = 120               # seconds per command
 confirm = false             # true = ask before every command
 max_output_chars = 8000

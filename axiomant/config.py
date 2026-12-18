@@ -47,13 +47,24 @@ class LLMConfig:
 
 
 @dataclass
-class PowerShellConfig:
+class ShellConfig:
+    """Built-in shell tool settings (``[shell]`` in the config file).
+
+    ``shell`` empty = platform default: PowerShell on Windows, bash on
+    macOS/Linux. Set it explicitly (e.g. ``pwsh``, ``zsh``, ``sh``) to
+    override. The old ``[powershell]`` config section is still accepted.
+    """
+
     enabled: bool = True
-    shell: str = "powershell"
+    shell: str = ""
     confirm: bool = False
     timeout: float = 120.0
     working_dir: str = ""
     max_output_chars: int = 8000
+
+
+# Backwards-compatible alias (renamed for multi-platform use).
+PowerShellConfig = ShellConfig
 
 
 @dataclass
@@ -94,7 +105,7 @@ class MCPServerConfig:
 @dataclass
 class AppConfig:
     llm: LLMConfig = field(default_factory=LLMConfig)
-    powershell: PowerShellConfig = field(default_factory=PowerShellConfig)
+    shell: ShellConfig = field(default_factory=ShellConfig)
     ui: UIConfig = field(default_factory=UIConfig)
     mcp_servers: list[MCPServerConfig] = field(default_factory=list)
     catalog: list[ModelSpec] = field(default_factory=list)
@@ -206,25 +217,29 @@ def load_config(args: Any = None) -> AppConfig:
             "(include /v1 for OpenAI-compatible servers)"
         )
 
-    # --- PowerShell -----------------------------------------------------------
-    ps_d = data.get("powershell") or {}
-    ps = PowerShellConfig(
-        enabled=bool(ps_d.get("enabled", True)),
-        shell=str(ps_d.get("shell", "powershell")),
-        confirm=bool(ps_d.get("confirm", False)),
-        timeout=float(ps_d.get("timeout", 120.0)),
-        working_dir=str(ps_d.get("working_dir", "")),
-        max_output_chars=int(ps_d.get("max_output_chars", 8000)),
+    # --- Shell (built-in tool) -------------------------------------------------
+    # Canonical section is [shell]; the older [powershell] section is still
+    # accepted as an alias. Both are merged per key, with [shell] winning.
+    sh_d = dict(data.get("powershell") or {})
+    sh_d.update(data.get("shell") or {})
+    shell_cfg = ShellConfig(
+        enabled=bool(sh_d.get("enabled", True)),
+        shell=str(sh_d.get("command", sh_d.get("shell", ""))),
+        confirm=bool(sh_d.get("confirm", False)),
+        timeout=float(sh_d.get("timeout", 120.0)),
+        working_dir=str(sh_d.get("working_dir", "")),
+        max_output_chars=int(sh_d.get("max_output_chars", 8000)),
     )
     if args is not None:
         if getattr(args, "yes", False):
-            ps.confirm = False
+            shell_cfg.confirm = False
         if getattr(args, "confirm", False):
-            ps.confirm = True
-        if getattr(args, "no_powershell", False):
-            ps.enabled = False
-        if getattr(args, "ps_timeout", None):
-            ps.timeout = float(args.ps_timeout)
+            shell_cfg.confirm = True
+        if getattr(args, "no_shell", False) or getattr(args, "no_powershell", False):
+            shell_cfg.enabled = False
+        _shell_timeout = getattr(args, "shell_timeout", None) or getattr(args, "ps_timeout", None)
+        if _shell_timeout:
+            shell_cfg.timeout = float(_shell_timeout)
 
     # --- UI ---------------------------------------------------------------------
     ui_d = data.get("ui") or {}
@@ -297,7 +312,7 @@ def load_config(args: Any = None) -> AppConfig:
         llm=llm,
         catalog=catalog,
         selected=selected,
-        powershell=ps,
+        shell=shell_cfg,
         ui=ui,
         mcp_servers=servers,
         mcp_connect_timeout=mcp_connect_timeout,
@@ -332,9 +347,11 @@ temperature = 0.7
 # Provider-specific parameters merged into every request:
 # extra_body = { reasoning_effort = "high" }
 
-[powershell]
+[shell]
 enabled = true
-shell = "powershell"              # or "pwsh" for PowerShell 7+
+# command = ""                    # empty = platform default: PowerShell on
+                                  # Windows, bash on macOS/Linux. Override with
+                                  # e.g. "pwsh", "zsh" or "sh".
 confirm = false                   # ask before running LLM-proposed commands
 timeout = 120                     # seconds per command
 # working_dir = "C:/src/myproject"

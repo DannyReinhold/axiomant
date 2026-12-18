@@ -42,6 +42,7 @@ from .compaction import compact_history
 from .llm import LLMClient, LLMError, probe_endpoint
 from .mcp_manager import MCPManager
 from .storage import Chat, ChatStore, chat_to_markdown
+from .shell_tool import build_tool_schema, tool_name
 
 _THINKING_DISPLAY_CAP = 8000
 
@@ -601,8 +602,8 @@ class InteractiveApp:
 
     def _tools_summary(self) -> str:
         parts = []
-        if self.cfg.powershell.enabled:
-            parts.append("[green]powershell[/]")
+        if self.cfg.shell.enabled:
+            parts.append(f"[green]{tool_name(self.cfg.shell.shell)}[/]")
         if self.mcp:
             for name, status, count in self.mcp.summary():
                 if status == "connected":
@@ -671,7 +672,7 @@ class InteractiveApp:
             Panel(
                 Text(command, style="bold yellow"),
                 title="⚡ axiomant wants to run",
-                subtitle="[dim]powershell — approve before execution[/]",
+                subtitle=f"[dim]{tool_name(self.cfg.shell.shell)} - approve before execution[/]",
                 border_style="yellow",
                 title_align="left",
                 expand=True,
@@ -886,8 +887,9 @@ class InteractiveApp:
         table.add_column("name", style="cyan", no_wrap=True)
         table.add_column("source")
         table.add_column("description", overflow="fold")
-        if self.cfg.powershell.enabled:
-            table.add_row("powershell", "builtin", "Execute a PowerShell command on this machine")
+        if self.cfg.shell.enabled:
+            fn = build_tool_schema(self.cfg.shell.shell)["function"]
+            table.add_row(fn["name"], "builtin", fn["description"])
         if self.mcp:
             for tool in self.mcp.openai_tools:
                 fn = tool["function"]

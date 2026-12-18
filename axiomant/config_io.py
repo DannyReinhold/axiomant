@@ -50,17 +50,17 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "tool-call rounds per user message"),
     SettingSpec("llm.system_prompt", "llm", "system_prompt", "system_prompt", "str",
                 "system prompt"),
-    SettingSpec("powershell.enabled", "powershell", "enabled", "enabled", "bool",
-                "enable the powershell tool"),
-    SettingSpec("powershell.shell", "powershell", "shell", "shell", "str",
-                "powershell or pwsh"),
-    SettingSpec("powershell.confirm", "powershell", "confirm", "confirm", "bool",
+    SettingSpec("shell.enabled", "shell", "enabled", "enabled", "bool",
+                "enable the built-in shell tool"),
+    SettingSpec("shell.command", "shell", "command", "shell", "str",
+                "shell binary (empty = platform default: powershell on Windows, bash on macOS/Linux)"),
+    SettingSpec("shell.confirm", "shell", "confirm", "confirm", "bool",
                 "ask before running model-proposed commands"),
-    SettingSpec("powershell.timeout", "powershell", "timeout", "timeout", "float",
+    SettingSpec("shell.timeout", "shell", "timeout", "timeout", "float",
                 "seconds per command"),
-    SettingSpec("powershell.working_dir", "powershell", "working_dir", "working_dir", "str",
+    SettingSpec("shell.working_dir", "shell", "working_dir", "working_dir", "str",
                 "working directory for commands (empty = cwd)"),
-    SettingSpec("powershell.max_output_chars", "powershell", "max_output_chars",
+    SettingSpec("shell.max_output_chars", "shell", "max_output_chars",
                 "max_output_chars", "int", "output cap per command"),
     SettingSpec("ui.show_thinking", "ui", "show_thinking", "show_thinking", "bool",
                 "display thinking panels"),
@@ -99,8 +99,21 @@ _TRUE = {"true", "1", "yes", "on"}
 _FALSE = {"false", "0", "no", "off"}
 
 
+# Older configs used the [powershell] section; keep those /config keys working
+# by mapping them onto the canonical shell.* settings.
+_LEGACY_ALIASES = {
+    "powershell.enabled": "shell.enabled",
+    "powershell.shell": "shell.command",
+    "powershell.confirm": "shell.confirm",
+    "powershell.timeout": "shell.timeout",
+    "powershell.working_dir": "shell.working_dir",
+    "powershell.max_output_chars": "shell.max_output_chars",
+}
+
+
 def find_setting(key: str) -> SettingSpec | None:
-    return _BY_KEY.get(key.strip().lower())
+    k = key.strip().lower()
+    return _BY_KEY.get(_LEGACY_ALIASES.get(k, k))
 
 
 def setting_keys() -> list[str]:
@@ -136,19 +149,25 @@ def _validate(spec: SettingSpec, value: Any) -> None:
             "llm.base_url must start with http:// or https:// "
             "(include /v1 for OpenAI-compatible servers)"
         )
-    if spec.key == "powershell.shell" and str(value).lower() not in ("powershell", "pwsh"):
-        raise ValueError("powershell.shell must be 'powershell' or 'pwsh'")
+    if spec.key == "shell.command":
+        v = str(value).strip()
+        known = {"", "powershell", "pwsh", "bash", "zsh", "sh", "dash", "fish"}
+        if v.lower() not in known and "/" not in v and "\\" not in v:
+            raise ValueError(
+                "shell.command must be one of powershell, pwsh, bash, zsh, sh, "
+                "dash, fish, empty (platform default) or a path to a shell"
+            )
     if spec.key == "llm.temperature" and float(value) < 0:
         raise ValueError("llm.temperature must be >= 0")
     if spec.key == "llm.max_tokens" and int(value) < 0:
         raise ValueError("llm.max_tokens must be >= 0 (0 = server default)")
     if spec.key == "llm.max_tool_rounds" and int(value) < 1:
         raise ValueError("llm.max_tool_rounds must be >= 1")
-    if spec.key in ("llm.request_timeout", "powershell.timeout", "mcp.connect_timeout") \
+    if spec.key in ("llm.request_timeout", "shell.timeout", "mcp.connect_timeout") \
             and float(value) <= 0:
         raise ValueError(f"{spec.key} must be > 0")
-    if spec.key == "powershell.max_output_chars" and int(value) <= 0:
-        raise ValueError("powershell.max_output_chars must be > 0")
+    if spec.key == "shell.max_output_chars" and int(value) <= 0:
+        raise ValueError("shell.max_output_chars must be > 0")
     if spec.key == "compaction.threshold" and not 0 < float(value) <= 1:
         raise ValueError("compaction.threshold must be in (0, 1]")
     if spec.key == "compaction.keep_recent" and int(value) < 1:
@@ -170,8 +189,8 @@ def _validate(spec: SettingSpec, value: Any) -> None:
 def _target(cfg: AppConfig, section: str) -> Any:
     if section == "llm":
         return cfg.llm
-    if section == "powershell":
-        return cfg.powershell
+    if section == "shell":
+        return cfg.shell
     if section == "ui":
         return cfg.ui
     if section == "compaction":

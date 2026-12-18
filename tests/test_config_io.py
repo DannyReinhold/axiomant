@@ -179,7 +179,8 @@ def test_find_setting_and_keys():
 def test_coerce_types():
     spec = config_io.find_setting("llm.temperature")
     assert config_io.coerce(spec, " 0.9 ") == 0.9
-    spec = config_io.find_setting("powershell.confirm")
+    spec = config_io.find_setting("shell.confirm")
+    assert config_io.find_setting("powershell.confirm") is spec  # legacy alias
     assert config_io.coerce(spec, "yes") is True
     assert config_io.coerce(spec, "OFF") is False
     spec = config_io.find_setting("llm.max_tokens")
@@ -187,7 +188,7 @@ def test_coerce_types():
     with pytest.raises(ValueError):
         config_io.coerce(config_io.find_setting("llm.max_tokens"), "abc")
     with pytest.raises(ValueError):
-        config_io.coerce(config_io.find_setting("powershell.confirm"), "maybe")
+        config_io.coerce(config_io.find_setting("shell.confirm"), "maybe")
 
 
 def test_apply_setting_live_and_validation():
@@ -200,8 +201,10 @@ def test_apply_setting_live_and_validation():
     assert cfg.mcp_connect_timeout == 10.0
     with pytest.raises(ValueError):
         config_io.apply_setting(cfg, "llm.base_url", "not-a-url")
+    assert config_io.apply_setting(cfg, "shell.command", "zsh") == "zsh"
+    assert cfg.shell.shell == "zsh"
     with pytest.raises(ValueError):
-        config_io.apply_setting(cfg, "powershell.shell", "bash")
+        config_io.apply_setting(cfg, "shell.command", "not-a-shell")
     with pytest.raises(ValueError):
         config_io.apply_setting(cfg, "llm.max_tool_rounds", "0")
     with pytest.raises(ValueError):
