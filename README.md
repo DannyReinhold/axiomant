@@ -31,8 +31,11 @@ and *answer* panels, and lets the model drive your machine through a built-in
 
 - **Any OpenAI-compatible endpoint** — OpenAI, OpenRouter, LM Studio,
   llama.cpp, Ollama, vLLM, and anything that speaks `/v1/chat/completions`.
-- **Rich terminal UI** — streaming answers, markdown rendering, a live
-  status area, syntax-highlighted tool panels.
+- **Rich terminal UI** — streaming answers, markdown rendering, syntax-highlighted
+  tool panels, and an always-visible status strip while an agent turn runs:
+  ⚡ tok/s (estimated live, exact once the endpoint reports usage), ↑ prompt
+  tokens, ⏳ prefill time (time to first token), ↓ generated tokens, tool round
+  n/m, and ⏱ elapsed. The idle prompt toolbar keeps the last turn's stats too.
 - **Thinking is a first-class citizen** — reasoning content streams into its
   own `🧠 thinking` panel, visually distinct (dim italic) from the `🤖
   answer`, and can be stored in history or hidden (`/thinking off`).

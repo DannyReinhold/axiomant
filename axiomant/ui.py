@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from typing import Any
 
 from prompt_toolkit import PromptSession
@@ -42,6 +43,52 @@ from .mcp_manager import MCPManager
 from .storage import Chat, ChatStore, chat_to_markdown
 
 _THINKING_DISPLAY_CAP = 8000
+
+
+def _fmt_tokens(n) -> str:
+    if n is None:
+        return "\u2013"
+    if n >= 10000:
+        return f"{n / 1000:.1f}k"
+    return f"{n:,}"
+
+
+def status_line(stats, *, state: str = "") -> Text:
+    """Compact one-line stats summary, shared by the live strip and toolbar."""
+    s = stats or {}
+    segs = []
+    if state:
+        segs.append((state, "bold yellow"))
+    tok = s.get("tok_s")
+    if tok:
+        mark = "~" if s.get("tok_est") else ""
+        segs.append((f"\u26a1 {tok:,.1f} tok/s{mark}", "green"))
+    else:
+        segs.append(("\u26a1 \u2013", "bright_black"))
+    pt = s.get("prompt_tokens")
+    ttft = s.get("ttft")
+    if pt is not None:
+        segs.append((f"\u2191 {_fmt_tokens(pt)} prompt", "magenta"))
+    if ttft is not None:
+        segs.append((f"\u23f3 {ttft:.2f}s prefill", "bright_magenta"))
+    ct = s.get("completion_tokens")
+    if ct is not None:
+        segs.append((f"\u2193 {_fmt_tokens(ct)} gen", "cyan"))
+    rnd, rounds = s.get("round"), s.get("rounds")
+    if rnd and rounds and rounds > 1:
+        segs.append((f"round {rnd}/{rounds}", "blue"))
+    elapsed = s.get("elapsed")
+    t0 = s.get("t0")
+    if elapsed is None and t0 is not None:
+        elapsed = time.monotonic() - t0
+    if elapsed:
+        segs.append((f"\u23f1 {elapsed:.1f}s", "bright_black"))
+    t = Text()
+    for i, (text, style) in enumerate(segs):
+        if i:
+            t.append(" \u2502 ", style="bright_black")
+        t.append(text, style=style)
+    return t
 
 
 def _cap(text: str, limit: int = _THINKING_DISPLAY_CAP) -> str:
@@ -101,6 +148,7 @@ class TurnRenderer:
         self._done: list[Any] = []
         self._running: str | None = None
         self._live: Live | None = None
+        self.stats: dict[str, Any] = {}
 
     # -- public API -----------------------------------------------------------
     def start(self) -> None:
@@ -129,6 +177,10 @@ class TurnRenderer:
 
     def notice(self, text: str) -> None:
         self._done.append(Text(text, style="dim yellow"))
+        self._refresh()
+
+    def set_stats(self, stats: dict) -> None:
+        self.stats = stats
         self._refresh()
 
     def commit(self) -> None:
@@ -189,6 +241,7 @@ class TurnRenderer:
                     expand=True,
                 )
             )
+        items.append(self._status_strip())
         return Group(*items) if items else Group(Text(""))
 
     def _refresh(self) -> None:
@@ -197,6 +250,22 @@ class TurnRenderer:
                 self._live.update(self._compose())
             except Exception:
                 pass
+
+    def _status_strip(self) -> Panel:
+        if self._running:
+            state = f"\u2699 {self._running}"
+        elif self._thinking and self.cfg.ui.show_thinking:
+            state = "\U0001f9e0 thinking"
+        elif self._text_parts:
+            state = "\u270d generating"
+        else:
+            state = "\u23f3 waiting"
+        return Panel(
+            status_line(self.stats, state=state),
+            border_style="bright_black",
+            title_align="left",
+            expand=True,
+        )
 
     def _print_done(self) -> None:
         for item in self._done:
@@ -355,6 +424,7 @@ class InteractiveApp:
         self.chat: Chat | None = None
         self.agent: Agent | None = None
         self._renderer: TurnRenderer | None = None
+        self._last_stats: dict[str, Any] = {}
         # prompt_toolkit needs a real console (on Windows a Win32 screen
         # buffer); with piped stdio fall back to plain input().
         self._use_ptk = bool(sys.stdin.isatty() and sys.stdout.isatty())
@@ -401,13 +471,17 @@ class InteractiveApp:
             return None
 
     def _toolbar(self):
-        title = self.chat.title if self.chat else "—"
+        title = self.chat.title if self.chat else "…"
         model = self.cfg.llm.model or "?"
-        return [
+        row = [
             ("", f" {title} "),
-            ("", f"│ model: {model} "),
-            ("", f"│ {os.getcwd()} "),
+            ("", f"🧭 model: {model} "),
+            ("", f"📁 {os.getcwd()} "),
         ]
+        s = self._last_stats
+        if s and (s.get("tok_s") or s.get("prompt_tokens") is not None or s.get("ttft") is not None):
+            row.append(("", status_line(s).plain + " "))
+        return row
 
     # -- run -------------------------------------------------------------------
     def run(self, chat_ref: str | None = None, continue_last: bool = False) -> int:
@@ -578,12 +652,14 @@ class InteractiveApp:
             if getattr(self.args, "verbose", False):
                 raise
         finally:
+            self._last_stats = dict(renderer.stats)
             self._renderer = None
 
     def _confirm_command(self, command: str) -> str:
         renderer = self._renderer
         if renderer is not None:
             renderer.checkpoint(restart=False)
+            self.console.print(status_line(renderer.stats, state="\u23f8 awaiting confirmation"))
         self.console.print(
             Panel(
                 Text(command, style="bold yellow"),

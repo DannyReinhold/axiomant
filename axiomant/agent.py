@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import platform
+import time
 from typing import Any, Callable
 
 from rich.panel import Panel
@@ -103,18 +104,43 @@ class Agent:
         tools = self.tools()
         max_rounds = max(1, self.cfg.llm.max_tool_rounds)
 
+        # Live stats rendered in the status strip (and the idle toolbar).
+        stats: dict[str, Any] = {"rounds": max_rounds, "round": 0}
+        renderer.set_stats(stats)
+
         for _round in range(max_rounds):
             thinking_parts: list[str] = []
             text_parts: list[str] = []
             tool_calls: list[dict] = []
+            stats.update(
+                round=_round + 1, ttft=None, prompt_tokens=None,
+                completion_tokens=None, tok_s=None, tok_est=False,
+                elapsed=None, t0=time.monotonic(),
+            )
+            renderer.set_stats(stats)
+            t_stream = stats["t0"]
+            n_chars = 0
             try:
                 for kind, payload in self.client.stream_chat(api_messages, tools or None):
-                    if kind == "thinking":
+                    if kind == "ttft":
+                        stats["ttft"] = payload
+                        renderer.set_stats(stats)
+                    elif kind == "usage":
+                        stats["prompt_tokens"] = payload.get("prompt_tokens")
+                        stats["completion_tokens"] = payload.get("completion_tokens")
+                    elif kind == "thinking":
                         thinking_parts.append(payload)
                         renderer.thinking("".join(thinking_parts))
                     elif kind == "content":
                         text_parts.append(payload)
+                        n_chars += len(payload)
                         renderer.content(payload)
+                        # live token-rate estimate until real usage arrives
+                        if stats.get("ttft") is not None and not stats.get("completion_tokens"):
+                            gen = time.monotonic() - t_stream - stats["ttft"]
+                            if gen > 0.2:
+                                stats["tok_s"] = (n_chars / 4) / gen
+                                stats["tok_est"] = True
                     elif kind == "tool_calls":
                         tool_calls = payload
             except KeyboardInterrupt:
@@ -133,6 +159,16 @@ class Agent:
                     renderer.notice("⚠ endpoint rejected tool calling — retrying without tools")
                     continue
                 raise
+
+            t_end = time.monotonic()
+            stats["elapsed"] = t_end - t_stream
+            ct = stats.get("completion_tokens")
+            if ct:
+                gen = stats["elapsed"] - (stats.get("ttft") or 0.0)
+                if gen > 0.05:
+                    stats["tok_s"] = ct / gen
+                    stats["tok_est"] = False
+            renderer.set_stats(stats)
 
             if not tool_calls:
                 message: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts) or None}
