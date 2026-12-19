@@ -145,17 +145,22 @@ class Agent:
         max_rounds = max(1, self.cfg.llm.max_tool_rounds)
 
         # Live stats rendered in the status strip (and the idle toolbar).
-        stats: dict[str, Any] = {"rounds": max_rounds, "round": 0}
+        # tool_s accumulates over the whole turn: time spent waiting for tools
+        # to run, kept out of tok/s and shown as its own number.
+        stats: dict[str, Any] = {"rounds": max_rounds, "round": 0, "tool_s": 0.0}
         renderer.set_stats(stats)
+        cpt = max(0.5, float(self.cfg.compaction.chars_per_token or 4.0))
 
         for _round in range(max_rounds):
             thinking_parts: list[str] = []
             text_parts: list[str] = []
             tool_calls: list[dict] = []
+            think_chars = 0
             stats.update(
                 round=_round + 1, ttft=None, prompt_tokens=None,
                 completion_tokens=None, tok_s=None, tok_est=False,
                 elapsed=None, t0=time.monotonic(),
+                timings=None, gen_s=None, think_tok=None,
             )
             renderer.set_stats(stats)
             t_stream = stats["t0"]
@@ -171,17 +176,27 @@ class Agent:
                         self._last_prompt_tokens = stats["prompt_tokens"]
                     elif kind == "thinking":
                         thinking_parts.append(payload)
+                        think_chars += len(payload)
+                        stats["think_tok"] = max(1, round(think_chars / cpt))
                         renderer.thinking("".join(thinking_parts))
                     elif kind == "content":
                         text_parts.append(payload)
                         n_chars += len(payload)
                         renderer.content(payload)
-                        # live token-rate estimate until real usage arrives
+                        # live token-rate estimate until real usage arrives:
+                        # every generated character counts - answer text,
+                        # thinking and tool-call arguments included
                         if stats.get("ttft") is not None and not stats.get("completion_tokens"):
                             gen = time.monotonic() - t_stream - stats["ttft"]
                             if gen > 0.2:
-                                stats["tok_s"] = (n_chars / 4) / gen
+                                stats["tok_s"] = (n_chars / cpt) / gen
                                 stats["tok_est"] = True
+                    elif kind == "tool_delta":
+                        n_chars += len(payload)   # counted, not rendered
+                    elif kind == "gen_span":
+                        stats["gen_s"] = payload
+                    elif kind == "timings":
+                        stats["timings"] = payload
                     elif kind == "tool_calls":
                         tool_calls = payload
             except KeyboardInterrupt:
@@ -219,8 +234,21 @@ class Agent:
             t_end = time.monotonic()
             stats["elapsed"] = t_end - t_stream
             ct = stats.get("completion_tokens")
-            if ct:
-                gen = stats["elapsed"] - (stats.get("ttft") or 0.0)
+            # tok/s, most honest first: the engine's own decode clock
+            # (timings.predicted_per_second, which polystrata/llama.cpp send
+            # on the final chunk and log themselves), else the client-measured
+            # first-to-last token span, else the old rough span.  All three
+            # exclude tool execution - that happens after the stream ends and
+            # is timed separately as stats["tool_s"].
+            tim = stats.get("timings") or {}
+            pps = tim.get("predicted_per_second")
+            if pps:
+                stats["tok_s"] = float(pps)
+                stats["tok_est"] = False
+            elif ct:
+                gen = stats.get("gen_s")
+                if not gen or gen <= 0.05:
+                    gen = stats["elapsed"] - (stats.get("ttft") or 0.0)
                 if gen > 0.05:
                     stats["tok_s"] = ct / gen
                     stats["tok_est"] = False
@@ -259,6 +287,7 @@ class Agent:
             # Everything appended since the request went out: this round's
             # assistant tool-call message plus its tool results.
             since_request: list[dict] = [assistant_message]
+            t_tools0 = time.monotonic()
             for call in tool_calls:
                 name = call["function"]["name"]
                 raw_args = call["function"].get("arguments") or "{}"
@@ -270,6 +299,11 @@ class Agent:
                 renderer.tool_done(panel, ok=ok)
                 self.store.save(chat)
                 renderer.checkpoint()
+                # waiting on tools is not generation: keep it out of tok/s
+                # and show it as its own number
+                stats["tool_s"] = stats.get("tool_s", 0.0) + (time.monotonic() - t_tools0)
+                t_tools0 = time.monotonic()
+                renderer.set_stats(stats)
 
             # Tool output may have filled the context: compact before the next
             # round. The reported prompt tokens predate this round's tool

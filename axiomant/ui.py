@@ -15,6 +15,7 @@ from rich.console import Console, Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
@@ -46,6 +47,11 @@ from .shell_tool import build_tool_schema, tool_name
 
 _THINKING_DISPLAY_CAP = 8000
 
+# Lines the live view consumes besides the thinking text itself: status
+# strip panel (3), thinking panel borders (2), the more-lines-above marker
+# (1) and one line of slack.
+_LIVE_CHROME_LINES = 7
+
 
 def _fmt_tokens(n) -> str:
     if n is None:
@@ -76,6 +82,12 @@ def status_line(stats, *, state: str = "") -> Text:
     ct = s.get("completion_tokens")
     if ct is not None:
         segs.append((f"\u2193 {_fmt_tokens(ct)} gen", "cyan"))
+    th = s.get("think_tok")
+    if th:
+        segs.append((f"\U0001F9E0 ~{_fmt_tokens(th)} think", "yellow"))
+    ts = s.get("tool_s")
+    if ts:
+        segs.append((f"\U0001F527 {ts:.1f}s tools", "bright_blue"))
     rnd, rounds = s.get("round"), s.get("rounds")
     if rnd and rounds and rounds > 1:
         segs.append((f"round {rnd}/{rounds}", "blue"))
@@ -133,6 +145,34 @@ def _headers_from_key_input(text: str) -> dict[str, str] | None:
 # ---------------------------------------------------------------------------
 
 
+class _BottomCrop:
+    """Renderable that keeps only the last lines of its content.
+
+    ``rich.Live`` crops content taller than the terminal from the top
+    (``vertical_overflow="ellipsis"``), which hides the status strip - the
+    last item of the live group. This wrapper anchors the content to the
+    bottom instead: only the last ``height`` lines are emitted, so the
+    status strip stays visible at the bottom of the terminal even while a
+    long thinking block streams by.
+    """
+
+    def __init__(self, renderable: Any) -> None:
+        self.renderable = renderable
+
+    def __rich_console__(self, console: Console, options: Any):
+        # render with height=None so render_lines does not crop from the top;
+        # the bottom lines are kept instead.
+        lines = console.render_lines(self.renderable, options.update(height=None), pad=False)
+        height = options.size.height
+        if height > 0 and len(lines) > height:
+            lines = lines[-height:]
+        last = len(lines) - 1
+        for i, line in enumerate(lines):
+            yield from line
+            if i != last:
+                yield Segment.line()
+
+
 class TurnRenderer:
     """Live-streaming renderer for one assistant turn.
 
@@ -156,7 +196,10 @@ class TurnRenderer:
     def start(self) -> None:
         if self.live_enabled and self._live is None:
             self._live = Live(
-                self._compose(), console=self.console, transient=True, refresh_per_second=12
+                _BottomCrop(self._compose()),
+                console=self.console,
+                transient=True,
+                refresh_per_second=12,
             )
             self._live.start()
 
@@ -212,14 +255,35 @@ class TurnRenderer:
         self._running = None
 
     # -- internals --------------------------------------------------------------
-    def _thinking_panel(self, text: str) -> Panel:
+    def _thinking_panel(self, text: str, *, live: bool = False) -> Panel:
+        body = self._live_thinking_tail(text) if live else _cap(text)
         return Panel(
-            Text(_cap(text), style="dim italic"),
+            Text(body, style="dim italic"),
             title="🧠 thinking",
             border_style="bright_black",
             title_align="left",
             expand=True,
         )
+
+    def _live_thinking_tail(self, text: str) -> str:
+        """Tail of the thinking text that fits the live area while streaming.
+
+        The full text goes to scrollback when the turn ends; the live view
+        only shows the most recent reasoning. Keeping the panel short enough
+        that the whole live area (panel + status strip) fits on screen keeps
+        the stats visible at the bottom of the terminal.
+        """
+        height = self.console.size.height
+        budget = height - _LIVE_CHROME_LINES if height else 0
+        if budget < 3:
+            return text
+        lines = text.splitlines()
+        if len(lines) <= budget:
+            return text
+        dropped = len(lines) - budget
+        word = "line" if dropped == 1 else "lines"
+        marker = f"\u2026 ({dropped} more {word} above)"
+        return marker + "\n" + "\n".join(lines[-budget:])
 
     def _answer_panel(self, text: str, streaming: bool) -> Panel:
         body = Markdown(text) if self.cfg.ui.markdown else Text(text)
@@ -229,7 +293,7 @@ class TurnRenderer:
     def _compose(self):
         items: list[Any] = list(self._done)
         if self._thinking and self.cfg.ui.show_thinking:
-            items.append(self._thinking_panel(self._thinking))
+            items.append(self._thinking_panel(self._thinking, live=True))
         text = "".join(self._text_parts)
         if text:
             items.append(self._answer_panel(text, streaming=True))
@@ -249,7 +313,7 @@ class TurnRenderer:
     def _refresh(self) -> None:
         if self._live is not None:
             try:
-                self._live.update(self._compose())
+                self._live.update(_BottomCrop(self._compose()))
             except Exception:
                 pass
 
@@ -487,7 +551,10 @@ class InteractiveApp:
             ("", f"📁 {os.getcwd()} "),
         ]
         s = self._last_stats
-        if s and (s.get("tok_s") or s.get("prompt_tokens") is not None or s.get("ttft") is not None):
+        if s and (
+            s.get("tok_s") or s.get("prompt_tokens") is not None
+            or s.get("ttft") is not None or s.get("tool_s")
+        ):
             row.append(("", status_line(s).plain + " "))
         return row
 
