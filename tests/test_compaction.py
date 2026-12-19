@@ -446,3 +446,193 @@ def test_agent_tool_rejection_still_retries_without_tools(tmp_path):
     assert any("retrying without tools" in n for n in r.notices)
     assert agent.client.calls == 2
     assert chat.messages[-1]["role"] == "assistant"
+
+
+# ------------------------------------- regression: tool-only history (one
+# prompt + many tool rounds inside a single turn). The keep window then
+# contains no user message; compaction must still find a tool-safe cut point.
+
+
+def make_tool_rounds_chat(n_rounds: int = 12, pad: int = 200) -> Chat:
+    """One user prompt followed by n tool rounds - no second user message."""
+    chat = Chat(id="tr", title="tr", created_at=0.0, updated_at=0.0)
+    chat.messages.append({"role": "user", "content": "task " + "x" * pad})
+    for i in range(n_rounds):
+        chat.messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": f"c{i}", "type": "function",
+                "function": {"name": "powershell", "arguments": '{"command": "ls"}'},
+            }],
+        })
+        chat.messages.append({"role": "tool", "tool_call_id": f"c{i}", "content": "out " * pad})
+    return chat
+
+
+def test_find_cut_index_falls_back_inside_tool_rounds():
+    msgs = make_tool_rounds_chat(12).messages
+    cut = compaction.find_cut_index(msgs, 12)
+    assert cut > 0  # used to be 0: no user message inside the keep window
+    # never cuts at a tool message (its assistant parent would be orphaned)
+    assert msgs[cut].get("role") != "tool"
+    # every kept tool message still has its assistant call inside the window
+    for i in range(cut, len(msgs)):
+        if msgs[i]["role"] == "tool":
+            assert any(
+                m.get("role") == "assistant" and m.get("tool_calls")
+                and any(c["id"] == msgs[i]["tool_call_id"] for c in m["tool_calls"])
+                for m in msgs[cut:i]
+            )
+
+
+def test_find_cut_index_skips_interrupted_tool_batch():
+    # an assistant tool-call message whose results never all arrived must not
+    # become the start of the kept window
+    msgs = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "t", "arguments": "{}"}},
+            {"id": "b", "type": "function", "function": {"name": "t", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "a", "content": "partial"},
+    ]
+    cut = compaction.find_cut_index(msgs, 2)
+    assert cut == 0  # only the user message could start the window -> nothing to cut
+
+
+def test_compact_history_works_within_tool_rounds():
+    cfg = cfg_with(keep_recent=4, min_messages=2)
+    chat = make_tool_rounds_chat(10)
+    client = FakeClient(summary="GOALS: investigate the repo.")
+    assert compaction.compact_history(cfg, chat, client)
+    assert chat.messages[0]["role"] == "system"
+    assert chat.messages[0]["compacted"]
+    # the kept window stays API-valid: no orphaned tool results
+    api = messages_for_api(chat.messages)
+    pending: set = set()
+    for m in api:
+        if m["role"] == "assistant":
+            pending = {c["id"] for c in m.get("tool_calls") or []}
+        elif m["role"] == "tool":
+            assert m["tool_call_id"] in pending
+
+
+def test_should_compact_fires_within_tool_rounds():
+    # over the trigger with a tool-only history: compaction must be possible
+    # (this used to be silently skipped because no user message could be cut at)
+    msgs = make_tool_rounds_chat(12).messages
+    est = compaction.estimate_tokens(msgs)
+    cfg = cfg_with(context_tokens=est * 2 + 1000, reserve_tokens=1000,
+                   threshold=0.4, min_messages=2)
+    assert compaction.should_compact(cfg, msgs)
+
+
+class OverflowMidTurnClient:
+    """First request succeeds with a tool call; the request after that tool
+    round overflows (the tool output filled the context); the retry succeeds."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def stream_chat(self, messages, tools=None, model=None, max_tokens=None):
+        self.calls += 1
+        if self.calls == 1:
+            yield ("usage", {"prompt_tokens": 500})
+            yield ("tool_calls", [{
+                "id": "c0", "type": "function",
+                "function": {"name": "powershell", "arguments": '{"command": "echo hi"}'},
+            }])
+        elif self.calls == 2:
+            raise LLMError(
+                "400: request exceeds the context window: prompt (131364 tokens) "
+                "leaves no room to answer in the context (131072); "
+                "requests are never truncated")
+        else:
+            yield ("content", "ok")
+
+
+def test_agent_overflow_recovers_mid_tool_round(tmp_path):
+    """Regression for the reported failure: a long single-prompt session with
+    many tool rounds overflowed; compaction used to refuse with "could not
+    shrink the history" (no user message inside the keep window) and the turn
+    died with API error 400."""
+    from axiomant.agent import Agent
+    from rich.panel import Panel
+    from rich.text import Text
+    cfg = AppConfig()
+    cfg.compaction.context_tokens = 100000  # trigger far away: no proactive compaction
+    cfg.compaction.reserve_tokens = 1000
+    cfg.compaction.keep_recent = 2
+    cfg.compaction.min_messages = 2
+    store = ChatStore(tmp_path / "chats")
+    chat = store.draft("m")
+    # earlier history from the same session: prompt + tool rounds, and the
+    # keep window will hold no user message once this turn's round is appended
+    chat.messages = make_tool_rounds_chat(4).messages
+    agent = Agent(cfg, store, OverflowMidTurnClient())
+    agent.chat = chat
+    agent._execute_tool = lambda name, raw: ("out " * 20, Panel(Text("t")), True)
+    r = StubRenderer()
+    agent.run("continue", r)
+    # the overflow triggered a compaction that found a tool-safe cut point
+    assert chat.messages[0].get("compacted")
+    assert chat.messages[1].get("tool_calls")  # cut landed mid tool-rounds
+    assert not any("could not shrink" in n for n in r.notices)
+    # the retry succeeded and the turn completed
+    assert chat.messages[-1]["role"] == "assistant"
+    assert chat.messages[-1]["content"] == "ok"
+    assert agent.client.calls == 4  # tool round, overflow, summarize, retry
+
+
+class RoundThenTextClient:
+    """Round 1: usage below the trigger + a tool call. Round 2: plain text."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def stream_chat(self, messages, tools=None, model=None, max_tokens=None):
+        self.calls += 1
+        if self.calls == 1:
+            yield ("usage", {"prompt_tokens": 7000})
+            yield ("tool_calls", [{
+                "id": "c0", "type": "function",
+                "function": {"name": "powershell", "arguments": '{"command": "echo hi"}'},
+            }])
+        else:
+            yield ("usage", {"prompt_tokens": 300})
+            yield ("content", "done")
+
+
+def test_agent_compacts_within_tool_round_when_output_fills_context(tmp_path):
+    """The between-rounds check must count the tool output that was just
+    appended: the reported prompt tokens predate it, so a round of large tool
+    output would otherwise slip past the threshold and overflow the next
+    request."""
+    from axiomant.agent import Agent
+    from rich.panel import Panel
+    from rich.text import Text
+    cfg = AppConfig()
+    cfg.compaction.context_tokens = 10000
+    cfg.compaction.reserve_tokens = 1000  # usable 9000 -> trigger 7200
+    cfg.compaction.threshold = 0.8
+    cfg.compaction.keep_recent = 2
+    cfg.compaction.min_messages = 2
+    store = ChatStore(tmp_path / "chats")
+    chat = store.draft("m")
+    agent = Agent(cfg, store, RoundThenTextClient())
+    agent.chat = chat
+    big = "y" * 40000  # ~10k tokens at 4 chars/token
+
+    def fake_exec(name, raw):
+        return big, Panel(Text("big output")), True
+    agent._execute_tool = fake_exec
+    r = StubRenderer()
+    agent.run("go", r)
+    # 7000 reported tokens were below the trigger, but the tool output pushed
+    # the context past it: compaction ran between the rounds
+    assert chat.messages[0].get("compacted")
+    assert any("nearly full" in n for n in r.notices)
+    assert agent.client.calls == 3  # tool round, summarize, final round
+    assert chat.messages[-1]["role"] == "assistant"
+    assert chat.messages[-1]["content"] == "done"
