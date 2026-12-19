@@ -11,10 +11,12 @@ How it works
     over the stored messages (plus the system prompt).
 2.  When the estimate reaches ``threshold`` of the *usable* context
     (``context_tokens - reserve_tokens``), compaction runs.
-3.  The oldest messages are cut at a user-message boundary (so no tool result
-    is ever orphaned), summarized by the LLM, and replaced by one
-    ``{"role": "system", "compacted": true}`` message. The most recent
-    ``keep_recent`` messages are kept verbatim.
+3.  The oldest messages are cut at a user-message boundary when one exists
+    (so no tool result is ever orphaned); inside a long tool-only stretch -
+    a single prompt with many tool rounds - the cut falls back to a
+    tool-safe assistant boundary. The dropped history is summarized by the
+    LLM and replaced by one ``{"role": "system", "compacted": true}``
+    message; the most recent ``keep_recent`` messages are kept verbatim.
 4.  If the summarization call fails, a short mechanical note replaces the
     dropped history instead, so the context still shrinks.
 
@@ -143,33 +145,58 @@ def should_compact(
 
 
 def find_cut_index(messages: list[dict], keep_recent: int) -> int:
-    """Index where the kept window starts - always on a user message.
+    """Index where the kept window starts - on a user message if possible.
 
-    Keeps at most ``keep_recent`` recent messages; the start is advanced to
-    the next user message so no tool result is ever orphaned (tool messages
-    only make sense together with the assistant tool-call message before
-    them). Returns 0 when there is nothing safe to cut.
+    Keeps at most ``keep_recent`` recent messages. The start is first moved
+    to the next user message so the kept window begins at a clean
+    conversational boundary. When the keep window holds no user message -
+    e.g. a single prompt followed by many tool rounds inside one turn - it
+    falls back to the next tool-safe boundary instead of giving up: never a
+    ``tool`` message (its assistant parent would be orphaned), and an
+    assistant tool-call message only when every one of its results is
+    present. Returns 0 when there is nothing safe to cut.
     """
     n = len(messages)
     keep_recent = max(1, keep_recent)
     start = max(0, n - keep_recent)
-    while start < n and messages[start].get("role") != "user":
-        start += 1
-    if start >= n:
-        for i in range(n - 1, -1, -1):
-            if messages[i].get("role") == "user":
-                start = i
-                break
-        else:
-            return 0
-    return start
+
+    # Preferred cut: the next user message inside the keep window.
+    probe = start
+    while probe < n and messages[probe].get("role") != "user":
+        probe += 1
+    if probe < n:
+        return probe
+
+    # Fallback: no user message in the keep window (a long tool-only
+    # stretch). Cut at the next tool-safe boundary so compaction still
+    # works mid-turn instead of ending in a context-overflow error.
+    start = max(0, n - keep_recent)
+    while start < n:
+        msg = messages[start]
+        role = msg.get("role")
+        if role == "tool":
+            start += 1  # orphaned tool result: never a valid cut point
+            continue
+        calls = msg.get("tool_calls") or []
+        if role == "assistant" and calls:
+            # keep the whole batch only when every tool result is present
+            following = messages[start + 1:start + 1 + len(calls)]
+            if len(following) == len(calls) and all(
+                m.get("role") == "tool" for m in following
+            ):
+                return start
+            start += 1  # batch was cut short (interrupted): skip past it
+            continue
+        return start  # plain assistant / system message: safe boundary
+    return 0
 
 
 def can_compact(messages: list[dict], keep_recent: int) -> bool:
     """True when ``compact_history`` would actually replace something.
 
     Mirrors the refusal conditions in ``compact_history``: there must be a
-    safe cut point (a user message, so no tool result is orphaned), and the
+    safe cut point (a user message, or - inside a tool-only stretch - a
+    tool-safe assistant boundary, so no tool result is orphaned), and the
     cut must not leave only a previous summary to re-summarize. Callers use
     this to avoid announcing compaction when there is nothing to compact.
     """

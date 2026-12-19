@@ -183,14 +183,16 @@ Long conversations eventually fill the model's context window. Axiomant
 summarizes older history automatically so chats can keep going:
 
 - Before each turn (and between tool rounds), the prompt size is estimated
-  (endpoint-reported `prompt_tokens` when available, else a characters-per-
-  token heuristic) and compared against the usable context
-  (`context - reserved output tokens`).
+  (endpoint-reported `prompt_tokens` when available - plus the tool output
+  appended since that request - else a characters-per-token heuristic) and
+  compared against the usable context (`context - reserved output tokens`).
 - At `compaction.threshold` (default **0.8**) of the usable window, the
   conversation is compacted: the oldest messages are replaced by a single
   LLM-generated summary, while the most recent `keep_recent` messages
-  (default **12**, always cut at a user-message boundary so tool calls stay
-  valid) are kept verbatim.
+  (default **12**) are kept verbatim. The cut lands on a user-message
+  boundary when possible; inside a long tool-only stretch (one prompt, many
+  tool rounds) it falls back to a tool-safe assistant boundary, so tool
+  calls stay valid and compaction still works mid-turn.
 - If the endpoint still reports a context overflow, Axiomant compacts and
   retries the request once.
 - `/compact` compacts on demand; the summary shows up in the transcript as a

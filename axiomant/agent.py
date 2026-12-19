@@ -13,7 +13,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .config import AppConfig
-from .compaction import compact_history, is_context_overflow, should_compact
+from .compaction import compact_history, estimate_tokens, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError
 from . import shell_tool
 from .storage import Chat, messages_for_api
@@ -256,6 +256,9 @@ class Agent:
             renderer.commit()
             self.store.save(chat)
 
+            # Everything appended since the request went out: this round's
+            # assistant tool-call message plus its tool results.
+            since_request: list[dict] = [assistant_message]
             for call in tool_calls:
                 name = call["function"]["name"]
                 raw_args = call["function"].get("arguments") or "{}"
@@ -263,13 +266,24 @@ class Agent:
                 tool_message = {"role": "tool", "tool_call_id": call["id"], "content": result_text}
                 chat.messages.append(tool_message)
                 api_messages.append(tool_message)
+                since_request.append(tool_message)
                 renderer.tool_done(panel, ok=ok)
                 self.store.save(chat)
                 renderer.checkpoint()
 
-            # Tool output may have filled the context: compact before the next round.
+            # Tool output may have filled the context: compact before the next
+            # round. The reported prompt tokens predate this round's tool
+            # output, so add an estimate of what was appended since the
+            # request - otherwise a round of large tool output slips past the
+            # threshold and the next request overflows.
+            reported = stats.get("prompt_tokens")
+            last_prompt = reported
+            if reported is not None:
+                last_prompt = reported + estimate_tokens(
+                    since_request, self.cfg.compaction.chars_per_token
+                )
             if self._compact_if_needed(
-                chat, renderer, last_prompt_tokens=stats.get("prompt_tokens"),
+                chat, renderer, last_prompt_tokens=last_prompt,
                 system_prompt=system_prompt,
             ):
                 api_messages = [{"role": "system", "content": system_prompt}]
