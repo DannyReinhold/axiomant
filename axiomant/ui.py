@@ -82,6 +82,12 @@ def status_line(stats, *, state: str = "") -> Text:
     ct = s.get("completion_tokens")
     if ct is not None:
         segs.append((f"\u2193 {_fmt_tokens(ct)} gen", "cyan"))
+    th = s.get("think_tok")
+    if th:
+        segs.append((f"\U0001F9E0 ~{_fmt_tokens(th)} think", "yellow"))
+    ts = s.get("tool_s")
+    if ts:
+        segs.append((f"\U0001F527 {ts:.1f}s tools", "bright_blue"))
     rnd, rounds = s.get("round"), s.get("rounds")
     if rnd and rounds and rounds > 1:
         segs.append((f"round {rnd}/{rounds}", "blue"))
@@ -545,7 +551,10 @@ class InteractiveApp:
             ("", f"📁 {os.getcwd()} "),
         ]
         s = self._last_stats
-        if s and (s.get("tok_s") or s.get("prompt_tokens") is not None or s.get("ttft") is not None):
+        if s and (
+            s.get("tok_s") or s.get("prompt_tokens") is not None
+            or s.get("ttft") is not None or s.get("tool_s")
+        ):
             row.append(("", status_line(s).plain + " "))
         return row
 

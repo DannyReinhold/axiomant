@@ -6,8 +6,15 @@ translated into a small event stream:
 
     ("thinking", str)     reasoning / chain-of-thought text
     ("content", str)      answer text
+    ("tool_delta", str)   tool-call name/argument fragment, as it arrives
+                          (feeds the live token-rate estimate; the assembled
+                          calls still come once, at the end)
     ("tool_calls", list)  assembled tool calls (emitted once, at the end)
     ("ttft", float)       seconds from request start to first token (prefill)
+    ("gen_span", float)   seconds from the first generated token to the last:
+                          the window generation actually occupied
+    ("timings", dict)     llama.cpp-style `timings` from the final chunk, when
+                          the endpoint sends them (polystrata, llama.cpp)
     ("usage", dict)       token usage, when the endpoint reports it
     ("done", str)         finish reason
 """
@@ -158,7 +165,10 @@ class LLMClient:
         tool_acc: dict[int, dict] = {}
         finish: str | None = None
         usage: dict | None = None
+        timings: dict | None = None
         t_start = time.monotonic()
+        t_first_at: float | None = None   # first generated token, absolute clock
+        t_last: float | None = None       # last chunk that carried generated text
         first_token = False
         try:
             for chunk in stream:
@@ -169,12 +179,20 @@ class LLMClient:
                         "completion_tokens": getattr(u, "completion_tokens", None),
                         "total_tokens": getattr(u, "total_tokens", None),
                     }
+                tim = getattr(chunk, "timings", None)   # extra field, llama.cpp-style
+                if tim is None:
+                    me = getattr(chunk, "model_extra", None)
+                    if isinstance(me, dict):
+                        tim = me.get("timings")
+                if tim:
+                    timings = tim
                 choices = getattr(chunk, "choices", None)
                 if not choices:  # e.g. the trailing usage-only chunk
                     continue
                 if not first_token:
                     first_token = True
-                    yield ("ttft", time.monotonic() - t_start)
+                    t_first_at = time.monotonic()
+                    yield ("ttft", t_first_at - t_start)
                 choice = choices[0]
                 if choice.finish_reason:
                     finish = choice.finish_reason
@@ -188,10 +206,12 @@ class LLMClient:
 
                 reasoning = _extract_reasoning(d)
                 if reasoning:
+                    t_last = time.monotonic()
                     yield ("thinking", reasoning)
 
                 content = d.get("content")
                 if isinstance(content, str) and content:
+                    t_last = time.monotonic()
                     yield ("content", content)
 
                 for tc in d.get("tool_calls") or []:
@@ -211,9 +231,13 @@ class LLMClient:
                             acc["function"]["name"] = name
                         elif not name.startswith(current) and not current.startswith(name):
                             acc["function"]["name"] += name
+                        t_last = time.monotonic()
+                        yield ("tool_delta", name)
                     arguments = fn.get("arguments")
                     if arguments:
                         acc["function"]["arguments"] += arguments
+                        t_last = time.monotonic()
+                        yield ("tool_delta", arguments)
         except KeyboardInterrupt:
             try:
                 stream.close()
@@ -233,6 +257,10 @@ class LLMClient:
             calls.append(acc)
         if calls:
             yield ("tool_calls", calls)
+        if t_first_at is not None and t_last is not None and t_last >= t_first_at:
+            yield ("gen_span", t_last - t_first_at)
+        if timings:
+            yield ("timings", timings)
         if usage and any(usage.values()):
             yield ("usage", usage)
         yield ("done", finish)

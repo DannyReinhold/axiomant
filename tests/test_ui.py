@@ -113,3 +113,25 @@ def test_renderer_smoke_live_stream():
     out = buf.getvalue()
     assert "hello world" in out
     assert "think 99" in out  # full thinking committed to scrollback
+
+
+# ------------------------------------------------------------ status strip
+
+
+def test_status_line_shows_think_and_tool_time():
+    """The strip breaks out thinking tokens and tool-wait time separately."""
+    from axiomant.ui import status_line
+    plain = status_line({
+        "tok_s": 98.6, "completion_tokens": 715,
+        "think_tok": 120, "tool_s": 12.5,
+    }).plain
+    assert "98.6 tok/s" in plain
+    assert "715 gen" in plain
+    assert "~120 think" in plain
+    assert "12.5s tools" in plain
+
+
+def test_status_line_marks_estimated_rate():
+    from axiomant.ui import status_line
+    assert "~" in status_line({"tok_s": 5.0, "tok_est": True}).plain
+    assert "tok/s~" not in status_line({"tok_s": 5.0, "tok_est": False}).plain
