@@ -495,6 +495,8 @@ class InteractiveApp(ConfigUI):
             if getattr(self.args, "verbose", False) or self._running_reminder:
                 raise
         finally:
+            if self.agent.chat is not None:
+                self.chat = self.agent.chat
             self._last_stats = dict(renderer.stats)
             self._renderer = None
 
@@ -694,17 +696,13 @@ class InteractiveApp(ConfigUI):
 
     def _topic_command(self, rest: str) -> None:
         """Inspect topics and override the current chat's automatic assignment."""
-        if self.chat is None:
-            self.chat = self.store.draft(self.cfg.llm.model)
-        if self.store.get(self.chat.id) is None:
-            self.store.save(self.chat)
         parts = rest.split(maxsplit=1)
         action = parts[0].lower() if parts else ""
         value = parts[1].strip() if len(parts) > 1 else ""
         if action in ("add", "set", "instructions") and not value:
             self.console.print("[red]usage: /topic add|set|instructions <name> [text][/]")
             return
-        if action in ("add", "set"):
+        if action in ("add", "set", "instructions"):
             name, _, description = value.partition(" ")
             if action == "add":
                 topic = self.store.db.get_topic(name) or Topic(name=name)
@@ -722,9 +720,13 @@ class InteractiveApp(ConfigUI):
                 self.store.db.save_topic(topic)
                 self.console.print(f"[dim]topic instructions saved:[/] [bold]{topic.name}[/]")
                 return
-            if not self.chat or not self.store.db.get_topic(name):
-                self.console.print(f"[red]unknown topic or no current chat: {name!r}[/]")
+            if not self.store.db.get_topic(name):
+                self.console.print(f"[red]unknown topic: {name!r}[/]")
                 return
+            if self.chat is None:
+                self.chat = self.store.draft(self.cfg.llm.model)
+            if self.store.get(self.chat.id) is None:
+                self.store.save(self.chat)
             updated = self.store.db.set_chat_topic(self.chat.id, name, source="user")
             if updated:
                 self.chat = updated
@@ -754,6 +756,10 @@ class InteractiveApp(ConfigUI):
             if topic is None:
                 self.console.print(f"[red]unknown topic {rest!r}[/]")
                 return
+            if self.chat is None:
+                self.chat = self.store.draft(self.cfg.llm.model)
+            if self.store.get(self.chat.id) is None:
+                self.store.save(self.chat)
             updated = self.store.db.set_chat_topic(self.chat.id, topic.name, source="user")
             if updated:
                 self.chat = updated

@@ -153,3 +153,15 @@ def test_agent_topic_tool_roundtrip_persists_and_updates_live_chat(tmp_path):
     assert agent.chat.revision == saved.revision
     assert any(m.get("role") == "tool" and "Assigned chat" in m.get("content", "")
                for m in saved.messages)
+
+
+def test_topic_instructions_and_no_draft_persistence_on_list(tmp_path):
+    cfg = cfg_for(tmp_path)
+    app = InteractiveApp(cfg, None)
+    app.console = Console(file=io.StringIO(), width=120)
+    app.store.db.save_topic(Topic(name="development", description="Coding"))
+    app.chat = None
+    app._topic_command("list")
+    assert app.chat is None
+    app._topic_command("instructions development Be concise")
+    assert app.store.db.get_topic("development").instructions == "Be concise"
