@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import sys
 import time
 from typing import Any
@@ -44,6 +45,13 @@ from .llm import LLMClient, LLMError, probe_endpoint
 from .mcp_manager import MCPManager
 from .storage import Chat, ChatStore, chat_to_markdown
 from .shell_tool import build_tool_schema, tool_name
+from .reminders import (
+    ReminderScheduler,
+    ReminderStore,
+    build_reminder_tool_schemas,
+    format_local,
+    reminder_trigger_message,
+)
 
 _THINKING_DISPLAY_CAP = 8000
 
@@ -435,7 +443,7 @@ class SlashCompleter(Completer):
     COMMANDS = [
         "/help", "/new", "/chats", "/use", "/rename", "/delete", "/history",
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
-        "/clear", "/quit", "/exit", "/config", "/compact",
+        "/reminders", "/clear", "/quit", "/exit", "/config", "/compact",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -491,6 +499,9 @@ class InteractiveApp:
         self.args = args
         self.console = Console()
         self.store = ChatStore(cfg.chat_dir)
+        self.reminder_store = ReminderStore(cfg.reminders_dir)
+        self._reminder_queue: queue.Queue = queue.Queue()
+        self._reminder_scheduler: ReminderScheduler | None = None
         self.client = LLMClient(cfg.llm)
         self.mcp: MCPManager | None = None
         self.chat: Chat | None = None
@@ -569,12 +580,15 @@ class InteractiveApp:
         self._connect_mcp()
         self._resolve_chat(chat_ref, continue_last)
         self.agent = Agent(
-            self.cfg, self.store, self.client, mcp=self.mcp, confirm_fn=self._confirm_command
+            self.cfg, self.store, self.client, mcp=self.mcp, confirm_fn=self._confirm_command,
+            reminder_store=self.reminder_store,
         )
         self.agent.chat = self.chat
+        self._start_reminders()
         self._print_chat_header()
 
         while True:
+            self._drain_reminders()
             try:
                 line = self._read_line()
             except (EOFError, KeyboardInterrupt):
@@ -671,6 +685,8 @@ class InteractiveApp:
         parts = []
         if self.cfg.shell.enabled:
             parts.append(f"[green]{tool_name(self.cfg.shell.shell)}[/]")
+        if self.cfg.reminders.enabled:
+            parts.append("[cyan]reminders[/]")
         if self.mcp:
             for name, status, count in self.mcp.summary():
                 if status == "connected":
@@ -759,6 +775,139 @@ class InteractiveApp:
             raise KeyboardInterrupt
         return "no"
 
+    # -- reminders -----------------------------------------------------------------
+
+    def _start_reminders(self) -> None:
+        """Start the in-process reminder scheduler (no-op when disabled)."""
+        if not self.cfg.reminders.enabled or self._reminder_scheduler is not None:
+            return
+        self._reminder_scheduler = ReminderScheduler(
+            self.reminder_store,
+            interval=self.cfg.reminders.poll_interval,
+            on_fire=self._on_reminder_fire,
+            bell=self.cfg.reminders.bell,
+        )
+        self._reminder_scheduler.start()
+
+    def _stop_reminders(self) -> None:
+        sched = self._reminder_scheduler
+        self._reminder_scheduler = None
+        if sched is not None:
+            try:
+                sched.stop()
+            except Exception:
+                pass
+
+    def _apply_reminders_enabled(self, enabled: bool) -> None:
+        """Live-apply ``/config set reminders.enabled``: start or stop the scheduler."""
+        if enabled:
+            self._start_reminders()
+        else:
+            self._stop_reminders()
+
+    def _on_reminder_fire(self, r) -> None:
+        """Scheduler-thread callback: enqueue only - the main loop runs the turn."""
+        self._reminder_queue.put(r)
+
+    def _drain_reminders(self) -> None:
+        """Run reminders that fired since the last checkpoint as chat turns.
+
+        Called at the top of every input-loop iteration, so a reminder that
+        fired mid-turn - or while the user was typing - becomes a chat turn as
+        soon as the loop is idle again.
+        """
+        fired: list[Any] = []
+        while True:
+            try:
+                fired.append(self._reminder_queue.get_nowait())
+            except queue.Empty:
+                break
+        for r in fired:
+            self._run_reminder(r)
+
+    def _run_reminder(self, r) -> None:
+        assert self.agent is not None
+        msg = reminder_trigger_message(r)
+        self.console.print(
+            Panel(
+                Text(msg),
+                title=f"reminder {r.id} fired",
+                border_style="cyan",
+                title_align="left",
+                expand=True,
+            )
+        )
+        target: Chat | None = None
+        if r.target_session_id:
+            try:
+                target = self.store.get(r.target_session_id)
+            except ValueError:
+                target = None  # deleted or ambiguous ref: fall back to a new chat
+        if target is None:
+            target = self.store.draft(self.cfg.llm.model)
+            target.title = f"reminder: {' '.join(r.prompt.split())[:56]}"
+        if self.chat is None or target.id != self.chat.id:
+            self.agent.reset_chat_state()
+        self.chat = target
+        self._run_turn(msg)
+
+    def _reminders_command(self, rest: str) -> None:
+        """/reminders - list all reminders; /reminders cancel <id> cancels one."""
+        parts = rest.split(maxsplit=1)
+        if parts and parts[0].lower() == "cancel":
+            rid = parts[1].strip() if len(parts) > 1 else ""
+            if not rid:
+                self.console.print("[red]usage: /reminders cancel <id>[/]")
+                return
+            try:
+                r = self.reminder_store.get(rid)
+            except ValueError as exc:
+                self.console.print(f"[red]{exc}[/]")
+                return
+            if r is None:
+                self.console.print(f"[red]no reminder matching {rid!r}[/]")
+            elif r.status != "PENDING":
+                self.console.print(
+                    f"[yellow]reminder {r.id} is {r.status} - nothing to cancel[/]"
+                )
+            else:
+                self.reminder_store.cancel(rid)
+                self.console.print(f"[dim]cancelled reminder[/] [bold]{r.id}[/]")
+            return
+        reminders = self.reminder_store.list()
+        if not reminders:
+            self.console.print("[dim]no reminders scheduled[/]")
+            return
+        table = Table(title="reminders", header_style="bold")
+        table.add_column("id", style="cyan", no_wrap=True)
+        table.add_column("status")
+        table.add_column("trigger")
+        table.add_column("repeats")
+        table.add_column("prompt", overflow="fold")
+        status_style = {
+            "PENDING": "green", "FIRED": "dim", "CANCELLED": "red", "FAILED": "red",
+        }
+        for r in reminders:
+            try:
+                when = format_local(r.trigger_epoch())
+            except ValueError:
+                when = f"(invalid: {r.trigger_at})"
+            st = status_style.get(r.status, "")
+            table.add_row(
+                r.id,
+                f"[{st}]{r.status}[/{st}]" if st else r.status,
+                when,
+                r.recurrence or "-",
+                r.prompt[:80],
+            )
+        self.console.print(table)
+        pending = sum(1 for r in reminders if r.status == "PENDING")
+        self.console.print(
+            f"[dim]{pending} pending - reminders fire while this session is "
+            "running; overdue ones fire on the next start. "
+            "Cancel with /reminders cancel <id>.[/]"
+        )
+
     # -- slash commands -----------------------------------------------------------
     def _handle_command(self, line: str) -> bool:
         """Handle a /command. Returns True when the app should quit."""
@@ -844,6 +993,8 @@ class InteractiveApp:
             )
         elif cmd == "/tools":
             self._print_tools()
+        elif cmd == "/reminders":
+            self._reminders_command(rest)
         elif cmd == "/compact":
             self._compact_now()
         elif cmd == "/config":
@@ -869,6 +1020,7 @@ class InteractiveApp:
             ("/models", "show the model catalog"),
             ("/thinking [on|off]", "toggle thinking display"),
             ("/tools", "list tools the model can call"),
+            ("/reminders [cancel <id>]", "list scheduled reminders or cancel one"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
             ("/compact", "summarize old history to free up context"),
             ("/clear", "clear the screen"),
@@ -957,6 +1109,10 @@ class InteractiveApp:
         if self.cfg.shell.enabled:
             fn = build_tool_schema(self.cfg.shell.shell)["function"]
             table.add_row(fn["name"], "builtin", fn["description"])
+        if self.cfg.reminders.enabled:
+            for tool in build_reminder_tool_schemas():
+                fn = tool["function"]
+                table.add_row(fn["name"], "builtin", (fn.get("description") or "")[:120])
         if self.mcp:
             for tool in self.mcp.openai_tools:
                 fn = tool["function"]
@@ -1223,6 +1379,8 @@ class InteractiveApp:
 
         if spec.key.startswith("llm."):
             self._reload_llm_client()
+        if spec.key == "reminders.enabled":
+            self._apply_reminders_enabled(bool(coerced))
 
         msg = f"[green]updated[/] {key} = {self._fmt_value(spec, coerced)}"
         if saved:
@@ -1614,6 +1772,7 @@ class InteractiveApp:
         return False, status
 
     def _cleanup(self) -> None:
+        self._stop_reminders()
         if self.mcp:
             try:
                 self.mcp.stop()

@@ -57,6 +57,11 @@ and *answer* panels, and lets the model drive your machine through a built-in
   window, older history is summarized automatically (threshold, keep-window
   and more are configurable; see [Autocompaction](#autocompaction)).
   `/compact` compacts on demand.
+- **Reminders** — the model can schedule itself future chat turns ("remind me
+  Tuesday at 15:00 to …") via built-in `schedule_reminder` / `list_reminders` /
+  `cancel_reminder` tools. An in-process scheduler fires them as chat turns
+  while Axiomant runs; overdue ones fire on the next start. Manage them with
+  `/reminders` (see [Reminders](#reminders)).
 
 ## Install
 
@@ -217,6 +222,47 @@ min_messages = 8           # never compact shorter chats
 /config set compaction.threshold 0.7
 /config set compaction.keep_recent 20
 /compact
+```
+
+## Reminders
+
+You can tell the assistant things like "remind me on Tuesday at 15:00 to
+water the plants", and Axiomant triggers a chat turn at that time in which
+the model sees the stored instruction and acts on it.
+
+- The model uses the built-in tools `schedule_reminder(trigger_at, prompt,
+  target_session_id?, recurrence?)`, `list_reminders(status?)` and
+  `cancel_reminder(id)`. It never touches OS cron jobs or systemd timers.
+  The system prompt carries the current date, weekday, local time, timezone
+  name and UTC offset (rebuilt every turn), so relative expressions resolve
+  to an exact ISO-8601 timestamp.
+- Reminders persist as one JSON file each under `~/.axiomant/reminders/` -
+  the same convention as chats, no database. Fields: `id`, `trigger_at`
+  (UTC ISO-8601), `prompt`, `status` (`PENDING`/`FIRED`/`CANCELLED`/`FAILED`),
+  `target_session_id` (optional; omit for a new chat), `recurrence`
+  (optional simple interval like `30m`, `2h`, `1d`, `1w`; cron is not
+  supported), `created_at`.
+- A lightweight in-process scheduler polls every `poll_interval` seconds
+  (default 20). Due reminders are atomically marked `FIRED` (or rescheduled
+  to their next occurrence) *before* the turn runs, so a reminder can never
+  fire twice. Reminders only fire while an Axiomant session is running;
+  ones that came due while it was closed fire on the next start, and the
+  injected message shows both the scheduled and the actual current time so
+  the model can tell it is running late.
+- `/reminders` lists all reminders, `/reminders cancel <id>` cancels one.
+  With `bell = true` the terminal bell rings when a reminder fires.
+
+```toml
+[reminders]
+enabled = true
+poll_interval = 20      # seconds between scheduler ticks
+bell = false            # terminal bell when a reminder fires
+```
+
+```text
+/reminders
+/reminders cancel a1b2c3d4e5f6
+/config set reminders.bell true
 ```
 
 ## The shell tool
