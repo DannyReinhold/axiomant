@@ -33,6 +33,22 @@ def config_dir() -> Path:
     return Path.home() / ".axiomant"
 
 
+def mask_secret(value: str) -> str:
+    """Mask a secret for display: small prefix/suffix only, never the whole value."""
+    if not value:
+        return ""
+    if len(value) <= 8:
+        return "******"
+    return f"{value[:4]}...{value[-3:]}"
+
+
+def describe_secret(value: str) -> str:
+    """'not set' or the masked value with its length - safe for error messages."""
+    if not value:
+        return "not set"
+    return f"{mask_secret(value)} ({len(value)} chars)"
+
+
 @dataclass
 class LLMConfig:
     base_url: str = "http://localhost:12345/v1"
@@ -44,6 +60,11 @@ class LLMConfig:
     extra_body: dict[str, Any] = field(default_factory=dict)
     request_timeout: float = 600.0
     max_tool_rounds: int = 12
+    # Diagnostics for auth errors: how the effective api_key was derived.
+    # Entries: {"stage": str, "info": str (masked), "used": bool}.
+    auth_trace: list[dict] = field(default_factory=list)
+    # Human-readable origin of the effective base_url.
+    base_url_source: str = ""
 
 
 @dataclass
@@ -203,14 +224,35 @@ def load_config(args: Any = None) -> AppConfig:
         request_timeout=float(llm_d.get("request_timeout", 600.0)),
         max_tool_rounds=int(llm_d.get("max_tool_rounds", 12)),
     )
+    # --- auth diagnostics trace (masked; rendered on authentication errors) ---
+    llm.auth_trace = [{
+        "stage": "config.toml [llm] api_key",
+        "info": describe_secret(llm.api_key),
+        "used": False,
+    }]
+    llm.base_url_source = (
+        "config.toml [llm] base_url" if llm_d.get("base_url") else "built-in default"
+    )
+    _key_winner = 0 if llm.api_key else -1
+
+    def _trace_key(stage: str, value: str) -> None:
+        nonlocal _key_winner
+        llm.auth_trace.append(
+            {"stage": stage, "info": describe_secret(value), "used": False}
+        )
+        if value:
+            llm.api_key = value
+            _key_winner = len(llm.auth_trace) - 1
+
     # Generic OpenAI-convention env vars are fallbacks only: a catalog model
     # chosen via /model declares its own endpoint and key source (e.g.
     # OPENROUTER_API_KEY) and wins over them. AXIOMANT_* (below) and CLI
     # flags remain the explicit overrides.
     if os.environ.get("OPENAI_BASE_URL"):
         llm.base_url = os.environ["OPENAI_BASE_URL"]
-    if os.environ.get("OPENAI_API_KEY"):
-        llm.api_key = os.environ["OPENAI_API_KEY"]
+        llm.base_url_source = "env OPENAI_BASE_URL"
+    _trace_key("env OPENAI_API_KEY (generic fallback)",
+               os.environ.get("OPENAI_API_KEY", ""))
 
     # A model chosen via /model (state.toml) becomes the default, overriding the
     # [llm] section and the generic OPENAI_* fallbacks. AXIOMANT_* environment
@@ -218,11 +260,17 @@ def load_config(args: Any = None) -> AppConfig:
     if selected is not None:
         if selected.base_url:
             llm.base_url = selected.base_url
+            llm.base_url_source = f"catalog model '{selected.id}'"
         if selected.id:
             llm.model = selected.id
         _key = selected.resolve_api_key()
-        if _key:
-            llm.api_key = _key
+        if selected.api_key_env:
+            _stage = f"catalog model '{selected.id}' via env {selected.api_key_env}"
+        elif selected.api_key:
+            _stage = f"catalog model '{selected.id}' (api_key in catalog entry)"
+        else:
+            _stage = f"catalog model '{selected.id}' (no key declared)"
+        _trace_key(_stage, _key)
         if selected.temperature is not None:
             llm.temperature = selected.temperature
         if selected.max_tokens:
@@ -233,20 +281,23 @@ def load_config(args: Any = None) -> AppConfig:
     env_base = os.environ.get("AXIOMANT_BASE_URL")
     if env_base:
         llm.base_url = env_base
-    env_key = os.environ.get("AXIOMANT_API_KEY")
-    if env_key:
-        llm.api_key = env_key
+        llm.base_url_source = "env AXIOMANT_BASE_URL"
+    _trace_key("env AXIOMANT_API_KEY", os.environ.get("AXIOMANT_API_KEY", ""))
     if os.environ.get("AXIOMANT_MODEL"):
         llm.model = os.environ["AXIOMANT_MODEL"]
     if args is not None:
         if getattr(args, "base_url", None):
             llm.base_url = args.base_url
+            llm.base_url_source = "CLI --base-url"
         if getattr(args, "api_key", None):
-            llm.api_key = args.api_key
+            _trace_key("CLI --api-key", args.api_key)
         if getattr(args, "model", None):
             llm.model = args.model
         if getattr(args, "system", None):
             llm.system_prompt = args.system
+
+    for _i, _entry in enumerate(llm.auth_trace):
+        _entry["used"] = _i == _key_winner
     if not llm.base_url.startswith(("http://", "https://")):
         raise ValueError(
             f"invalid llm.base_url {llm.base_url!r} — must start with http:// or https:// "

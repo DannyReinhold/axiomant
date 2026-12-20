@@ -27,7 +27,7 @@ import secrets
 import time
 from typing import Any, Iterator
 
-from .config import LLMConfig
+from .config import LLMConfig, describe_secret
 
 
 class LLMError(Exception):
@@ -74,6 +74,71 @@ def _extract_reasoning(delta: dict) -> str:
     return ""
 
 
+# Provider-typical key env vars, matched against the endpoint host.
+_PROVIDER_KEY_VARS = [
+    ("openrouter.ai", "OPENROUTER_API_KEY"),
+    ("api.openai.com", "OPENAI_API_KEY"),
+    ("mistral.ai", "MISTRAL_API_KEY"),
+]
+
+
+def render_auth_diagnostics(cfg: LLMConfig) -> str:
+    """Masked diagnostics for a 401/403: how key and endpoint were derived.
+
+    Never prints a full secret - only masked prefix/suffix and lengths.
+    """
+    lines: list[str] = []
+    lines.append("Diagnostics (evaluation order - later stages override earlier ones):")
+    trace = getattr(cfg, "auth_trace", None) or []
+    if trace:
+        for i, entry in enumerate(trace, 1):
+            mark = "   <-- used" if entry.get("used") else ""
+            lines.append(f"  {i}. {entry['stage']}: {entry['info']}{mark}")
+    else:
+        lines.append("  (no trace recorded - config was not built by load_config)")
+    source = getattr(cfg, "base_url_source", "") or "unknown"
+    lines.append(f"  endpoint: {cfg.base_url}  (source: {source})")
+
+    host = cfg.base_url.lower()
+    provider_var = next((v for frag, v in _PROVIDER_KEY_VARS if frag in host), None)
+    lines.append("Relevant environment variables right now:")
+    seen: set[str] = set()
+    for var in (provider_var, "AXIOMANT_API_KEY", "OPENAI_API_KEY"):
+        if not var or var in seen:
+            continue
+        seen.add(var)
+        lines.append(f"  {var}: {describe_secret(os.environ.get(var, ''))}")
+
+    lines.append("What could be wrong:")
+    winner = next((e for e in trace if e.get("used")), None)
+    if winner is not None:
+        lines.append(f"  - the key being sent comes from: {winner['stage']}")
+        if provider_var and provider_var not in winner["stage"]:
+            lines.append(
+                f"  - mismatch: this endpoint expects a {provider_var} key, but the"
+                " key comes from a different source - it is probably a key for"
+                " another provider"
+            )
+    else:
+        lines.append("  - no api key was resolved from any source")
+    if "localhost" in host or "127.0.0.1" in host:
+        lines.append(
+            "  - this is a local endpoint: most local servers ignore the key;"
+            " a 401 here usually means an auth proxy in between"
+        )
+    else:
+        lines.append(
+            "  - keys are provider-specific: a key for provider A is rejected"
+            " by provider B"
+        )
+    lines.append(
+        "  - env vars must be set in the same terminal Axiomant was started"
+        " from (on Windows, after 'setx' open a NEW terminal)"
+    )
+    lines.append("  - check in the provider console whether the key is still active")
+    return "\n".join(lines)
+
+
 class LLMClient:
     def __init__(self, cfg: LLMConfig):
         try:
@@ -103,7 +168,10 @@ class LLMClient:
         if isinstance(exc, o.APIConnectionError):
             return LLMError(f"could not reach endpoint {self.cfg.base_url!r} — is the server running?")
         if isinstance(exc, o.AuthenticationError):
-            return LLMError("authentication failed — check the api_key configuration")
+            return LLMError(
+                "authentication failed — check the api_key configuration\n\n"
+                + render_auth_diagnostics(self.cfg)
+            )
         if isinstance(exc, o.NotFoundError):
             return LLMError(
                 f"404 from {self.cfg.base_url} — check --base-url (should end in /v1) "

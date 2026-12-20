@@ -241,10 +241,27 @@ def apply_spec(llm: Any, spec: ModelSpec) -> None:
     (`axiomant model`). The API key always comes from the spec (possibly
     empty); LLMClient falls back to OPENAI_API_KEY / a placeholder.
     """
+    from .config import describe_secret  # function-level: config imports catalog
+
     llm.base_url = spec.base_url or type(llm).base_url
+    llm.base_url_source = (
+        f"catalog model '{spec.id}'" if spec.base_url else "built-in default"
+    )
     if spec.id:
         llm.model = spec.id
-    llm.api_key = spec.resolve_api_key()
+    _key = spec.resolve_api_key()
+    llm.api_key = _key
+    trace = getattr(llm, "auth_trace", None)
+    if trace is not None:
+        if spec.api_key_env:
+            stage = f"model switch: catalog '{spec.id}' via env {spec.api_key_env}"
+        elif spec.api_key:
+            stage = f"model switch: catalog '{spec.id}' (api_key in catalog entry)"
+        else:
+            stage = f"model switch: catalog '{spec.id}' (no key declared)"
+        for entry in trace:
+            entry["used"] = False
+        trace.append({"stage": stage, "info": describe_secret(_key), "used": bool(_key)})
     llm.temperature = spec.temperature
     llm.max_tokens = spec.max_tokens or None
     llm.extra_body = dict(spec.extra_body)
