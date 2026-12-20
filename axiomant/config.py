@@ -203,8 +203,18 @@ def load_config(args: Any = None) -> AppConfig:
         request_timeout=float(llm_d.get("request_timeout", 600.0)),
         max_tool_rounds=int(llm_d.get("max_tool_rounds", 12)),
     )
+    # Generic OpenAI-convention env vars are fallbacks only: a catalog model
+    # chosen via /model declares its own endpoint and key source (e.g.
+    # OPENROUTER_API_KEY) and wins over them. AXIOMANT_* (below) and CLI
+    # flags remain the explicit overrides.
+    if os.environ.get("OPENAI_BASE_URL"):
+        llm.base_url = os.environ["OPENAI_BASE_URL"]
+    if os.environ.get("OPENAI_API_KEY"):
+        llm.api_key = os.environ["OPENAI_API_KEY"]
+
     # A model chosen via /model (state.toml) becomes the default, overriding the
-    # [llm] section. CLI flags and environment variables still win (below).
+    # [llm] section and the generic OPENAI_* fallbacks. AXIOMANT_* environment
+    # variables and CLI flags still win (below).
     if selected is not None:
         if selected.base_url:
             llm.base_url = selected.base_url
@@ -220,10 +230,10 @@ def load_config(args: Any = None) -> AppConfig:
         if selected.extra_body:
             llm.extra_body = dict(selected.extra_body)
 
-    env_base = os.environ.get("AXIOMANT_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+    env_base = os.environ.get("AXIOMANT_BASE_URL")
     if env_base:
         llm.base_url = env_base
-    env_key = os.environ.get("AXIOMANT_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    env_key = os.environ.get("AXIOMANT_API_KEY")
     if env_key:
         llm.api_key = env_key
     if os.environ.get("AXIOMANT_MODEL"):

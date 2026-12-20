@@ -165,3 +165,48 @@ def test_missing_key_warning():
     assert missing_key_warning(spec) == ""
     spec2 = ModelSpec(id="x", provider="p", api_key_env="DEFINITELY_MISSING_KEY_XYZ")
     assert "DEFINITELY_MISSING_KEY_XYZ" in missing_key_warning(spec2)
+
+# ------------------------------------------------- key precedence regressions
+
+
+def test_generic_openai_key_does_not_override_catalog_spec_key(clean_home, monkeypatch):
+    """Regression: OPENAI_API_KEY used to clobber the key a selected catalog
+    model resolves from its own api_key_env (e.g. OPENROUTER_API_KEY),
+    causing 401s against the model's actual provider."""
+    monkeypatch.setenv("OPENAI_API_KEY", "generic-openai-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+    catalog.save_selected_id("mistralai/mistral-5-nano")
+
+    cfg = load_config(None)
+    assert cfg.llm.base_url == "https://openrouter.ai/api/v1"
+    assert cfg.llm.model == "mistralai/mistral-5-nano"
+    assert cfg.llm.api_key == "openrouter-key"
+
+
+def test_axiomant_api_key_still_overrides_catalog_spec(clean_home, monkeypatch):
+    """The explicit AXIOMANT_* override keeps winning over the spec."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+    monkeypatch.setenv("AXIOMANT_API_KEY", "explicit-axiomant-key")
+    catalog.save_selected_id("mistralai/mistral-5-nano")
+
+    cfg = load_config(None)
+    assert cfg.llm.api_key == "explicit-axiomant-key"
+
+
+def test_generic_openai_key_still_applies_without_selection(clean_home, monkeypatch):
+    """Without a saved catalog selection the generic fallback still works."""
+    monkeypatch.setenv("OPENAI_API_KEY", "generic-openai-key")
+
+    cfg = load_config(None)
+    assert cfg.llm.api_key == "generic-openai-key"
+
+
+def test_generic_key_survives_spec_with_unresolvable_key_env(clean_home, monkeypatch):
+    """A spec whose api_key_env is unset must not wipe the generic key."""
+    monkeypatch.setenv("OPENAI_API_KEY", "generic-openai-key")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    catalog.save_selected_id("mistralai/mistral-5-nano")
+
+    cfg = load_config(None)
+    assert cfg.llm.api_key == "generic-openai-key"
+    assert cfg.llm.base_url == "https://openrouter.ai/api/v1"
