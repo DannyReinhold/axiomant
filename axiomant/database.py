@@ -1,0 +1,397 @@
+"""SQLite persistence for chats, topics, global context and durable memory."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from .fileutil import file_lock
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+@dataclass
+class Chat:
+    id: str
+    title: str
+    created_at: float
+    updated_at: float
+    model: str = ""
+    messages: list[dict] = field(default_factory=list)
+    revision: int = 0
+    topic: str = ""
+    topic_source: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "title": self.title, "created_at": self.created_at,
+            "updated_at": self.updated_at, "model": self.model,
+            "messages": self.messages, "revision": self.revision,
+            "topic": self.topic, "topic_source": self.topic_source,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Chat":
+        return cls(
+            id=str(data.get("id") or uuid.uuid4().hex[:12]),
+            revision=int(data.get("revision") or 0),
+            title=str(data.get("title") or "untitled"),
+            created_at=float(data.get("created_at") or time.time()),
+            updated_at=float(data.get("updated_at") or time.time()),
+            model=str(data.get("model") or ""),
+            messages=list(data.get("messages") or []),
+            topic=str(data.get("topic") or ""),
+            topic_source=str(data.get("topic_source") or ""),
+        )
+
+
+@dataclass
+class Topic:
+    name: str
+    description: str = ""
+    instructions: str = ""
+    created_at: str = field(default_factory=utc_now)
+    updated_at: str = field(default_factory=utc_now)
+
+    def prompt(self) -> str:
+        text = f"Topic: {self.name}"
+        if self.description:
+            text += f"\nPurpose: {self.description}"
+        if self.instructions:
+            text += f"\nInstructions: {self.instructions}"
+        return text
+
+
+@dataclass
+class MemoryEntry:
+    id: str
+    key: str
+    content: str
+    source: str
+    source_chat_id: str = ""
+    created_at: str = field(default_factory=utc_now)
+    updated_at: str = field(default_factory=utc_now)
+    active: bool = True
+    tags: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "key": self.key, "content": self.content,
+            "source": self.source, "source_chat_id": self.source_chat_id,
+            "created_at": self.created_at, "updated_at": self.updated_at,
+            "active": self.active, "tags": self.tags,
+        }
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS chats (
+ id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at REAL NOT NULL,
+ updated_at REAL NOT NULL, model TEXT NOT NULL DEFAULT '', messages TEXT NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 0, topic TEXT NOT NULL DEFAULT '',
+ topic_source TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS topics (
+ name TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '',
+ instructions TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS memory (
+ id TEXT PRIMARY KEY, key TEXT NOT NULL, content TEXT NOT NULL,
+ source TEXT NOT NULL CHECK(source IN ('user','chat','tool')),
+ source_chat_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+ tags TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS idx_memory_key ON memory(key, active, updated_at);
+CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+class Database:
+    """Transactional SQLite storage; connections are short-lived and thread-safe."""
+
+    def __init__(self, directory: Path):
+        self.dir = Path(directory)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.dir / "axiomant.sqlite3"
+        self._lock = threading.RLock()
+        self._schema_lock = threading.Lock()
+        self.last_error: str | None = None
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=30000")
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.Error:
+            pass
+        return db
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        with closing(self._connect()) as db:
+            yield db
+
+    def _initialize(self) -> None:
+        with self._schema_lock, file_lock(self.dir / "database.setup.lock"):
+            with self._connection() as db:
+                db.executescript(SCHEMA)
+            self._migrate_json()
+
+    def _migration_marker(self, db: sqlite3.Connection):
+        return db.execute("SELECT 1 FROM app_state WHERE key='json_migration'").fetchone()
+
+    def _migrate_json(self) -> None:
+        """Import valid legacy JSON once; retain originals under json-backup/."""
+        with self._connection() as db:
+            if self._migration_marker(db):
+                return
+        with file_lock(self.dir / "database.migration.lock"):
+            with self._connection() as db:
+                if self._migration_marker(db):
+                    return
+            backup = self.dir / "json-backup"
+            imported = 0
+            for path in sorted(self.dir.glob("*.json")):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(data, dict) or not isinstance(data.get("messages", []), list):
+                        raise ValueError("invalid chat structure")
+                    chat = Chat.from_dict(data)
+                    with self.transaction() as tx:
+                        tx.execute(
+                            """INSERT OR IGNORE INTO chats
+                               (id,title,created_at,updated_at,model,messages,revision,topic,topic_source)
+                               VALUES (?,?,?,?,?,?,?,?,?)""",
+                            (chat.id, chat.title, chat.created_at, chat.updated_at, chat.model,
+                             json.dumps(chat.messages, ensure_ascii=False), chat.revision,
+                             chat.topic, chat.topic_source),
+                        )
+                    backup.mkdir(exist_ok=True)
+                    target = backup / path.name
+                    if target.exists():
+                        target = backup / f"{path.stem}-{uuid.uuid4().hex[:8]}{path.suffix}"
+                    path.replace(target)
+                    imported += 1
+                except Exception as exc:
+                    self.last_error = f"{path.name}: {type(exc).__name__}: {exc}"
+            with self._connection() as db:
+                db.execute("INSERT OR REPLACE INTO app_state VALUES ('json_migration', ?)",
+                           (json.dumps({"imported": imported, "at": utc_now()}),))
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._lock, self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def read(self, query: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock, self._connection() as db:
+            return db.execute(query, args).fetchall()
+
+    def get_global_context(self) -> str:
+        rows = self.read("SELECT value FROM app_state WHERE key='global_context'")
+        return rows[0]["value"] if rows else ""
+
+    def set_global_context(self, content: str) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO app_state VALUES ('global_context', ?)", (content,))
+
+    def list_topics(self) -> list[Topic]:
+        return [Topic(**dict(row)) for row in self.read("SELECT * FROM topics ORDER BY name")]
+
+    def get_topic(self, name: str) -> Topic | None:
+        rows = self.read("SELECT * FROM topics WHERE name=? COLLATE NOCASE", (name.strip(),))
+        return Topic(**dict(rows[0])) if rows else None
+
+    def save_topic(self, topic: Topic) -> Topic:
+        name = topic.name.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9 _.-]{0,63}", name):
+            raise ValueError("invalid topic name")
+        now = utc_now()
+        topic.updated_at = now
+        with self.transaction() as db:
+            db.execute(
+                """INSERT INTO topics(name,description,instructions,created_at,updated_at)
+                   VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET
+                   description=excluded.description,instructions=excluded.instructions,
+                   updated_at=excluded.updated_at""",
+                (name, topic.description, topic.instructions, topic.created_at, now),
+            )
+        return self.get_topic(name)  # type: ignore[return-value]
+
+    def delete_topic(self, name: str) -> bool:
+        with self.transaction() as db:
+            db.execute("UPDATE chats SET topic='',topic_source='' WHERE topic=? COLLATE NOCASE", (name,))
+            return db.execute("DELETE FROM topics WHERE name=? COLLATE NOCASE", (name,)).rowcount > 0
+
+    @staticmethod
+    def _chat_from_row(row: sqlite3.Row) -> Chat:
+        return Chat(
+            id=row["id"], title=row["title"], created_at=row["created_at"],
+            updated_at=row["updated_at"], model=row["model"],
+            messages=json.loads(row["messages"]), revision=row["revision"],
+            topic=row["topic"], topic_source=row["topic_source"],
+        )
+
+    def get_chat(self, chat_id: str) -> Chat | None:
+        rows = self.read("SELECT * FROM chats WHERE id=?", (chat_id,))
+        return self._chat_from_row(rows[0]) if rows else None
+
+    def list_chats(self) -> list[Chat]:
+        return [self._chat_from_row(row) for row in self.read(
+            "SELECT * FROM chats ORDER BY updated_at DESC, id")]
+
+    def save_chat(self, chat: Chat, expected_revision: int | None = None) -> int:
+        expected = chat.revision if expected_revision is None else expected_revision
+        with self.transaction() as db:
+            row = db.execute("SELECT revision FROM chats WHERE id=?", (chat.id,)).fetchone()
+            actual = row["revision"] if row else 0
+            if actual != expected:
+                raise RuntimeError(f"chat {chat.id} changed on disk")
+            chat.revision = actual + 1
+            chat.updated_at = time.time()
+            db.execute(
+                """INSERT INTO chats
+                   (id,title,created_at,updated_at,model,messages,revision,topic,topic_source)
+                   VALUES (?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET title=excluded.title,
+                   created_at=excluded.created_at,updated_at=excluded.updated_at,
+                   model=excluded.model,messages=excluded.messages,revision=excluded.revision,
+                   topic=excluded.topic,topic_source=excluded.topic_source""",
+                (chat.id, chat.title, chat.created_at, chat.updated_at, chat.model,
+                 json.dumps(chat.messages, ensure_ascii=False), chat.revision,
+                 chat.topic, chat.topic_source),
+            )
+            return chat.revision
+
+    def delete_chat(self, chat_id: str) -> bool:
+        with self.transaction() as db:
+            return db.execute("DELETE FROM chats WHERE id=?", (chat_id,)).rowcount > 0
+
+    def set_chat_topic(self, chat_id: str, topic: str, source: str = "user") -> Chat | None:
+        topic = topic.strip().lower()
+        if topic and not re.fullmatch(r"[a-z0-9][a-z0-9 _.-]{0,63}", topic):
+            raise ValueError("invalid topic name")
+        if source not in ("", "model", "user"):
+            raise ValueError("invalid topic source")
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
+            if row is None:
+                return None
+            chat = self._chat_from_row(row)
+            chat.topic, chat.topic_source = topic, source
+            chat.revision += 1
+            chat.updated_at = time.time()
+            db.execute(
+                "UPDATE chats SET topic=?,topic_source=?,revision=?,updated_at=? WHERE id=?",
+                (topic, source, chat.revision, chat.updated_at, chat_id),
+            )
+            return chat
+
+    @staticmethod
+    def validate_memory_key(value: str) -> str:
+        key = (value or "").strip().lower().replace(" ", "-")
+        if not key or not re.fullmatch(r"[a-z0-9][a-z0-9_.:/-]{0,127}", key):
+            raise ValueError("invalid memory key")
+        return key
+
+    def add_memory(self, key: str, content: str, source: str, source_chat_id: str = "",
+                   tags: list[str] | None = None, active: bool = True,
+                   timestamp: str | None = None) -> MemoryEntry:
+        key = self.validate_memory_key(key)
+        if source not in ("user", "chat", "tool"):
+            raise ValueError("source must be user, chat or tool")
+        if not content.strip():
+            raise ValueError("memory content cannot be empty")
+        if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
+            raise ValueError("tags must be a list of strings")
+        now = timestamp or utc_now()
+        entry = MemoryEntry(
+            id=uuid.uuid4().hex[:12], key=key, content=content.strip(), source=source,
+            source_chat_id=source_chat_id, created_at=now, updated_at=now,
+            active=active, tags=tags or [],
+        )
+        with self.transaction() as db:
+            current = db.execute(
+                "SELECT id,updated_at FROM memory WHERE key=? AND active=1 "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1", (key,)).fetchone()
+            if not active:
+                entry.active = False
+            elif current and (now, entry.id) <= (current["updated_at"], current["id"]):
+                entry.active = False
+            else:
+                db.execute("UPDATE memory SET active=0 WHERE key=? AND active=1", (key,))
+                entry.active = True
+            db.execute(
+                """INSERT INTO memory
+                   (id,key,content,source,source_chat_id,created_at,updated_at,active,tags)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (entry.id, entry.key, entry.content, entry.source, entry.source_chat_id,
+                 entry.created_at, entry.updated_at, int(entry.active),
+                 json.dumps(entry.tags, ensure_ascii=False)),
+            )
+        return entry
+
+    @staticmethod
+    def _memory_from_row(row: sqlite3.Row) -> MemoryEntry:
+        item = dict(row)
+        item["active"] = bool(item["active"])
+        try:
+            item["tags"] = json.loads(item.get("tags") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            item["tags"] = []
+        return MemoryEntry(**item)
+
+    def get_memory_by_id(self, memory_id: str) -> MemoryEntry | None:
+        rows = self.read("SELECT * FROM memory WHERE id=?", (memory_id,))
+        return self._memory_from_row(rows[0]) if rows else None
+
+    def get_memory(self, ref: str, *, key: str | None = None) -> MemoryEntry | None:
+        if key is not None:
+            rows = self.read(
+                "SELECT * FROM memory WHERE key=? AND active=1 "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1", (self.validate_memory_key(key),))
+        else:
+            rows = self.read(
+                "SELECT * FROM memory WHERE (id LIKE ? OR key=?) AND active=1 "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1", (ref + "%", ref.lower()))
+        return self._memory_from_row(rows[0]) if rows else None
+
+    def list_memory(self, query: str = "", *, include_inactive: bool = False) -> list[MemoryEntry]:
+        clauses, args = [], []
+        if not include_inactive:
+            clauses.append("active=1")
+        if query:
+            clauses.append("(key LIKE ? OR content LIKE ?)")
+            args = [f"%{query}%", f"%{query}%"]
+        sql = "SELECT * FROM memory"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY updated_at DESC, id DESC"
+        return [self._memory_from_row(row) for row in self.read(sql, tuple(args))]
+
+    def set_memory_active(self, memory_id: str, active: bool) -> MemoryEntry | None:
+        with self.transaction() as db:
+            row = db.execute("SELECT key FROM memory WHERE id=?", (memory_id,)).fetchone()
+            if row is None:
+                return None
+            if active:
+                db.execute("UPDATE memory SET active=0 WHERE key=? AND id<>?", (row["key"], memory_id))
+            db.execute("UPDATE memory SET active=? WHERE id=?", (int(active), memory_id))
+        return self.get_memory_by_id(memory_id)

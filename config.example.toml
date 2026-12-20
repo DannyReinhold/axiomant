@@ -96,4 +96,13 @@ url = "http://localhost:3000/mcp"
 # health_timeout = 10.0
 # stable_seconds = 60.0        # reset backoff only after this healthy duration
 
-# Chat history: JSON files under ~/.axiomant/chats/ (set AXIOMANT_HOME to relocate).
+# Persistent context and storage. Existing JSON chats are migrated to SQLite once;
+# originals are retained under ~/.axiomant/chats/json-backup/.
+[context]
+# Short, stable information automatically included in every chat.
+global = ""
+topics_enabled = true
+memory_enabled = true
+
+# Chat history and durable memory: SQLite at ~/.axiomant/chats/axiomant.sqlite3.
+# Legacy JSON files are backed up under ~/.axiomant/chats/json-backup/.

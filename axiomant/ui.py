@@ -34,6 +34,8 @@ from .compaction import compact_history
 from .llm import LLMClient, LLMError, probe_endpoint
 from .mcp_manager import MCPManager
 from .storage import Chat, ChatStore, chat_to_markdown
+from .database import Topic
+from .context_tools import format_memory
 from .shell_tool import build_tool_schema, tool_name
 from .reminders import (
     ReminderScheduler,
@@ -143,6 +145,7 @@ class SlashCompleter(Completer):
         "/help", "/new", "/chats", "/use", "/rename", "/delete", "/history",
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
         "/reminders", "/clear", "/quit", "/exit", "/config", "/compact",
+        "/context", "/topic", "/memory",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -264,8 +267,9 @@ class InteractiveApp(ConfigUI):
     def _toolbar(self):
         title = self.chat.title if self.chat else "…"
         model = self.cfg.llm.model or "?"
+        topic = f" topic: {self.chat.topic} " if self.chat and self.chat.topic else ""
         row = [
-            ("", f" {title} "),
+            ("", f" {title}{topic} "),
             ("", f"🧭 model: {model} "),
             ("", f"📁 {os.getcwd()} "),
         ]
@@ -383,7 +387,8 @@ class InteractiveApp(ConfigUI):
         self.console.print(
             Panel.fit(
                 f"[dim]chat[/]   [bold]{chat.title}[/] [dim]({chat.id})[/]\n"
-                f"[dim]tools[/]  {self._tools_summary()}\n"
+                + (f"[dim]topic[/] {chat.topic} [dim]({chat.topic_source})[/]\n" if chat.topic else "")
+                + f"[dim]tools[/]  {self._tools_summary()}\n"
                 f"[dim]Enter sends — Alt+Enter or a trailing \\ adds a newline — "
                 f"/help for commands[/]",
                 border_style="blue",
@@ -490,6 +495,8 @@ class InteractiveApp(ConfigUI):
             if getattr(self.args, "verbose", False) or self._running_reminder:
                 raise
         finally:
+            if self.agent.chat is not None:
+                self.chat = self.agent.chat
             self._last_stats = dict(renderer.stats)
             self._renderer = None
 
@@ -678,6 +685,142 @@ class InteractiveApp(ConfigUI):
             "Cancel with /reminders cancel <id>.[/]"
         )
 
+    def _context_command(self, rest: str) -> None:
+        """Show or replace the short global context included in every chat."""
+        if rest:
+            self.store.db.set_global_context(rest)
+            self.console.print("[dim]global context saved[/]")
+        else:
+            self.console.print(Panel(Text(self.store.db.get_global_context() or "(empty)"),
+                                     title="global context"))
+
+    def _topic_command(self, rest: str) -> None:
+        """Inspect topics and override the current chat's automatic assignment."""
+        parts = rest.split(maxsplit=1)
+        action = parts[0].lower() if parts else ""
+        value = parts[1].strip() if len(parts) > 1 else ""
+        if action in ("add", "set", "instructions") and not value:
+            self.console.print("[red]usage: /topic add|set|instructions <name> [text][/]")
+            return
+        if action in ("add", "set", "instructions"):
+            name, _, description = value.partition(" ")
+            if action == "add":
+                topic = self.store.db.get_topic(name) or Topic(name=name)
+                if description.strip():
+                    topic.description = description.strip()
+                self.store.db.save_topic(topic)
+                self.console.print(f"[dim]topic saved:[/] [bold]{topic.name}[/]")
+                return
+            if action == "instructions":
+                topic = self.store.db.get_topic(name)
+                if topic is None:
+                    self.console.print(f"[red]unknown topic {name!r}[/]")
+                    return
+                topic.instructions = description.strip()
+                self.store.db.save_topic(topic)
+                self.console.print(f"[dim]topic instructions saved:[/] [bold]{topic.name}[/]")
+                return
+            if not self.store.db.get_topic(name):
+                self.console.print(f"[red]unknown topic: {name!r}[/]")
+                return
+            if self.chat is None:
+                self.chat = self.store.draft(self.cfg.llm.model)
+            if self.store.get(self.chat.id) is None:
+                self.store.save(self.chat)
+            updated = self.store.db.set_chat_topic(self.chat.id, name, source="user")
+            if updated:
+                self.chat = updated
+                if self.agent is not None:
+                    self.agent.chat = updated
+                self.console.print(f"[dim]topic changed to[/] [bold]{name}[/]")
+            return
+        if action in ("remove", "delete"):
+            if self.store.db.delete_topic(value):
+                if self.chat and self.chat.topic.lower() == value.lower():
+                    self.chat.topic = ""
+                self.console.print(f"[dim]topic removed:[/] {value}")
+            else:
+                self.console.print(f"[red]no topic matching {value!r}[/]")
+            return
+        if action == "clear" and self.chat:
+            self.store.db.set_chat_topic(self.chat.id, "", source="user")
+            self.chat.topic = ""
+            self.console.print("[dim]topic cleared[/]")
+            return
+        if action == "info":
+            topic = self.store.db.get_topic(value)
+            self.console.print(Panel(Text(topic.prompt() if topic else "not found"), title="topic"))
+            return
+        if rest and action not in ("list", "add", "set", "instructions", "remove", "delete", "info", "clear"):
+            topic = self.store.db.get_topic(rest)
+            if topic is None:
+                self.console.print(f"[red]unknown topic {rest!r}[/]")
+                return
+            if self.chat is None:
+                self.chat = self.store.draft(self.cfg.llm.model)
+            if self.store.get(self.chat.id) is None:
+                self.store.save(self.chat)
+            updated = self.store.db.set_chat_topic(self.chat.id, topic.name, source="user")
+            if updated:
+                self.chat = updated
+                if self.agent is not None:
+                    self.agent.chat = updated
+                self.console.print(f"[dim]topic changed to[/] [bold]{topic.name}[/]")
+            return
+        topics = self.store.db.list_topics()
+        if topics:
+            table = Table(title="topics", header_style="bold")
+            table.add_column("name", style="cyan")
+            table.add_column("description", overflow="fold")
+            for topic in topics:
+                table.add_row(topic.name, topic.description)
+            self.console.print(table)
+        else:
+            self.console.print("[dim]no topics yet; the model will propose one when needed[/]")
+        if self.chat:
+            self.console.print(f"[dim]current chat topic:[/] {self.chat.topic or '(none)'} "
+                               f"[dim]({self.chat.topic_source or 'automatic'})[/]")
+
+    def _memory_command(self, rest: str) -> None:
+        """Manage durable facts; every entry retains source and timestamps."""
+        parts = rest.split(maxsplit=1)
+        action = parts[0].lower() if parts else "list"
+        value = parts[1].strip() if len(parts) > 1 else ""
+        try:
+            if action == "add":
+                key, _, content = value.partition(" ")
+                if not key or not content.strip():
+                    self.console.print("[red]usage: /memory add <key> <content>[/]")
+                    return
+                entry = self.store.db.add_memory(key, content, "user",
+                                                  source_chat_id=self.chat.id if self.chat else "")
+                self.console.print(Panel(Text(format_memory(entry)), title="memory saved"))
+            elif action in ("remove", "delete", "deactivate"):
+                entry = self.store.db.set_memory_active(value, False)
+                self.console.print("[dim]memory deactivated[/]" if entry else "[red]memory id not found[/]")
+            elif action in ("restore", "activate"):
+                entry = self.store.db.set_memory_active(value, True)
+                self.console.print("[dim]memory activated[/]" if entry else "[red]memory id not found[/]")
+            elif action in ("show", "get"):
+                entry = self.store.db.get_memory(value)
+                self.console.print(Panel(Text(format_memory(entry) if entry else "not found"), title="memory"))
+            elif action == "list":
+                entries = self.store.db.list_memory(value, include_inactive=True)
+                if not entries:
+                    self.console.print("[dim]no memories[/]")
+                else:
+                    table = Table(title="durable memory", header_style="bold")
+                    for column in ("id", "key", "source", "created", "updated", "active", "content"):
+                        table.add_column(column, overflow="fold")
+                    for entry in entries:
+                        table.add_row(entry.id, entry.key, entry.source, entry.created_at,
+                                      entry.updated_at, str(entry.active), entry.content)
+                    self.console.print(table)
+            else:
+                self.console.print("[red]usage: /memory [list|add|show|remove|restore][/]")
+        except ValueError as exc:
+            self.console.print(f"[red]{exc}[/]")
+
     # -- slash commands -----------------------------------------------------------
     def _handle_command(self, line: str) -> bool:
         """Dispatch through a registry; handlers return True only to quit."""
@@ -701,6 +844,9 @@ class InteractiveApp(ConfigUI):
             "/thinking": lambda: self._thinking_command(rest),
             "/tools": self._print_tools,
             "/reminders": lambda: self._reminders_command(rest),
+            "/context": lambda: self._context_command(rest),
+            "/topic": lambda: self._topic_command(rest),
+            "/memory": lambda: self._memory_command(rest),
             "/compact": self._compact_now,
             "/config": lambda: self._config_command(rest),
             "/clear": self.console.clear,
@@ -786,6 +932,9 @@ class InteractiveApp(ConfigUI):
             ("/thinking [on|off]", "toggle thinking display"),
             ("/tools", "list tools the model can call"),
             ("/reminders [cancel <id>]", "list scheduled reminders or cancel one"),
+            ("/context [text]", "show or set global context included in every chat"),
+            ("/topic [name|list|add|remove]", "show, change or manage chat topics"),
+            ("/memory [list|add|remove|show]", "manage durable memories"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
             ("/compact", "summarize old history to free up context"),
             ("/clear", "clear the screen"),

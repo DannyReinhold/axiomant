@@ -138,6 +138,9 @@ class AppConfig:
     reminders_dir: Path = field(default_factory=lambda: config_dir() / "reminders")
     history_file: Path = field(default_factory=lambda: config_dir() / "history")
     config_path: Path = field(default_factory=lambda: config_dir() / "config.toml")
+    global_context: str = ""
+    topics_enabled: bool = True
+    memory_enabled: bool = True
 
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -379,6 +382,9 @@ def load_config(args: Any = None) -> AppConfig:
         mcp_call_timeout=mcp_call_timeout,
         compaction=comp,
         reminders=reminders,
+        global_context=str((data.get("context", {}) or {}).get("global", "")),
+        topics_enabled=bool((data.get("context", {}) or {}).get("topics_enabled", True)),
+        memory_enabled=bool((data.get("context", {}) or {}).get("memory_enabled", True)),
         store_thinking=store_thinking,
         chat_dir=config_dir() / "chats",
         history_file=config_dir() / "history",
