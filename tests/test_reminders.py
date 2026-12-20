@@ -14,6 +14,11 @@ from pathlib import Path
 
 import pytest
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from axiomant import config_io  # noqa: E402
@@ -907,7 +912,6 @@ def test_system_prompt_carries_date_weekday_timezone():
 
 def test_config_example_toml_parses_with_reminders_section():
     """config.example.toml must stay loadable and document [reminders]."""
-    import tomllib
 
     example = Path(__file__).resolve().parents[1] / "config.example.toml"
     data = tomllib.loads(example.read_text(encoding="utf-8"))
