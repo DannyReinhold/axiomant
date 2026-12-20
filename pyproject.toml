@@ -12,6 +12,11 @@ license = "MIT"
 keywords = ["llm", "ai", "chat", "mcp", "powershell", "openai", "terminal", "rich"]
 dependencies = [
     "openai>=1.40",
+    # old openai (1.x/2.x, e.g. the dependency-floor CI job on Python 3.10)
+    # passes proxies= to httpx, which httpx>=0.28 removed -> TypeError on
+    # client construction. Cap the legacy httpx where old openai lands;
+    # on Python 3.11+ openai 3.x uses httpx2 and this marker is inert.
+    "httpx<0.28; python_version<'3.11'",
     "rich>=13.7",
     "prompt-toolkit>=3.0.43",
     "mcp>=2.0",
