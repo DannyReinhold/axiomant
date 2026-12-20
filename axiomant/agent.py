@@ -15,6 +15,7 @@ from rich.text import Text
 from .config import AppConfig
 from .compaction import compact_history, estimate_tokens, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError
+from . import reminders
 from . import shell_tool
 from .storage import Chat, messages_for_api
 
@@ -50,11 +51,14 @@ DEFAULT_SYSTEM_PROMPT = _default_system_prompt("powershell")
 def build_system_prompt(cfg: AppConfig) -> str:
     shell_name = shell_tool.tool_name(cfg.shell.shell)
     base = cfg.llm.system_prompt.strip() or _default_system_prompt(shell_name)
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    now_dt = datetime.datetime.now().astimezone()
+    now = now_dt.strftime("%Y-%m-%d %H:%M")
+    tz_name = now_dt.tzname() or "local time"
     env = (
         f"Environment: {platform.system()} {platform.release()} ({platform.machine()}), "
         f"shell: {shell_name}, working directory: {os.getcwd()}, "
-        f"current date: {now}."
+        f"current date: {now} ({now_dt.strftime('%A')}, timezone {tz_name}, "
+        f"UTC offset {now_dt.strftime('%z')})."
     )
     return f"{base}\n\n{env}"
 
@@ -69,12 +73,14 @@ class Agent:
         client: LLMClient,
         mcp=None,
         confirm_fn: Callable[[str], str] | None = None,
+        reminder_store=None,
     ):
         self.cfg = cfg
         self.store = store
         self.client = client
         self.mcp = mcp
         self.confirm_fn = confirm_fn
+        self.reminder_store = reminder_store
         self.chat: Chat | None = None
         self._renderer = None
         self._always_approve = False
@@ -88,6 +94,8 @@ class Agent:
         out: list[dict] = []
         if self.cfg.shell.enabled:
             out.append(shell_tool.build_tool_schema(self.cfg.shell.shell))
+        if self.cfg.reminders.enabled and self.reminder_store is not None:
+            out.extend(reminders.build_reminder_tool_schemas())
         if self.mcp is not None:
             out.extend(self.mcp.openai_tools)
         return out
@@ -445,6 +453,33 @@ class Agent:
                 Panel(body, title=title, border_style=border, title_align="left"),
                 ok,
             )
+
+        # -- reminder tools ----------------------------------------------------
+        if name in reminders.REMINDER_TOOL_NAMES:
+            if self.reminder_store is None or not self.cfg.reminders.enabled:
+                return (
+                    "ERROR: the reminder tools are disabled in the configuration.",
+                    Panel(Text("reminder tools disabled", style="red"),
+                          title=f"[x] {name}", border_style="red",
+                          title_align="left"),
+                    False,
+                )
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict):
+                    args = {}
+            except json.JSONDecodeError:
+                args = {}
+            renderer.tool_start(f"reminder: {name}")
+            text, ok = reminders.execute_reminder_tool(name, args, self.reminder_store)
+            title = f"[ok] {name}" if ok else f"[x] {name}"
+            border = "green" if ok else "red"
+            body = Text.assemble(
+                (f"{name} {raw_args}\n\n", "bold cyan"),
+                (text, ""),
+            )
+            return text, Panel(body, title=title, border_style=border,
+                               title_align="left"), ok
 
         # -- MCP tools -----------------------------------------------------------
         if self.mcp is not None and name in self.mcp.tool_map:

@@ -92,6 +92,18 @@ class CompactionConfig:
 
 
 @dataclass
+class RemindersConfig:
+    """Self-scheduled reminders: the model can ask Axiomant to wake itself
+    up at a given time and run an instruction as a chat turn. Reminders only
+    fire while a session is running; overdue ones fire on the next start.
+    """
+
+    enabled: bool = True
+    poll_interval: float = 20.0     # seconds between scheduler ticks
+    bell: bool = False              # ring the terminal bell when one fires
+
+
+@dataclass
 class MCPServerConfig:
     name: str
     command: str = ""
@@ -112,8 +124,10 @@ class AppConfig:
     selected: ModelSpec | None = None
     mcp_connect_timeout: float = 45.0
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
+    reminders: RemindersConfig = field(default_factory=RemindersConfig)
     store_thinking: bool = True
     chat_dir: Path = field(default_factory=lambda: config_dir() / "chats")
+    reminders_dir: Path = field(default_factory=lambda: config_dir() / "reminders")
     history_file: Path = field(default_factory=lambda: config_dir() / "history")
     config_path: Path = field(default_factory=lambda: config_dir() / "config.toml")
 
@@ -263,6 +277,16 @@ def load_config(args: Any = None) -> AppConfig:
         summarize_model=str(comp_d.get("summarize_model", "")),
     )
 
+    # --- reminders ------------------------------------------------------------------
+    rem_d = data.get("reminders") or {}
+    reminders = RemindersConfig(
+        enabled=bool(rem_d.get("enabled", True)),
+        poll_interval=float(rem_d.get("poll_interval", 20.0)),
+        bell=bool(rem_d.get("bell", False)),
+    )
+    if args is not None and getattr(args, "no_reminders", False):
+        reminders.enabled = False
+
     # --- options ------------------------------------------------------------------
     opts = data.get("options") or {}
     store_thinking = bool(opts.get("store_thinking", True))
@@ -317,10 +341,12 @@ def load_config(args: Any = None) -> AppConfig:
         mcp_servers=servers,
         mcp_connect_timeout=mcp_connect_timeout,
         compaction=comp,
+        reminders=reminders,
         store_thinking=store_thinking,
         chat_dir=config_dir() / "chats",
         history_file=config_dir() / "history",
         config_path=cfg_path,
+        reminders_dir=config_dir() / "reminders",
     )
 
 
@@ -381,6 +407,14 @@ min_messages = 8                 # never compact shorter chats than this
 # chars_per_token = 4.0          # history size estimate (characters per token)
 # max_summary_chars = 4800       # cap for the generated summary
 # summarize_model = ""           # model used for summarization (empty = current)
+
+[reminders]
+# Self-scheduled reminders: the model can ask Axiomant to wake itself up at
+# a given time and run an instruction as a chat turn. They only fire while a
+# session is running; overdue ones fire on the next start.
+enabled = true
+poll_interval = 20                 # seconds between scheduler checks
+# bell = false                     # ring the terminal bell when one fires
 
 # MCP servers. Repeat [[mcp.servers]] for each server.
 #

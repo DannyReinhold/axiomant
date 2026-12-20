@@ -89,6 +89,12 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "str", "model used for summarization (empty = current model)"),
     SettingSpec("options.store_thinking", "options", "store_thinking", "store_thinking",
                 "bool", "keep thinking text in chat history"),
+    SettingSpec("reminders.enabled", "reminders", "enabled", "enabled", "bool",
+                "enable self-scheduled reminders"),
+    SettingSpec("reminders.poll_interval", "reminders", "poll_interval", "poll_interval", "float",
+                "seconds between scheduler checks"),
+    SettingSpec("reminders.bell", "reminders", "bell", "bell", "bool",
+                "ring the terminal bell when a reminder fires"),
     SettingSpec("mcp.connect_timeout", "mcp", "connect_timeout", "mcp_connect_timeout",
                 "float", "seconds to wait for each MCP server at startup"),
 )
@@ -163,7 +169,8 @@ def _validate(spec: SettingSpec, value: Any) -> None:
         raise ValueError("llm.max_tokens must be >= 0 (0 = server default)")
     if spec.key == "llm.max_tool_rounds" and int(value) < 1:
         raise ValueError("llm.max_tool_rounds must be >= 1")
-    if spec.key in ("llm.request_timeout", "shell.timeout", "mcp.connect_timeout") \
+    if spec.key in ("llm.request_timeout", "shell.timeout", "mcp.connect_timeout",
+                    "reminders.poll_interval") \
             and float(value) <= 0:
         raise ValueError(f"{spec.key} must be > 0")
     if spec.key == "shell.max_output_chars" and int(value) <= 0:
@@ -195,6 +202,8 @@ def _target(cfg: AppConfig, section: str) -> Any:
         return cfg.ui
     if section == "compaction":
         return cfg.compaction
+    if section == "reminders":
+        return cfg.reminders
     return cfg  # options.* and mcp.* live directly on AppConfig
 
 

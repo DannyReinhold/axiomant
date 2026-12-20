@@ -36,6 +36,10 @@ def _common_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--no-mcp", action="store_true", default=S, help="disable all MCP servers")
     parser.add_argument(
+        "--no-reminders", dest="no_reminders", action="store_true", default=S,
+        help="disable self-scheduled reminders",
+    )
+    parser.add_argument(
         "--shell-timeout", "--ps-timeout", dest="shell_timeout", type=float, default=S,
         help="shell command timeout in seconds",
     )
@@ -126,6 +130,7 @@ def _cmd_ask(cfg: AppConfig, args) -> int:
     from .agent import Agent
     from .llm import LLMClient, LLMError
     from .mcp_manager import MCPManager
+    from .reminders import ReminderStore
     from .storage import ChatStore
     from .ui import TurnRenderer, ensure_model
 
@@ -173,7 +178,8 @@ def _cmd_ask(cfg: AppConfig, args) -> int:
         else:
             confirm_fn = lambda command: "no"  # non-interactive: deny
 
-    agent = Agent(cfg, store, client, mcp=mcp, confirm_fn=confirm_fn)
+    agent = Agent(cfg, store, client, mcp=mcp, confirm_fn=confirm_fn,
+                  reminder_store=ReminderStore(cfg.reminders_dir))
     agent.chat = chat
     renderer = TurnRenderer(console, cfg, live=sys.stdout.isatty())
     renderer.start()
