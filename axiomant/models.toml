@@ -189,6 +189,37 @@ context = 32768
 supports_thinking = true
 tags = ["openrouter", "qwen", "reasoning"]
 
+# Mistral 5 series (preview on OpenRouter - ids, context figures and prices
+# are preview values; verify at https://openrouter.ai/mistralai)
+
+[[models]]
+id = "mistralai/mistral-5-flash"
+provider = "openrouter"
+name = "Mistral 5 Flash (preview)"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 1048576
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "mistral", "preview", "long-context"]
+cost_in = 0.084
+cost_out = 0.24
+notes = "Preview: 1M context, tool calling and reasoning_effort supported. Prices are OpenRouter launch rates - verify before relying on them."
+
+[[models]]
+id = "mistralai/mistral-5-nano"
+provider = "openrouter"
+name = "Mistral 5 Nano (preview)"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+context = 1048576
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "mistral", "preview", "cheap", "long-context"]
+cost_in = 0.042
+cost_out = 0.12
+notes = "Preview: 1M context. Sources list $0.042-$0.0525 in / $0.12-$0.15 out per 1M tokens - verify at openrouter.ai."
+
 # --- Direct providers (optional) ----------------------------------------------
 #
 # [[models]]
