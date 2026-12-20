@@ -28,6 +28,7 @@ from axiomant.reminders import (  # noqa: E402
     REMINDER_TOOL_NAMES,
     SCHEDULE_REMINDER,
     STATUS_CANCELLED,
+    STATUS_CLAIMED,
     STATUS_FAILED,
     STATUS_FIRED,
     STATUS_PENDING,
@@ -230,12 +231,14 @@ def test_store_save_leaves_no_tmp(tmp_path):
     assert st._path(r.id).is_file()
 
 
-def test_claim_due_one_shot_fires_and_no_double_fire(tmp_path):
+def test_claim_due_one_shot_claims_and_no_double_fire(tmp_path):
     st = _store(tmp_path)
     now = time.time()
     r = st.add("a", now - 10)  # already due
     due = st.claim_due(now=now)
     assert [x.id for x in due] == [r.id]
+    assert st.get(r.id).status == STATUS_CLAIMED
+    st.complete(due[0])
     assert st.get(r.id).status == STATUS_FIRED
     # second claim: nothing due (status no longer PENDING)
     assert st.claim_due(now=now) == []
@@ -249,19 +252,23 @@ def test_claim_due_future_not_claimed(tmp_path):
     assert st.get(r.id).status == STATUS_PENDING
 
 
-def test_claim_due_recurring_stays_pending_and_reschedules(tmp_path):
+def test_claim_due_recurring_is_claimed_and_reschedules(tmp_path):
     st = _store(tmp_path)
     base = 1_000_000.0
     now = base + 3 * 86400
     r = Reminder(id="rec1", trigger_at=iso_utc(base), prompt="ping",
                  status=STATUS_PENDING, recurrence="1d")
     st.save(r)
+    st._clock = lambda: now
     due = st.claim_due(now=now)
     assert [x.id for x in due] == ["rec1"]
     r2 = st.get("rec1")
-    assert r2.status == STATUS_PENDING           # recurring stays pending
+    assert r2.status == STATUS_CLAIMED          # completion returns it to PENDING
     # rescheduled to the next occurrence strictly after now (base + 4d)
     assert r2.trigger_epoch() == base + 4 * 86400
+    assert due[0].occurrence_epoch() == base
+    st.complete(due[0])
+    assert st.get("rec1").status == STATUS_PENDING
 
 
 def test_claim_due_invalid_trigger_marked_failed(tmp_path):
@@ -294,7 +301,7 @@ def test_scheduler_tick_claims_and_calls_callback(tmp_path):
     due = sched.tick(now=now)
     assert [x.id for x in due] == [r.id]
     assert fired and fired[0].id == r.id
-    assert st.get(r.id).status == STATUS_FIRED
+    assert st.get(r.id).status == STATUS_CLAIMED
 
 
 def test_scheduler_tick_callback_exception_is_swallowed(tmp_path):
@@ -359,7 +366,7 @@ def test_scheduler_fires_overdue_on_start(tmp_path):
         time.sleep(0.05)
     sched.stop()
     assert len(fired) == 1
-    assert st.list()[0].status == STATUS_FIRED
+    assert st.list()[0].status == STATUS_CLAIMED
 
 
 # --------------------------------------------------------------- trigger message
@@ -483,7 +490,8 @@ def test_tool_list_status_filter(tmp_path):
     now = time.time()
     st.add("pending one", now + 3600)
     f = st.add("fired one", now - 10)
-    st.claim_due(now=now)             # f fires -> FIRED
+    claimed = st.claim_due(now=now)
+    st.complete(claimed[0])
     assert st.get(f.id).status == STATUS_FIRED
     text, ok = execute_reminder_tool(LIST_REMINDERS, {"status": "FIRED"}, st)
     assert ok and "fired one" in text and "pending one" not in text
@@ -509,7 +517,8 @@ def test_tool_cancel_errors(tmp_path):
     assert not ok and "no reminder" in text
     # already fired -> cannot cancel
     f = st.add("x", time.time() - 10)
-    st.claim_due(now=time.time())
+    claimed = st.claim_due(now=time.time())
+    st.complete(claimed[0])
     text, ok = execute_reminder_tool(CANCEL_REMINDER, {"id": f.id}, st)
     assert not ok and "FIRED" in text
 
@@ -533,6 +542,7 @@ def test_reminders_config_defaults():
 
 def test_app_config_has_reminders_fields():
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     assert isinstance(cfg.reminders, RemindersConfig)
     assert cfg.reminders_dir.name == "reminders"
 
@@ -581,6 +591,7 @@ def test_reminder_settings_registered():
 
 def test_apply_reminder_settings():
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     assert config_io.apply_setting(cfg, "reminders.enabled", "false") is False
     assert cfg.reminders.enabled is False
     assert config_io.apply_setting(cfg, "reminders.poll_interval", "5") == 5.0
@@ -591,6 +602,7 @@ def test_apply_reminder_settings():
 
 def test_poll_interval_must_be_positive():
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     with pytest.raises(ValueError):
         config_io.apply_setting(cfg, "reminders.poll_interval", "0")
     with pytest.raises(ValueError):
@@ -654,6 +666,7 @@ class ScheduleReminderClient:
 
 def _agent_cfg(tmp_path):
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 100000   # keep compaction out of the way
     cfg.compaction.min_messages = 2
     cfg.chat_dir = tmp_path / "chats"
@@ -752,6 +765,7 @@ def _make_app(tmp_path, monkeypatch, enabled=True):
 
     monkeypatch.setattr("axiomant.ui.LLMClient", DummyLLMClient)
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.chat_dir = tmp_path / "chats"
     cfg.reminders_dir = tmp_path / "reminders"
     cfg.reminders.enabled = enabled
@@ -817,37 +831,46 @@ def test_reminders_command_cancel_unknown(tmp_path, monkeypatch):
     assert "no reminder matching" in app.console.file.getvalue()
 
 
-def test_drain_reminders_runs_turn_in_new_chat(tmp_path, monkeypatch):
+def test_drain_reminders_runs_claimed_turn_and_restores_chat(tmp_path, monkeypatch):
     app = _make_app(tmp_path, monkeypatch)
     app.console = Console(file=io.StringIO(), width=120)
-    r = app.reminder_store.add("stretch now", time.time() + 3600)
-    app._reminder_queue.put(r)
+    previous = app.store.draft("m")
+    app.store.save(previous)
+    app.chat = previous
+    claimed = app.reminder_store.claim_due(now=time.time() + 7200)
+    # Create a due reminder, then claim it through the real store boundary.
+    due = app.reminder_store.add("stretch now", time.time() - 1)
+    claimed = app.reminder_store.claim_due(now=time.time())
+    app._reminder_queue.put(claimed[0])
     captured: list[str] = []
     monkeypatch.setattr(app, "_run_turn", lambda msg: captured.append(msg))
     app.agent = DummyAgent()
-    app.chat = None
     app._drain_reminders()
     assert len(captured) == 1
-    assert r.id in captured[0]
-    assert "stretch now" in captured[0]
-    assert app.chat is not None
-    assert app.chat.title.startswith("reminder:")
+    assert due.id in captured[0]
+    assert app.chat.id == previous.id
+    assert app.reminder_store.get(due.id).status == STATUS_FIRED
 
 
 def test_drain_reminder_targets_existing_chat(tmp_path, monkeypatch):
     app = _make_app(tmp_path, monkeypatch)
     app.console = Console(file=io.StringIO(), width=120)
-    chat = app.store.draft("m")
-    app.store.save(chat)
-    r = app.reminder_store.add("ping", time.time() + 3600,
-                               target_session_id=chat.id)
-    app._reminder_queue.put(r)
+    previous = app.store.draft("m")
+    app.store.save(previous)
+    app.chat = previous
+    target = app.store.draft("m")
+    app.store.save(target)
+    app.reminder_store.add("ping", time.time() - 1,
+                           target_session_id=target.id)
+    claimed = app.reminder_store.claim_due(now=time.time())
+    app._reminder_queue.put(claimed[0])
     captured: list[str] = []
-    monkeypatch.setattr(app, "_run_turn", lambda msg: captured.append(msg))
+    seen = []
+    monkeypatch.setattr(app, "_run_turn", lambda msg: (captured.append(msg), seen.append(app.chat.id)))
     app.agent = DummyAgent()
-    app.chat = None
     app._drain_reminders()
-    assert app.chat.id == chat.id
+    assert seen == [target.id]
+    assert app.chat.id == previous.id
     assert len(captured) == 1
 
 

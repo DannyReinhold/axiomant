@@ -157,7 +157,7 @@ def _cmd_ask(cfg: AppConfig, args) -> int:
     mcp = None
     servers = [s for s in cfg.mcp_servers if s.enabled]
     if servers:
-        mcp = MCPManager(servers)
+        mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
         mcp.start(connect_timeout=cfg.mcp_connect_timeout)
         for name, status, count in mcp.summary():
             if status != "connected":
@@ -165,6 +165,8 @@ def _cmd_ask(cfg: AppConfig, args) -> int:
 
     if getattr(args, "yes", False):
         cfg.shell.confirm = False
+    elif not sys.stdin.isatty():
+        cfg.shell.confirm = True
     confirm_fn = None
     if cfg.shell.confirm:
         if sys.stdin.isatty():
@@ -469,7 +471,7 @@ def _cmd_tools(cfg: AppConfig, args) -> int:
         table.add_row(fn["name"], "builtin", fn["description"])
     servers = [s for s in cfg.mcp_servers if s.enabled]
     if servers:
-        mcp = MCPManager(servers)
+        mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
         try:
             with console.status("[dim]connecting to MCP servers…[/]"):
                 mcp.start(connect_timeout=cfg.mcp_connect_timeout)

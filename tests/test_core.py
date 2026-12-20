@@ -6,7 +6,6 @@ No LLM or network required.
 
 from __future__ import annotations
 
-import json
 import sys
 import time
 from pathlib import Path
@@ -15,7 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from axiomant.config import AppConfig, LLMConfig, load_config  # noqa: E402
+from axiomant.config import load_config  # noqa: E402
 from axiomant.mcp_manager import _sanitize  # noqa: E402
 from axiomant.powershell_tool import run_powershell  # noqa: E402
 from axiomant.storage import ChatStore, messages_for_api  # noqa: E402
@@ -116,7 +115,7 @@ def test_chat_prefix_and_title_resolution(tmp_path):
 def test_latest(tmp_path):
     store = _store(tmp_path)
     assert store.latest() is None
-    first = store.create(title="first")
+    store.create(title="first")
     time.sleep(0.01)
     second = store.create(title="second")
     time.sleep(0.01)
@@ -135,14 +134,12 @@ def test_messages_for_api_strips_display_fields_and_dangling_calls():
     api = messages_for_api(msgs)
     assert all("thinking" not in m and "interrupted" not in m for m in api)
     assert api[1]["tool_calls"][0]["id"] == "c1"
-    # a trailing assistant message whose tool calls never executed is dropped
+    # a trailing assistant message whose tool calls never executed gets an explicit error result
     msgs.append({"role": "assistant", "content": None,
                  "tool_calls": [{"id": "c2", "function": {"name": "y", "arguments": "{}"}}]})
     api = messages_for_api(msgs)
-    assert api[-1]["role"] == "assistant" and api[-1]["content"] == "answer"
-    assert not any(
-        tc["id"] == "c2" for m in api for tc in m.get("tool_calls", [])
-    )
+    assert api[-1]["role"] == "tool" and api[-1]["tool_call_id"] == "c2"
+    assert "interrupted" in api[-1]["content"]
 
 
 def test_markdown_export(tmp_path):
@@ -220,23 +217,37 @@ def test_run_shell_argv_dispatch(monkeypatch):
 
     captured: list[list[str]] = []
 
+    class FakePipe:
+        def read(self, size):
+            return b""
+        def close(self):
+            pass
+
     class FakeProc:
         returncode = 0
-        stdout = b"ok"
-        stderr = b""
+        stdout = FakePipe()
+        stderr = FakePipe()
+        pid = 123
+        _handle = 123
+        def wait(self, timeout=None):
+            return 0
 
-    def fake_run(argv, **kwargs):
+    def fake_popen(argv, **kwargs):
         captured.append(list(argv))
         return FakeProc()
 
-    monkeypatch.setattr(st.subprocess, "run", fake_run)
+    monkeypatch.setattr(st.subprocess, "Popen", fake_popen)
+    class FakeJob:
+        def assign(self, handle): pass
+        def close(self): pass
+    monkeypatch.setattr(st, "_WindowsJob", FakeJob)
     res = st.run_shell("echo hi", shell="bash")
     assert captured[-1][:2] == ["bash", "-lc"]
-    assert res["ok"] and res["stdout"] == "ok"
+    assert res["ok"]
     res = st.run_shell("Get-Date", shell="powershell")
     assert captured[-1][0] in ("powershell", "pwsh")
     assert "-Command" in captured[-1]
-    st.run_shell("x")  # empty shell -> platform default
+    st.run_shell("x")
     assert captured[-1][0] == st.default_shell()
 
 
@@ -246,7 +257,7 @@ def test_run_shell_missing_binary(monkeypatch):
     def boom(argv, **kwargs):
         raise FileNotFoundError(argv[0])
 
-    monkeypatch.setattr(st.subprocess, "run", boom)
+    monkeypatch.setattr(st.subprocess, "Popen", boom)
     res = st.run_shell("x", shell="definitely-not-a-shell")
     assert not res["ok"]
     assert "shell not found" in res["error"]

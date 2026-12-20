@@ -21,6 +21,7 @@ from typing import Any
 
 from .config import AppConfig, MCPServerConfig
 from .toml_edit import TomlEditor
+from .fileutil import atomic_write_text, file_lock
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "ring the terminal bell when a reminder fires"),
     SettingSpec("mcp.connect_timeout", "mcp", "connect_timeout", "mcp_connect_timeout",
                 "float", "seconds to wait for each MCP server at startup"),
+    SettingSpec("mcp.call_timeout", "mcp", "call_timeout", "mcp_call_timeout",
+                "float", "seconds to wait for an MCP tool call"),
 )
 
 _BY_KEY = {s.key: s for s in SETTINGS}
@@ -170,7 +173,7 @@ def _validate(spec: SettingSpec, value: Any) -> None:
     if spec.key == "llm.max_tool_rounds" and int(value) < 1:
         raise ValueError("llm.max_tool_rounds must be >= 1")
     if spec.key in ("llm.request_timeout", "shell.timeout", "mcp.connect_timeout",
-                    "reminders.poll_interval") \
+                    "mcp.call_timeout", "reminders.poll_interval") \
             and float(value) <= 0:
         raise ValueError(f"{spec.key} must be > 0")
     if spec.key == "shell.max_output_chars" and int(value) <= 0:
@@ -229,10 +232,11 @@ def apply_setting(cfg: AppConfig, key: str, raw: str) -> Any:
 
 
 def save_setting(path: Path, spec: SettingSpec, value: Any) -> None:
-    """Write one setting into the config file, preserving comments elsewhere."""
-    editor = TomlEditor(_read_text(path))
-    editor.set_key(spec.section, spec.toml_key, serialize_value(value))
-    _write(path, editor.text())
+    """Write one setting while preserving comments and concurrent edits."""
+    with file_lock(path.with_name(path.name + ".lock")):
+        editor = TomlEditor(_read_text(path))
+        editor.set_key(spec.section, spec.toml_key, serialize_value(value))
+        _write(path, editor.text(), locked=True)
 
 
 def serialize_value(value: Any) -> str:
@@ -284,8 +288,10 @@ def toml_inline_table(d: dict[str, str]) -> str:
 # -- MCP servers ----------------------------------------------------------------------
 
 
+
+
+
 def add_mcp_server_to_file(path: Path, server: MCPServerConfig) -> None:
-    """Append a ``[[mcp.servers]]`` block for ``server`` (values are written as given)."""
     fields = [("name", toml_str(server.name))]
     if server.command:
         fields.append(("command", toml_str(server.command)))
@@ -298,27 +304,30 @@ def add_mcp_server_to_file(path: Path, server: MCPServerConfig) -> None:
     if server.headers:
         fields.append(("headers", toml_inline_table(server.headers)))
     fields.append(("enabled", "true" if server.enabled else "false"))
-    editor = TomlEditor(_read_text(path))
-    editor.append_array_table("mcp.servers", fields)
-    _write(path, editor.text())
+    with file_lock(path.with_name(path.name + ".lock")):
+        editor = TomlEditor(_read_text(path))
+        editor.append_array_table("mcp.servers", fields)
+        _write(path, editor.text(), locked=True)
 
 
 def remove_mcp_server_from_file(path: Path, name: str) -> bool:
-    editor = TomlEditor(_read_text(path))
-    removed = editor.remove_array_table("mcp.servers", "name", name)
-    if removed:
-        _write(path, editor.text())
-    return removed
+    with file_lock(path.with_name(path.name + ".lock")):
+        editor = TomlEditor(_read_text(path))
+        removed = editor.remove_array_table("mcp.servers", "name", name)
+        if removed:
+            _write(path, editor.text(), locked=True)
+        return removed
 
 
 def set_mcp_server_enabled(path: Path, name: str, enabled: bool) -> bool:
-    editor = TomlEditor(_read_text(path))
-    changed = editor.set_in_array_table(
-        "mcp.servers", "enabled", "true" if enabled else "false", "name", name
-    )
-    if changed:
-        _write(path, editor.text())
-    return changed
+    with file_lock(path.with_name(path.name + ".lock")):
+        editor = TomlEditor(_read_text(path))
+        changed = editor.set_in_array_table(
+            "mcp.servers", "enabled", "true" if enabled else "false", "name", name
+        )
+        if changed:
+            _write(path, editor.text(), locked=True)
+        return changed
 
 
 def _read_text(path: Path) -> str:
@@ -331,6 +340,26 @@ def _read_text(path: Path) -> str:
     return raw.decode("utf-8")
 
 
-def _write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+def _write(path: Path, text: str, *, locked: bool = False) -> None:
+    atomic_write_text(path, text, locked=locked)
+
+
+def parse_header_pairs(text: str) -> dict[str, str] | None:
+    """Parse a bearer token or comma-separated KEY=VAL header pairs."""
+    text = text.strip()
+    if not text:
+        return {}
+    if "=" not in text:
+        if text.lower().startswith("bearer "):
+            return {"Authorization": text}
+        return {"Authorization": f"Bearer {text}"}
+    out = {}
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if not sep or not key.strip():
+            return None
+        out[key.strip()] = value.strip()
+    return out

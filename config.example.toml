@@ -37,7 +37,7 @@ enabled = true
                             # "bash" on macOS/Linux. Override with e.g. "pwsh",
                             # "zsh" or "sh".
 timeout = 120               # seconds per command
-confirm = false             # true = ask before every command
+confirm = true              # ask before every tool call; --yes disables prompts
 max_output_chars = 8000
 # working_dir = "C:\\some\\dir"   # default: current working directory
 
@@ -88,5 +88,12 @@ name = "example"
 url = "http://localhost:3000/mcp"
 # headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }   # ${VAR} expands from env
 # enabled = true
+# reconnect = true             # HTTP default: true; stdio default: false
+# reconnect_initial = 1.0      # initial backoff seconds (jittered)
+# reconnect_max = 60.0         # backoff cap seconds
+# reconnect_max_attempts = 0   # 0 = unlimited; stdio should use a small limit
+# health_interval = 30.0       # ping interval; 0 disables active health probes
+# health_timeout = 10.0
+# stable_seconds = 60.0        # reset backoff only after this healthy duration
 
 # Chat history: JSON files under ~/.axiomant/chats/ (set AXIOMANT_HOME to relocate).

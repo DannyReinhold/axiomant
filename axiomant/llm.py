@@ -156,11 +156,19 @@ class LLMClient:
             stream = self._client.chat.completions.create(
                 stream_options={"include_usage": True}, **kwargs
             )
-        except Exception:
+        except Exception as exc:
+            wrapped = self._wrap(exc)
+            text = str(wrapped).lower()
+            unsupported = (
+                "stream_options" in text or "include_usage" in text
+            ) and ("unknown" in text or "unsupported" in text or "invalid" in text
+                   or "unrecognized" in text or "extra" in text)
+            if not unsupported:
+                raise wrapped from exc
             try:
                 stream = self._client.chat.completions.create(**kwargs)
-            except Exception as exc:
-                raise self._wrap(exc) from exc
+            except Exception as retry_exc:
+                raise self._wrap(retry_exc) from retry_exc
 
         tool_acc: dict[int, dict] = {}
         finish: str | None = None

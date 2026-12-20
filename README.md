@@ -191,8 +191,9 @@ summarizes older history automatically so chats can keep going:
   (endpoint-reported `prompt_tokens` when available - plus the tool output
   appended since that request - else a characters-per-token heuristic) and
   compared against the usable context (`context - reserved output tokens`).
-- At `compaction.threshold` (default **0.8**) of the usable window, the
-  conversation is compacted: the oldest messages are replaced by a single
+- Before replacing history, an immutable snapshot is written to
+  `~/.axiomant/compaction-archive/`. At `compaction.threshold` (default **0.8**)
+  of the usable window, the conversation is compacted: the oldest messages are replaced by a single
   LLM-generated summary, while the most recent `keep_recent` messages
   (default **12**) are kept verbatim. The cut lands on a user-message
   boundary when possible; inside a long tool-only stretch (one prompt, many
@@ -236,19 +237,23 @@ the model sees the stored instruction and acts on it.
   The system prompt carries the current date, weekday, local time, timezone
   name and UTC offset (rebuilt every turn), so relative expressions resolve
   to an exact ISO-8601 timestamp.
-- Reminders persist as one JSON file each under `~/.axiomant/reminders/` -
-  the same convention as chats, no database. Fields: `id`, `trigger_at`
-  (UTC ISO-8601), `prompt`, `status` (`PENDING`/`FIRED`/`CANCELLED`/`FAILED`),
-  `target_session_id` (optional; omit for a new chat), `recurrence`
-  (optional simple interval like `30m`, `2h`, `1d`, `1w`; cron is not
-  supported), `created_at`.
+- Reminders persist as one JSON file each under `~/.axiomant/reminders/`.
+  Status values are `PENDING`, `CLAIMED`, `RUNNING`, `FIRED`, `CANCELLED` and
+  `FAILED`. Claims carry an owner, token and expiring lease; writes and claims
+  use inter-process file locks. `last_trigger_at` preserves the actual due
+  occurrence separately from the next recurring `trigger_at`.
 - A lightweight in-process scheduler polls every `poll_interval` seconds
-  (default 20). Due reminders are atomically marked `FIRED` (or rescheduled
-  to their next occurrence) *before* the turn runs, so a reminder can never
-  fire twice. Reminders only fire while an Axiomant session is running;
-  ones that came due while it was closed fire on the next start, and the
-  injected message shows both the scheduled and the actual current time so
-  the model can tell it is running late.
+  (default 20). Due reminders move through `CLAIMED` and `RUNNING`; only a
+  completed turn becomes `FIRED` (or returns a recurrence to `PENDING`).
+  Interactive prompts are interruptible so an idle session can run the turn
+  without waiting for the next keystroke. Expired claims are recoverable on
+  a later start, and long turns renew their lease. Delivery is therefore
+  **at least once**: after a crash a one-shot instruction can be repeated.
+  For recurrences, an expired occurrence is retried while its already computed
+  following occurrence is preserved in `next_trigger_at` and restored after the
+  retry completes. Non-interactive input still
+  processes reminders only between input lines. The previous chat is restored
+  after a reminder turn.
 - `/reminders` lists all reminders, `/reminders cancel <id>` cancels one.
   With `bell = true` the terminal bell rings when a reminder fires.
 
@@ -285,11 +290,14 @@ Safety & behaviour:
 - macOS/Linux: commands run as `bash -lc ...` (login shell, so your profile's
   PATH is set up); `sh`/`dash` use plain `-c`, and a missing `bash` falls back
   to `sh`
-- default timeout 120 s (per-call override in the tool schema, or `[shell].timeout`)
-- stdout/stderr captured and fed back to the model (truncated to `[shell].max_output_chars`)
-- **confirmation**: set `[shell].confirm = true` (or `--confirm`) to approve
-  each command interactively (`y` / `n` / `a` for always / `q`), or use `--yes`
-  to skip prompts entirely
+- default timeout 120 s; a per-call override can shorten but not exceed it
+- stdout/stderr are drained continuously into bounded buffers; each stream is
+  capped at `[shell].max_output_chars` instead of being fully buffered first
+- timeouts and Ctrl+C terminate the process tree: process groups on POSIX and
+  a kill-on-close Windows Job Object (covered by a real child-process test)
+- **confirmation is on by default** for shell, reminder and MCP tools (`y` /
+  `n` / `a` for the current turn / `q`). `--yes` explicitly disables prompts;
+  non-interactive `ask` denies tool execution unless `--yes` is supplied
 - Windows PowerShell 5.1 and PowerShell 7 (`command = "pwsh"`) are both
   supported; on macOS/Linux a `powershell` setting is routed to `pwsh`
 - the old `[powershell]` config section is still accepted; `[shell]` wins
@@ -311,10 +319,27 @@ name = "remote-tools"
 url = "http://localhost:8000/mcp"
 ```
 
-Axiomant connects at startup (in parallel, on a dedicated background thread so
-the UI never blocks), lists each server's tools, and exposes them to the model
-as `mcp_<server>_<tool>` functions alongside the shell tool. Tool failures and
-server disconnects are reported to the model instead of crashing the turn.
+Axiomant connects at startup in parallel on a dedicated background thread,
+lists each server's tools, and exposes them as `mcp_<server>_<tool>` functions.
+Each server has one supervisor that owns its client lifecycle. Health probes use
+the productive client's `send_ping()`; failed probes and transport errors trigger
+reconnect with exponential backoff, jitter and a configurable cap. The backoff
+resets only after `stable_seconds` of healthy connection. Tool registries are
+published atomically: unavailable servers' tools are removed during reconnect
+and restored only after a successful new connection.
+
+Defaults: HTTP servers reconnect; stdio servers do not unless `reconnect = true`.
+`reconnect_initial` defaults to 1 s, `reconnect_max` to 60 s,
+`reconnect_max_attempts` to 0 (unlimited), `health_interval` to 30 s,
+`health_timeout` to 10 s and `stable_seconds` to 60 s. For stdio, choose a small
+attempt limit to avoid crash loops. `mcp.call_timeout` defaults to 120 s.
+
+Tool calls are **never retried automatically** by the supervisor: a timed-out or
+disconnected call may already have caused side effects. Its error explicitly says
+that the outcome is unknown. Application-level `MCPError` responses do not trigger
+reconnect. Shutdown cancels supervisors, backoff and pending calls on the event
+loop thread and closes clients. The high-level client API requires **mcp 2.0 or
+newer**. Tool failures are returned to the model instead of crashing the turn.
 
 Inspect what you'd get with `axiomant tools`.
 
@@ -398,8 +423,9 @@ axiomant delete 1a2b3c4d
 ## Development
 
 ```bash
-pip install -e .
-pytest            # unit tests for storage/config/tools (no LLM required)
+pip install -e '.[dev]'
+pytest            # unit tests; AXIOMANT_HOME is isolated per test (no LLM required)
+ruff check axiomant tests --select F
 ```
 
 Layout:
@@ -407,7 +433,10 @@ Layout:
 ```
 axiomant/
   cli.py              argument parsing + subcommands
-  ui.py               interactive loop, streaming renderer, panels
+  ui.py               interactive loop and slash-command registry
+  rendering.py        streaming renderer, panels and live status
+  config_ui.py        interactive /config and MCP wizard
+  fileutil.py         locked, atomic cross-platform file writes
   agent.py            tool-calling loop (LLM <-> tools)
   llm.py              OpenAI-compatible streaming client (reasoning-aware)
   shell_tool.py       built-in shell tool (PowerShell on Windows, bash elsewhere)
@@ -415,7 +444,38 @@ axiomant/
   mcp_manager.py      MCP server connections (stdio + HTTP), tool registry
   config.py           TOML config with CLI/env/file precedence
   storage.py          chat persistence (JSON), resolution, markdown export
+  reminders.py        leased reminder claims, scheduler and tool interface
 ```
+
+## Reliability notes
+
+- Final answers and exceptional turn exits are saved; interrupted tool batches
+  are projected into valid API sequences with explicit error results.
+- Chat turns are serialized per chat across processes. Writes use unique temp
+  files, atomic replacement and file locks; revisions reject stale writers and
+  unreadable JSON is never overwritten. Corrupt files are skipped when listing
+  and the last read error is retained on the store for diagnostics.
+- These mechanisms reduce lost updates but do not turn independent JSON files
+  into a fully transactional multi-process database. A future multi-writer
+  server mode should use SQLite or another transactional store.
+- Tool confirmation reduces accidental execution but is not a sandbox. Review
+  commands and MCP calls, especially when processing untrusted files or web
+  content. Use a dedicated OS account/container for stronger isolation.
+
+## Development and AI assistance
+
+Axiomant is developed with AI assistance. AI-generated changes are intended to
+be reviewed by the maintainer; automated checks do not replace that review. An older sentence on the `feature/scheduled-reminders` branch
+claimed that Axiomant was built *entirely* by a local `qwen4-35b-a3b` model.
+That absolute authorship claim is not verifiable from the repository and is not
+carried forward as fact.
+
+For the reliability revision documented in this working tree, **Axiomant (the
+AI coding assistant running in this harness)** performed the code analysis,
+implemented the fixes and regression tests, refactored the UI, added CI, and
+updated this documentation at the maintainer's request. The maintainer supplied
+the review findings, direction and acceptance criteria. This is an AI-assisted
+contribution, not a claim of sole human or sole model authorship.
 
 ## License
 

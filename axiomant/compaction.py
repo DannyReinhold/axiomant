@@ -27,11 +27,15 @@ current model's ``context`` field in the model catalog, else
 
 from __future__ import annotations
 
+import json
 import re
+import time
+import uuid
 from typing import Any
 
 from .config import AppConfig
 from .llm import LLMError
+from .fileutil import atomic_write_text
 from .storage import Chat
 
 # Rough per-message framing overhead (role, separators) in tokens.
@@ -315,6 +319,14 @@ def compact_history(cfg: AppConfig, chat: Chat, client) -> bool:
         return False  # only a previous summary would be re-summarized
     old = messages[:cut]
     kept = messages[cut:]
+    archive = {
+        "chat_id": chat.id, "archived_at": time.time(),
+        "revision": chat.revision, "messages": old,
+    }
+    atomic_write_text(
+        cfg.chat_dir.parent / "compaction-archive" / f"{chat.id}-{uuid.uuid4().hex}.json",
+        json.dumps(archive, ensure_ascii=False, indent=2),
+    )
     summary = summarize_with_llm(cfg, client, old)
     if summary is None:
         summary = mechanical_summary(old)

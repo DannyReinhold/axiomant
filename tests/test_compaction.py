@@ -79,6 +79,7 @@ def make_chat(n_turns: int = 6, pad: int = 200) -> Chat:
 
 def cfg_with(**kw) -> AppConfig:
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     for k, v in kw.items():
         setattr(cfg.compaction, k, v)
     return cfg
@@ -126,6 +127,7 @@ def test_should_compact_threshold():
 def test_context_resolution_from_catalog():
     from axiomant.catalog import ModelSpec
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.llm.model = "cat-model"
     cfg.catalog = [ModelSpec(id="cat-model", context=8192)]
     assert compaction.resolve_context_tokens(cfg) == 8192
@@ -138,6 +140,7 @@ def test_context_resolution_from_catalog():
 
 def test_reserve_auto_from_max_tokens():
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     assert compaction.resolve_reserve_tokens(cfg) == 1024
     cfg.llm.max_tokens = 2048
     assert compaction.resolve_reserve_tokens(cfg) == 2048
@@ -254,6 +257,7 @@ def test_render_messages_for_summary_includes_previous_summary():
 def test_agent_compact_if_needed(tmp_path):
     from axiomant.agent import Agent
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 2000
     cfg.compaction.reserve_tokens = 500
     cfg.compaction.threshold = 0.3  # trigger 450 tok; chat below is ~620
@@ -275,6 +279,7 @@ def test_agent_compact_if_needed(tmp_path):
 
 def test_config_defaults():
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     assert cfg.compaction.enabled is True
     assert cfg.compaction.threshold == 0.8
     assert cfg.compaction.keep_recent == 12
@@ -297,6 +302,7 @@ def test_config_parses_compaction_section(tmp_path, monkeypatch):
 def test_config_io_compaction_settings():
     from axiomant.config_io import apply_setting, find_setting
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     assert find_setting("compaction.threshold") is not None
     apply_setting(cfg, "compaction.threshold", "0.6")
     assert cfg.compaction.threshold == 0.6
@@ -323,6 +329,7 @@ class OverflowThenOkClient:
 def test_agent_overflow_compacts_and_retries(tmp_path):
     from axiomant.agent import Agent
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 100000  # trigger far away: no pre-turn compaction
     cfg.compaction.reserve_tokens = 0
     cfg.compaction.keep_recent = 2
@@ -414,6 +421,7 @@ class ToolRejectThenOkClient:
 def test_agent_overflow_not_mistaken_for_tool_rejection(tmp_path):
     from axiomant.agent import Agent
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 100000  # trigger far away: no pre-turn compaction
     cfg.compaction.min_messages = 2
     store = ChatStore(tmp_path / "chats")
@@ -435,6 +443,7 @@ def test_agent_overflow_not_mistaken_for_tool_rejection(tmp_path):
 def test_agent_tool_rejection_still_retries_without_tools(tmp_path):
     from axiomant.agent import Agent
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 100000
     cfg.compaction.min_messages = 2
     store = ChatStore(tmp_path / "chats")
@@ -561,6 +570,7 @@ def test_agent_overflow_recovers_mid_tool_round(tmp_path):
     from rich.panel import Panel
     from rich.text import Text
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 100000  # trigger far away: no proactive compaction
     cfg.compaction.reserve_tokens = 1000
     cfg.compaction.keep_recent = 2
@@ -613,6 +623,7 @@ def test_agent_compacts_within_tool_round_when_output_fills_context(tmp_path):
     from rich.panel import Panel
     from rich.text import Text
     cfg = AppConfig()
+    cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 10000
     cfg.compaction.reserve_tokens = 1000  # usable 9000 -> trigger 7200
     cfg.compaction.threshold = 0.8
