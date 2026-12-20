@@ -534,4 +534,3 @@ class ConfigUI:
         if status == "connected":
             return True, f"{count} tools"
         return False, status
-

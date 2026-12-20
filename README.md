@@ -1,9 +1,18 @@
 # ⬢ Axiomant
 
-**Axiomant** is a rich terminal AI assistant for any OpenAI-compatible LLM
-endpoint. It gives you multi-turn chat history, clearly separated *thinking*
-and *answer* panels, and lets the model drive your machine through a built-in
-**shell tool** (PowerShell on Windows, bash on macOS/Linux) — plus any number of **MCP servers**.
+**Axiomant is an agent harness that runs in your terminal** — not a chatbot
+with a shell bolted on. The model acts on your machine directly: shell
+commands (PowerShell on Windows, bash on macOS/Linux), any number of **MCP
+servers**, and self-scheduled **reminders** that fire as future chat turns.
+Axiomant provides the runtime around it: persistent chat sessions, automatic
+context compaction, tool-call loops, and a TUI that makes every step visible —
+streaming answers, clearly separated *thinking* and *answer* panels, live
+token stats.
+
+Model-agnostic and local-first: point it at any OpenAI-compatible endpoint
+(LM Studio, llama.cpp, Ollama, vLLM, OpenRouter, …). Axiomant itself was
+built entirely with a local `qwen4-35b-a3b` model running on a laptop GPU
+with 8 GB VRAM.
 
 ```
  ❯ list my network adapters
