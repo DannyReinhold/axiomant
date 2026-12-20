@@ -406,11 +406,17 @@ Interactive commands:
 | `/models` | show the model catalog |
 | `/thinking [on\|off]` | toggle thinking display |
 | `/tools` | list available tools |
+| `/context [text]` | show or set global context included in every chat |
+| `/topic [name\|list\|add\|set\|instructions\|remove]` | show, change or manage chat topics |
+| `/memory [list\|add\|remove\|show]` | manage durable memories |
 | `/config [sub]` | show/change settings + MCP servers (saved to file) |
 | `/clear` `/quit` | housekeeping |
 
-Chats are stored as JSON in `~/.axiomant/chats/` — inspect, back up or edit
-them with anything. `axiomant` accepts `--chat <id|title>` / `-c` to resume,
+Chats, topics and durable memories are stored in SQLite at
+`~/.axiomant/chats/axiomant.sqlite3`. Existing JSON chats are migrated once and
+preserved under `~/.axiomant/chats/json-backup/`. Use `axiomant context`,
+`axiomant topic` and `axiomant memory` to inspect or manage them from the CLI.
+`axiomant` accepts `--chat <id|title>` / `-c` to resume,
 and every chat has a CLI twin:
 
 ```bash
@@ -452,7 +458,10 @@ axiomant/
   powershell_tool.py  backwards-compatible wrapper around the shell tool
   mcp_manager.py      MCP server connections (stdio + HTTP), tool registry
   config.py           TOML config with CLI/env/file precedence
-  storage.py          chat persistence (JSON), resolution, markdown export
+  database.py         SQLite persistence for chats, topics and durable memory
+  storage.py          SQLite-backed chat store and migration
+  storage_helpers.py  API history projection and Markdown export
+  context_tools.py    memory and automatic topic tool schemas/execution
   reminders.py        leased reminder claims, scheduler and tool interface
 ```
 
@@ -460,13 +469,11 @@ axiomant/
 
 - Final answers and exceptional turn exits are saved; interrupted tool batches
   are projected into valid API sequences with explicit error results.
-- Chat turns are serialized per chat across processes. Writes use unique temp
-  files, atomic replacement and file locks; revisions reject stale writers and
-  unreadable JSON is never overwritten. Corrupt files are skipped when listing
-  and the last read error is retained on the store for diagnostics.
-- These mechanisms reduce lost updates but do not turn independent JSON files
-  into a fully transactional multi-process database. A future multi-writer
-  server mode should use SQLite or another transactional store.
+- Chat turns are serialized per chat across processes. SQLite writes are
+  transactional with WAL and busy timeouts; revisions reject stale writers.
+  Legacy JSON is migrated once and unreadable files are left untouched.
+- Memory entries retain source and timestamps. Newer entries supersede older
+  entries with the same key; model-initiated memory writes require approval.
 - Tool confirmation reduces accidental execution but is not a sandbox. Review
   commands and MCP calls, especially when processing untrusted files or web
   content. Use a dedicated OS account/container for stronger isolation.

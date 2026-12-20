@@ -19,6 +19,7 @@ from .llm import LLMClient, LLMError
 from . import reminders
 from . import shell_tool
 from .storage import Chat, messages_for_api
+from . import context_tools
 from .fileutil import file_lock
 
 def _default_system_prompt(shell_name: str) -> str:
@@ -50,7 +51,7 @@ def _default_system_prompt(shell_name: str) -> str:
 DEFAULT_SYSTEM_PROMPT = _default_system_prompt("powershell")
 
 
-def build_system_prompt(cfg: AppConfig) -> str:
+def build_system_prompt(cfg: AppConfig, chat: Chat | None = None, store=None) -> str:
     shell_name = shell_tool.tool_name(cfg.shell.shell)
     base = cfg.llm.system_prompt.strip() or _default_system_prompt(shell_name)
     now_dt = datetime.datetime.now().astimezone()
@@ -62,7 +63,21 @@ def build_system_prompt(cfg: AppConfig) -> str:
         f"current date: {now} ({now_dt.strftime('%A')}, timezone {tz_name}, "
         f"UTC offset {now_dt.strftime('%z')})."
     )
-    return f"{base}\n\n{env}"
+    sections = [base, env]
+    if store is not None:
+        global_context = (store.db.get_global_context() or cfg.global_context).strip()
+        if global_context:
+            sections.append("Global user context:\n" + global_context)
+        if chat is not None and chat.topic and cfg.topics_enabled:
+            topic = store.db.get_topic(chat.topic)
+            sections.append("Current chat topic:\n" + (topic.prompt() if topic else chat.topic))
+        if cfg.topics_enabled:
+            topics = store.db.list_topics()
+            if topics:
+                sections.append("Available topics for set_chat_topic:\n" + "\n".join(
+                    t.name + ": " + t.description for t in topics))
+        sections.append("Use list_memory/get_memory to retrieve durable facts when relevant. Do not save memories without user approval.")
+    return "\n\n".join(sections)
 
 
 class Agent:
@@ -83,6 +98,7 @@ class Agent:
         self.mcp = mcp
         self.confirm_fn = confirm_fn
         self.reminder_store = reminder_store
+        self.db = getattr(store, "db", None)
         self.chat: Chat | None = None
         self._renderer = None
         self._always_approve = False
@@ -102,6 +118,11 @@ class Agent:
             out.append(shell_tool.build_tool_schema(self.cfg.shell.shell))
         if self.cfg.reminders.enabled and self.reminder_store is not None:
             out.extend(reminders.build_reminder_tool_schemas())
+        if self.db is not None:
+            if self.cfg.memory_enabled:
+                out.extend(context_tools.build_memory_tool_schemas())
+            if self.cfg.topics_enabled:
+                out.extend(context_tools.build_topic_tool_schemas())
         if self.mcp is not None:
             out.extend(self.mcp.openai_tools)
         return out
@@ -132,7 +153,7 @@ class Agent:
         with self._turn_lock:
             lock_path = None
             if self.store is not None:
-                lock_path = self.store._path(chat.id).with_name(chat.id + ".turn.lock")
+                lock_path = self.store.dir / "locks" / f"{chat.id}.turn.lock"
             if lock_path is None:
                 self._run_locked(user_text, renderer)
             else:
@@ -193,7 +214,7 @@ class Agent:
         self.store.save(chat)
 
         self._overflow_handled = False
-        system_prompt = build_system_prompt(self.cfg)
+        system_prompt = build_system_prompt(self.cfg, chat=chat, store=self.store)
         self._compact_if_needed(
             chat, renderer, last_prompt_tokens=self._last_prompt_tokens,
             system_prompt=system_prompt,
@@ -568,6 +589,53 @@ class Agent:
             )
             return text, Panel(body, title=title, border_style=border,
                                title_align="left"), ok
+
+        # -- durable memory and automatic topic classification -----------------
+        memory_names = {"list_memory", "get_memory", "remember", "forget_memory"}
+        if name in memory_names and self.db is not None and self.cfg.memory_enabled:
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be a JSON object")
+            except (json.JSONDecodeError, ValueError) as exc:
+                return self._argument_error(name, exc)
+            if name in ("remember", "forget_memory") and not self._approve_tool(name + ": " + raw_args):
+                return self._declined_tool(name, raw_args)
+            renderer.tool_start(f"memory: {name}")
+            text, ok = context_tools.execute_memory_tool(
+                name, args, self.db, chat_id=self.chat.id if self.chat else "")
+            return text, Panel(Text(text), title=f"[{'ok' if ok else 'x'}] memory",
+                               border_style="green" if ok else "red"), ok
+
+        if name == "set_chat_topic" and self.db is not None and self.cfg.topics_enabled:
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be a JSON object")
+                latest_chat = self.store.get(self.chat.id) if self.chat is not None else None
+                if latest_chat is not None:
+                    # Keep the turn's message list and revision in sync; replacing
+                    # the object would lose the current turn's unsaved messages.
+                    self.chat.topic = latest_chat.topic
+                    self.chat.topic_source = latest_chat.topic_source
+                    self.chat.revision = latest_chat.revision
+                    self.chat.updated_at = latest_chat.updated_at
+                if self.chat is None or self.chat.topic_source == "user":
+                    text, ok = "Topic unchanged: a manual /topic assignment takes precedence.", True
+                else:
+                    text, ok = context_tools.execute_topic_tool(name, args, self.db, self.chat.id)
+                if ok and self.chat is not None and self.chat.topic_source != "user":
+                    latest = self.store.get(self.chat.id)
+                    if latest is not None:
+                        self.chat.topic = latest.topic
+                        self.chat.topic_source = latest.topic_source
+                        self.chat.revision = latest.revision
+                        self.chat.updated_at = latest.updated_at
+                        renderer.notice(f"topic: {self.chat.topic}")
+            except (json.JSONDecodeError, ValueError) as exc:
+                text, ok = f"ERROR: {exc}", False
+            return text, Panel(Text(text), title=f"[{'ok' if ok else 'x'}] topic",
+                               border_style="green" if ok else "red"), ok
 
         # -- MCP tools -----------------------------------------------------------
         if self.mcp is not None and name in self.mcp.tool_map:

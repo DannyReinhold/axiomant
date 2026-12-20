@@ -102,6 +102,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add("tools", help="list the tools the model can call (shell + MCP)")
 
+    context = add("context", help="show or set global context included in every chat")
+    context.add_argument("text", nargs="*", help="new global context; omit to show current")
+    topic = add("topic", help="manage topics and chat topic assignment")
+    topic.add_argument("action", nargs="?", default="list", help="list, add, set, remove, info or clear")
+    topic.add_argument("values", nargs="*", help="topic name and optional description")
+    topic.add_argument("--chat-ref", dest="topic_chat", help="chat to assign (default: latest)")
+    memory = add("memory", help="manage durable memories")
+    memory.add_argument("action", nargs="?", default="list", help="list, add, show, remove or restore")
+    memory.add_argument("values", nargs="*", help="key/content or memory id")
+
     init = add("init", help="write a sample config file")
     init.add_argument("--force", action="store_true", help="overwrite an existing config")
     return parser
@@ -358,6 +368,125 @@ def _cmd_export(cfg: AppConfig, args) -> int:
     return 0
 
 
+def _cmd_context(cfg: AppConfig, args) -> int:
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.text import Text
+    from .storage import ChatStore
+    store = ChatStore(cfg.chat_dir)
+    text = " ".join(args.text).strip()
+    if text:
+        store.db.set_global_context(text)
+        Console().print("[green]global context saved[/]")
+    else:
+        Console().print(Panel(Text(store.db.get_global_context() or "(empty)"), title="global context"))
+    return 0
+
+
+def _cmd_topic(cfg: AppConfig, args) -> int:
+    from rich.console import Console
+    from rich.table import Table
+    from .database import Topic
+    from .storage import ChatStore
+    store = ChatStore(cfg.chat_dir)
+    console = Console()
+    action = args.action.lower()
+    values = args.values
+    if action in ("add", "set"):
+        if not values:
+            console.print("[red]topic name required[/]")
+            return 1
+        name = values[0]
+        if action == "add":
+            existing = store.db.get_topic(name) or Topic(name=name)
+            existing.description = " ".join(values[1:]) or existing.description
+            store.db.save_topic(existing)
+            console.print(f"[green]topic saved:[/] {existing.name}")
+            return 0
+        chat = store.get(args.topic_chat) if args.topic_chat else store.latest()
+        if chat is None or not store.db.get_topic(name):
+            console.print("[red]chat or topic not found[/]")
+            return 1
+        store.db.set_chat_topic(chat.id, name, source="user")
+        console.print(f"[green]chat {chat.id} topic set to {name}[/]")
+        return 0
+    if action == "instructions":
+        if len(values) < 2:
+            console.print("[red]usage: axiomant topic instructions <name> [text][/]")
+            return 1
+        topic = store.db.get_topic(values[0])
+        if topic is None:
+            console.print("[red]topic not found[/]")
+            return 1
+        topic.instructions = " ".join(values[1:])
+        store.db.save_topic(topic)
+        console.print(f"[green]topic instructions saved:[/] {topic.name}")
+        return 0
+    if action in ("remove", "delete"):
+        if not values:
+            console.print("[red]topic name required[/]")
+            return 1
+        console.print("[green]topic removed[/]" if store.db.delete_topic(values[0]) else "[red]topic not found[/]")
+        return 0
+    if action == "info":
+        topic = store.db.get_topic(values[0]) if values else None
+        console.print(topic.prompt() if topic else "topic not found")
+        return 0
+    if action == "clear":
+        chat = store.get(args.topic_chat) if args.topic_chat else store.latest()
+        if chat:
+            store.db.set_chat_topic(chat.id, "", source="user")
+        return 0
+    topics = store.db.list_topics()
+    table = Table(title="topics", header_style="bold")
+    table.add_column("name", style="cyan")
+    table.add_column("description", overflow="fold")
+    for item in topics:
+        table.add_row(item.name, item.description)
+    console.print(table if topics else "[dim]no topics yet[/]")
+    return 0
+
+
+def _cmd_memory(cfg: AppConfig, args) -> int:
+    from rich.console import Console
+    from rich.table import Table
+    from .context_tools import format_memory
+    from .storage import ChatStore
+    store = ChatStore(cfg.chat_dir)
+    console = Console()
+    action = args.action.lower()
+    values = args.values
+    try:
+        if action == "add":
+            if len(values) < 2:
+                console.print("[red]usage: axiomant memory add <key> <content>[/]")
+                return 1
+            entry = store.db.add_memory(values[0], " ".join(values[1:]), "user")
+            console.print(format_memory(entry))
+        elif action in ("remove", "delete", "deactivate", "restore", "activate"):
+            if not values:
+                console.print("[red]memory id required[/]")
+                return 1
+            entry = store.db.set_memory_active(values[0], action in ("restore", "activate"))
+            console.print("updated" if entry else "memory id not found")
+        elif action in ("show", "get"):
+            entry = store.db.get_memory(values[0]) if values else None
+            console.print(format_memory(entry) if entry else "memory not found")
+        else:
+            entries = store.db.list_memory(" ".join(values), include_inactive=True)
+            table = Table(title="durable memory", header_style="bold")
+            for column in ("id", "key", "source", "created", "updated", "active", "content"):
+                table.add_column(column, overflow="fold")
+            for entry in entries:
+                table.add_row(entry.id, entry.key, entry.source, entry.created_at,
+                              entry.updated_at, str(entry.active), entry.content)
+            console.print(table if entries else "[dim]no memories[/]")
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        return 1
+    return 0
+
+
 def _cmd_models(cfg: AppConfig, args) -> int:
     from rich.console import Console
     from rich.table import Table
@@ -466,9 +595,18 @@ def _cmd_tools(cfg: AppConfig, args) -> int:
     table.add_column("name", style="cyan", no_wrap=True)
     table.add_column("source")
     table.add_column("description", overflow="fold", max_width=70)
+    from . import context_tools
     if cfg.shell.enabled:
         fn = build_tool_schema(cfg.shell.shell)["function"]
         table.add_row(fn["name"], "builtin", fn["description"])
+    if cfg.memory_enabled:
+        for tool in context_tools.build_memory_tool_schemas():
+            fn = tool["function"]
+            table.add_row(fn["name"], "memory", fn["description"])
+    if cfg.topics_enabled:
+        for tool in context_tools.build_topic_tool_schemas():
+            fn = tool["function"]
+            table.add_row(fn["name"], "topics", fn["description"])
     servers = [s for s in cfg.mcp_servers if s.enabled]
     if servers:
         mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
@@ -558,6 +696,9 @@ def main(argv: list[str] | None = None) -> int:
         "models": _cmd_models,
         "model": _cmd_model,
         "tools": _cmd_tools,
+        "context": _cmd_context,
+        "topic": _cmd_topic,
+        "memory": _cmd_memory,
         "init": _cmd_init,
     }
     handler = handlers.get(command)
