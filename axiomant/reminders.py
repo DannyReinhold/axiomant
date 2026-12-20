@@ -10,16 +10,19 @@ A reminder carries:
 - ``trigger_at``        ISO-8601 timestamp in UTC (``+00:00``), e.g.
                         ``2026-12-22T14:00:00+00:00``
 - ``prompt``            the self-instruction the LLM writes for itself
-- ``status``            PENDING | FIRED | CANCELLED | FAILED
+- ``status``            PENDING | CLAIMED | RUNNING | FIRED | CANCELLED | FAILED
 - ``target_session_id`` optional chat id to run the turn in (else a new chat)
 - ``recurrence``        optional simple interval (``30m``, ``2h``, ``1d``,
                         ``1w``); cron expressions are left for a future version
 - ``created_at``        epoch seconds, like ``Chat.created_at``
 
-The scheduler is a lightweight in-process polling loop (no OS cron jobs, no
-external daemon): every ``poll_interval`` seconds it claims due reminders and
-atomically transitions their status *before* invoking the callback, so a crash
-mid-turn - or a second tick - can never execute the same reminder twice.
+The scheduler polls in-process. Due reminders move through CLAIMED and RUNNING;
+only the UI execution boundary marks them FIRED or returns a recurrence to
+PENDING. Claims carry an owner, token and expiring lease and are serialized with
+an inter-process file lock. Expired one-shot claims are recoverable; an expired
+recurrence retries the interrupted occurrence and preserves the following one in
+next_trigger_at until the retry completes. Delivery is at least once, so a crash
+can repeat an instruction.
 """
 
 from __future__ import annotations
@@ -36,15 +39,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .fileutil import atomic_write_text, file_lock
+
 # ---------------------------------------------------------------------------
 # statuses
 # ---------------------------------------------------------------------------
 
 STATUS_PENDING = "PENDING"
+STATUS_CLAIMED = "CLAIMED"
+STATUS_RUNNING = "RUNNING"
 STATUS_FIRED = "FIRED"
 STATUS_CANCELLED = "CANCELLED"
 STATUS_FAILED = "FAILED"
-VALID_STATUSES = (STATUS_PENDING, STATUS_FIRED, STATUS_CANCELLED, STATUS_FAILED)
+VALID_STATUSES = (STATUS_PENDING, STATUS_CLAIMED, STATUS_RUNNING, STATUS_FIRED, STATUS_CANCELLED, STATUS_FAILED)
 
 # Numeric values at or above this magnitude are epoch *millis*, below are seconds.
 _MILLIS_THRESHOLD = 1e11
@@ -184,9 +191,23 @@ class Reminder:
     target_session_id: str = ""
     recurrence: str = ""
     created_at: float = field(default_factory=time.time)
+    claimed_at: float | None = None
+    last_trigger_at: str = ""
+    claim_token: str = ""
+    last_error: str = ""
+    revision: int = 0
+    owner_id: str = ""
+    lease_expires_at: float = 0.0
+    next_trigger_at: str = ""
 
     def trigger_epoch(self) -> float:
         return parse_trigger_at(self.trigger_at)
+
+    def occurrence_epoch(self) -> float:
+        return parse_trigger_at(self.last_trigger_at or self.trigger_at)
+
+    def occurrence_copy(self) -> "Reminder":
+        return Reminder.from_dict(self.to_dict())
 
     def to_dict(self) -> dict:
         return {
@@ -197,6 +218,14 @@ class Reminder:
             "target_session_id": self.target_session_id,
             "recurrence": self.recurrence,
             "created_at": self.created_at,
+            "claimed_at": self.claimed_at,
+            "last_trigger_at": self.last_trigger_at,
+            "claim_token": self.claim_token,
+            "last_error": self.last_error,
+            "revision": self.revision,
+            "owner_id": self.owner_id,
+            "lease_expires_at": self.lease_expires_at,
+            "next_trigger_at": self.next_trigger_at,
         }
 
     @classmethod
@@ -205,10 +234,20 @@ class Reminder:
             id=str(data.get("id") or uuid.uuid4().hex[:12]),
             trigger_at=str(data.get("trigger_at") or iso_utc(time.time())),
             prompt=str(data.get("prompt") or ""),
-            status=str(data.get("status") or STATUS_PENDING).strip().upper(),
+            status=(str(data.get("status") or STATUS_PENDING).strip().upper()
+                    if str(data.get("status") or STATUS_PENDING).strip().upper() in VALID_STATUSES
+                    else STATUS_FAILED),
             target_session_id=str(data.get("target_session_id") or ""),
             recurrence=str(data.get("recurrence") or ""),
             created_at=float(data.get("created_at") or time.time()),
+            claimed_at=(float(data["claimed_at"]) if data.get("claimed_at") is not None else None),
+            last_trigger_at=str(data.get("last_trigger_at") or ""),
+            claim_token=str(data.get("claim_token") or ""),
+            last_error=str(data.get("last_error") or ""),
+            revision=int(data.get("revision") or 0),
+            owner_id=str(data.get("owner_id") or ""),
+            lease_expires_at=float(data.get("lease_expires_at") or 0.0),
+            next_trigger_at=str(data.get("next_trigger_at") or ""),
         )
 
 
@@ -218,20 +257,33 @@ class Reminder:
 
 
 class ReminderStore:
-    """One JSON file per reminder - the same convention as :class:`ChatStore`."""
+    _VALID_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
     def __init__(self, directory: Path):
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self.last_error: str | None = None
+        self.owner_id = uuid.uuid4().hex
+        self.lease_seconds = 300.0
+        self._clock = time.time
 
     def _path(self, reminder_id: str) -> Path:
+        if not self._VALID_ID.fullmatch(reminder_id or ""):
+            raise ValueError("invalid reminder id")
         return self.dir / f"{reminder_id}.json"
+
+    def _lock_path(self, reminder_id: str) -> Path:
+        return self.dir / f"{reminder_id}.lock"
 
     def _read(self, path: Path) -> Reminder | None:
         try:
-            return Reminder.from_dict(json.loads(path.read_text(encoding="utf-8")))
-        except Exception:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("invalid reminder structure")
+            return Reminder.from_dict(data)
+        except Exception as exc:
+            self.last_error = f"{path.name}: {type(exc).__name__}: {exc}"
             return None
 
     def list(self) -> list[Reminder]:
@@ -257,8 +309,8 @@ class ReminderStore:
         ref = (ref or "").strip()
         if not ref:
             return None
-        direct = self._path(ref)
-        if direct.is_file():
+        direct = self._path(ref) if self._VALID_ID.fullmatch(ref) else None
+        if direct is not None and direct.is_file():
             return self._read(direct)
         matches = [r for r in self.list() if r.id.startswith(ref)]
         if len(matches) == 1:
@@ -288,37 +340,86 @@ class ReminderStore:
         return r
 
     def save(self, r: Reminder) -> None:
-        with self._lock:
-            path = self._path(r.id)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(r.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(path)
+        path = self._path(r.id)
+        with self._lock, file_lock(self._lock_path(r.id)):
+            current = self._read(path)
+            if path.exists() and current is None:
+                raise ValueError(f"refusing to overwrite unreadable reminder {path}")
+            actual = current.revision if current is not None else 0
+            if r.revision != actual:
+                raise RuntimeError(f"reminder {r.id} changed on disk")
+            self._save_unlocked(r, path)
+
+    def _save_unlocked(self, r: Reminder, path: Path) -> None:
+        current = self._read(path)
+        r.revision = (current.revision if current is not None else 0) + 1
+        atomic_write_text(path, json.dumps(r.to_dict(), ensure_ascii=False, indent=2), locked=True)
 
     def cancel(self, ref: str) -> Reminder | None:
-        """PENDING -> CANCELLED. Returns the reminder (or None when unknown)."""
-        with self._lock:
-            r = self.get(ref)
-            if r is None:
-                return None
-            if r.status == STATUS_PENDING:
-                r.status = STATUS_CANCELLED
-                self.save(r)
-            return r
+        r = self.get(ref)
+        if r is None:
+            return None
+        path = self._path(r.id)
+        with self._lock, file_lock(self._lock_path(r.id)):
+            current = self._read(path)
+            if (current is not None and current.status == STATUS_PENDING
+                    or current is not None and current.status == STATUS_CLAIMED
+                    and current.owner_id == self.owner_id
+                    and current.lease_expires_at > self._clock()):
+                current.status = STATUS_CANCELLED
+                current.claim_token = ""
+                current.claimed_at = None
+                current.lease_expires_at = 0.0
+                self._save_unlocked(current, path)
+            return current
+
+    def recover_interrupted(self) -> list[Reminder]:
+        """Requeue claims left by a crashed process (at-least-once delivery)."""
+        recovered = []
+        for stale in self.list():
+            if stale.status not in (STATUS_CLAIMED, STATUS_RUNNING):
+                continue
+            if stale.lease_expires_at > self._clock():
+                continue
+            path = self._path(stale.id)
+            with self._lock, file_lock(self._lock_path(stale.id)):
+                current = self._read(path)
+                if (current is None or current.status not in (STATUS_CLAIMED, STATUS_RUNNING)
+                        or current.lease_expires_at > self._clock()):
+                    continue
+                if current.recurrence:
+                    # Retry the occurrence that was interrupted, while keeping
+                    # the already computed following occurrence for later.
+                    if not current.next_trigger_at:
+                        current.next_trigger_at = current.trigger_at
+                    current.trigger_at = current.last_trigger_at or current.trigger_at
+                    current.status = STATUS_PENDING
+                    current.last_error = (current.last_error + "; previous claim expired").strip("; ")
+                    current.claim_token = ""
+                    current.claimed_at = None
+                    current.lease_expires_at = 0.0
+                    self._save_unlocked(current, path)
+                    recovered.append(current)
+                    continue
+                current.status = STATUS_PENDING
+                if current.last_trigger_at:
+                    current.trigger_at = current.last_trigger_at
+                current.claim_token = ""
+                current.claimed_at = None
+                current.lease_expires_at = 0.0
+                self._save_unlocked(current, path)
+                recovered.append(current)
+        return recovered
 
     def claim_due(self, now: float | None = None) -> list[Reminder]:
-        """Atomically claim every PENDING reminder due at ``now`` (UTC epoch).
-
-        The status transition is persisted *before* the caller runs anything,
-        so a crash mid-turn - or a second scheduler tick - can never fire the
-        same reminder twice. One-shot reminders become FIRED; recurring
-        reminders stay PENDING with ``trigger_at`` moved to the next
-        occurrence. Reminders with an unparseable trigger or recurrence are
-        marked FAILED and skipped.
-        """
-        now = now if now is not None else time.time()
+        """Claim due occurrences under an inter-process lock."""
+        now = time.time() if now is None else now
         due: list[Reminder] = []
-        with self._lock:
-            for path in sorted(self.dir.glob("*.json")):
+        for candidate in self.list():
+            if candidate.status != STATUS_PENDING:
+                continue
+            path = self._path(candidate.id)
+            with self._lock, file_lock(self._lock_path(candidate.id)):
                 r = self._read(path)
                 if r is None or r.status != STATUS_PENDING:
                     continue
@@ -326,24 +427,89 @@ class ReminderStore:
                     trig = r.trigger_epoch()
                 except ValueError:
                     r.status = STATUS_FAILED
-                    self.save(r)
+                    r.last_error = "invalid trigger_at"
+                    self._save_unlocked(r, path)
                     continue
                 if trig > now:
                     continue
+                r.last_trigger_at = iso_utc(trig)
+                r.claim_token = uuid.uuid4().hex
+                claimed_at = self._clock()
+                r.claimed_at = claimed_at
+                r.owner_id = self.owner_id
+                r.lease_expires_at = claimed_at + self.lease_seconds
+                r.status = STATUS_CLAIMED
                 if r.recurrence:
                     try:
-                        r.trigger_at = iso_utc(next_occurrence(r.recurrence, trig, now))
-                    except ValueError:
+                        if r.next_trigger_at:
+                            r.trigger_at = r.next_trigger_at
+                        else:
+                            r.trigger_at = iso_utc(next_occurrence(r.recurrence, trig, now))
+                    except ValueError as exc:
                         r.status = STATUS_FAILED
-                        self.save(r)
+                        r.last_error = str(exc)
+                        self._save_unlocked(r, path)
                         continue
-                    self.save(r)
-                    due.append(r)
-                else:
-                    r.status = STATUS_FIRED
-                    self.save(r)
-                    due.append(r)
+                self._save_unlocked(r, path)
+                occurrence = r.occurrence_copy()
+                occurrence.trigger_at = iso_utc(trig)  # display the actual due occurrence
+                due.append(occurrence)
         return due
+
+    def mark_running(self, reminder: Reminder) -> Reminder | None:
+        return self._transition(reminder, STATUS_CLAIMED, STATUS_RUNNING)
+
+    def complete(self, reminder: Reminder, error: str = "") -> Reminder | None:
+        path = self._path(reminder.id)
+        with self._lock, file_lock(self._lock_path(reminder.id)):
+            current = self._read(path)
+            if (current is None or current.claim_token != reminder.claim_token
+                    or current.owner_id != self.owner_id
+                    or current.lease_expires_at <= self._clock()):
+                return None
+            if current.status not in (STATUS_CLAIMED, STATUS_RUNNING):
+                return current
+            if error:
+                current.status = STATUS_FAILED
+                current.last_error = error[:2000]
+            elif current.recurrence:
+                current.status = STATUS_PENDING
+                if current.next_trigger_at:
+                    current.trigger_at = current.next_trigger_at
+                    current.next_trigger_at = ""
+            else:
+                current.status = STATUS_FIRED
+            current.claim_token = ""
+            current.claimed_at = None
+            current.lease_expires_at = 0.0
+            self._save_unlocked(current, path)
+            return current
+
+    def renew(self, reminder: Reminder) -> bool:
+        path = self._path(reminder.id)
+        with self._lock, file_lock(self._lock_path(reminder.id)):
+            current = self._read(path)
+            if (current is None or current.claim_token != reminder.claim_token
+                    or current.owner_id != self.owner_id
+                    or current.status not in (STATUS_CLAIMED, STATUS_RUNNING)):
+                return False
+            current.lease_expires_at = self._clock() + self.lease_seconds
+            self._save_unlocked(current, path)
+            return True
+
+    def _transition(self, reminder: Reminder, expected: str, new: str) -> Reminder | None:
+        path = self._path(reminder.id)
+        with self._lock, file_lock(self._lock_path(reminder.id)):
+            current = self._read(path)
+            if (current is None or current.claim_token != reminder.claim_token
+                    or current.status != expected or current.owner_id != self.owner_id
+                    or current.lease_expires_at <= self._clock()):
+                return None
+            current.status = new
+            self._save_unlocked(current, path)
+            updated = current.occurrence_copy()
+            updated.trigger_at = reminder.trigger_at
+            return updated
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +559,7 @@ class ReminderScheduler:
 
     def tick(self, now: float | None = None) -> list[Reminder]:
         """One scheduler pass: claim due reminders, then invoke the callback."""
+        self.store.recover_interrupted()
         due = self.store.claim_due(now)
         for r in due:
             if self.bell:
@@ -425,7 +592,7 @@ def reminder_trigger_message(reminder: Reminder, now: float | None = None) -> st
     """
     now = now if now is not None else time.time()
     try:
-        trig = reminder.trigger_epoch()
+        trig = reminder.occurrence_epoch()
     except ValueError:
         trig = now
     lines = [

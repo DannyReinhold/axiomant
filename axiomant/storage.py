@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import time
 import uuid
+import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .fileutil import atomic_write_text, file_lock
 
 
 @dataclass
@@ -17,6 +21,7 @@ class Chat:
     updated_at: float
     model: str = ""
     messages: list[dict] = field(default_factory=list)
+    revision: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -26,12 +31,14 @@ class Chat:
             "updated_at": self.updated_at,
             "model": self.model,
             "messages": self.messages,
+            "revision": self.revision,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Chat":
         return cls(
             id=str(data.get("id") or uuid.uuid4().hex[:12]),
+            revision=int(data.get("revision") or 0),
             title=str(data.get("title") or "untitled"),
             created_at=float(data.get("created_at") or time.time()),
             updated_at=float(data.get("updated_at") or time.time()),
@@ -41,19 +48,37 @@ class Chat:
 
 
 class ChatStore:
+    _VALID_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
     def __init__(self, directory: Path):
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self.last_error: str | None = None
 
     def _path(self, chat_id: str) -> Path:
+        if not self._VALID_ID.fullmatch(chat_id or ""):
+            raise ValueError("invalid chat id")
         return self.dir / f"{chat_id}.json"
+
+    def _read(self, path: Path) -> Chat | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("messages", []), list):
+                raise ValueError("invalid chat structure")
+            return Chat.from_dict(data)
+        except Exception as exc:
+            self.last_error = f"{path.name}: {type(exc).__name__}: {exc}"
+            return None
 
     def list(self) -> list[Chat]:
         """All chats, most recently updated first."""
         chats: list[Chat] = []
         for path in self.dir.glob("*.json"):
             try:
-                chats.append(Chat.from_dict(json.loads(path.read_text(encoding="utf-8"))))
+                chat = self._read(path)
+                if chat is not None:
+                    chats.append(chat)
             except Exception:
                 continue
         chats.sort(key=lambda c: c.updated_at, reverse=True)
@@ -68,10 +93,10 @@ class ChatStore:
         ref = (ref or "").strip()
         if not ref:
             return None
-        direct = self._path(ref)
-        if direct.is_file():
+        direct = self._path(ref) if self._VALID_ID.fullmatch(ref) else None
+        if direct is not None and direct.is_file():
             try:
-                return Chat.from_dict(json.loads(direct.read_text(encoding="utf-8")))
+                return self._read(direct)
             except Exception:
                 return None
         chats = self.list()
@@ -105,19 +130,28 @@ class ChatStore:
         self.save(chat)
         return chat
 
-    def save(self, chat: Chat) -> None:
-        chat.updated_at = time.time()
+    def save(self, chat: Chat, *, expected_revision: int | None = None) -> None:
+        """Atomically save; optionally reject a stale concurrent writer."""
         path = self._path(chat.id)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(chat.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        with self._lock, file_lock(path.with_name(path.name + ".lock")):
+            current = self._read(path)
+            if path.exists() and current is None:
+                raise ValueError(f"refusing to overwrite unreadable chat {path}")
+            actual = current.revision if current is not None else 0
+            expected = chat.revision if expected_revision is None else expected_revision
+            if actual != expected:
+                raise RuntimeError(f"chat {chat.id} changed on disk")
+            chat.revision = actual + 1
+            chat.updated_at = time.time()
+            atomic_write_text(path, json.dumps(chat.to_dict(), ensure_ascii=False, indent=2), locked=True)
 
     def delete(self, chat_id: str) -> bool:
         path = self._path(chat_id)
-        if path.is_file():
-            path.unlink()
-            return True
-        return False
+        with self._lock, file_lock(path.with_name(path.name + ".lock")):
+            if path.is_file():
+                path.unlink()
+                return True
+            return False
 
     def rename(self, chat_id: str, title: str) -> Chat | None:
         chat = self.get(chat_id)
@@ -129,44 +163,57 @@ class ChatStore:
 
 
 def messages_for_api(messages: list[dict]) -> list[dict]:
-    """Convert stored messages into OpenAI API format.
+    """Project stored history into a valid OpenAI tool-call sequence.
 
-    - drops display-only fields (``thinking``, ``interrupted``) so they are never
-      sent back to the API (keeps the conversation portable between providers)
-    - drops trailing assistant messages that announced tool calls which never got
-      results (e.g. after an interrupted turn), so the conversation stays valid
+    Orphaned results are dropped. Missing results are represented explicitly so
+    interrupted batches remain valid instead of causing a provider HTTP 400.
     """
     out: list[dict] = []
+    pending: list[str] = []
+
+    def finish_batch() -> None:
+        nonlocal pending
+        for call_id in pending:
+            out.append({
+                "role": "tool", "tool_call_id": call_id,
+                "content": "ERROR: tool call was interrupted before a result was saved.",
+            })
+        pending = []
+
     for msg in messages:
+        if not isinstance(msg, dict):
+            continue
         role = msg.get("role")
-        if role == "user":
-            out.append({"role": "user", "content": msg.get("content", "")})
+        if role == "tool":
+            call_id = str(msg.get("tool_call_id") or "")
+            if call_id not in pending:
+                continue
+            pending.remove(call_id)
+            out.append({"role": "tool", "tool_call_id": call_id,
+                        "content": str(msg.get("content") or "")})
+            continue
+        finish_batch()
+        if role in ("user", "system"):
+            out.append({"role": role, "content": str(msg.get("content") or "")})
         elif role == "assistant":
             content = msg.get("content")
-            tool_calls = msg.get("tool_calls")
-            if not content and not tool_calls:
-                continue
-            entry: dict = {"role": "assistant", "content": content or None}
-            if tool_calls:
-                entry["tool_calls"] = [
-                    {
-                        "id": tc.get("id", ""),
-                        "type": "function",
-                        "function": {
-                            "name": (tc.get("function") or {}).get("name", ""),
-                            "arguments": (tc.get("function") or {}).get("arguments", ""),
-                        },
-                    }
-                    for tc in tool_calls
-                ]
-            out.append(entry)
-        elif role == "tool":
-            out.append({"role": "tool", "tool_call_id": msg.get("tool_call_id", ""), "content": msg.get("content", "")})
-        elif role == "system":
-            out.append({"role": "system", "content": msg.get("content", "")})
-    # Drop a trailing assistant message whose tool calls were never executed.
-    while out and out[-1]["role"] == "assistant" and out[-1].get("tool_calls"):
-        out.pop()
+            calls = []
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                call_id, name = str(tc.get("id") or ""), str(fn.get("name") or "")
+                if not call_id or not name:
+                    continue
+                calls.append({"id": call_id, "type": "function", "function": {
+                    "name": name, "arguments": str(fn.get("arguments") or "")}})
+                pending.append(call_id)
+            if content or calls:
+                entry = {"role": "assistant", "content": content or None}
+                if calls:
+                    entry["tool_calls"] = calls
+                out.append(entry)
+    finish_batch()
     return out
 
 

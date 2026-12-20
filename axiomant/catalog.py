@@ -169,7 +169,9 @@ def load_selected_id() -> str:
 def save_selected_id(model_id: str) -> None:
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f'[selected]\nmodel = "{model_id}"\n', encoding="utf-8")
+    from .config_io import toml_str
+    from .fileutil import atomic_write_text
+    atomic_write_text(path, f'[selected]\nmodel = {toml_str(model_id)}\n')
 
 
 def resolve_model(catalog: list[ModelSpec], term: str) -> ModelSpec:
@@ -239,17 +241,13 @@ def apply_spec(llm: Any, spec: ModelSpec) -> None:
     (`axiomant model`). The API key always comes from the spec (possibly
     empty); LLMClient falls back to OPENAI_API_KEY / a placeholder.
     """
-    if spec.base_url:
-        llm.base_url = spec.base_url
+    llm.base_url = spec.base_url or type(llm).base_url
     if spec.id:
         llm.model = spec.id
     llm.api_key = spec.resolve_api_key()
-    if spec.temperature is not None:
-        llm.temperature = spec.temperature
-    if spec.max_tokens:
-        llm.max_tokens = spec.max_tokens
-    if spec.extra_body:
-        llm.extra_body = dict(spec.extra_body)
+    llm.temperature = spec.temperature
+    llm.max_tokens = spec.max_tokens or None
+    llm.extra_body = dict(spec.extra_body)
 
 
 def missing_key_warning(spec: ModelSpec) -> str:

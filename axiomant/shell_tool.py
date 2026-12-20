@@ -9,8 +9,10 @@ accepted as an alias).
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -25,7 +27,8 @@ def _basename(shell: str) -> str:
     s = (shell or "").strip().lower()
     if not s:
         return ""
-    return s.replace("\\", "/").rsplit("/", 1)[-1]
+    base = s.replace("\\", "/").rsplit("/", 1)[-1]
+    return base[:-4] if base.endswith(".exe") else base
 
 
 def default_shell() -> str:
@@ -49,9 +52,9 @@ def is_powershell(shell: str = "") -> bool:
 def tool_name(shell: str = "") -> str:
     """The tool name the model sees for the configured shell."""
     base = _basename(shell)
-    if base in ("", "powershell", "pwsh"):
+    if base in ("powershell", "pwsh"):
         return "powershell"
-    return base
+    return base or default_shell()
 
 
 _POWERSHELL_DESCRIPTION = (
@@ -89,7 +92,8 @@ def build_tool_schema(shell: str = "") -> dict[str, Any]:
                     },
                     "timeout": {
                         "type": "number",
-                        "description": "Optional override of the execution timeout, in seconds.",
+                        "description": "Optional timeout in seconds; capped by the configured maximum.",
+                        "maximum": 31536000,
                     },
                 },
                 "required": ["command"],
@@ -103,35 +107,195 @@ TOOL_SCHEMA = build_tool_schema()
 
 
 def _decode(data: bytes | None) -> str:
-    if not data:
-        return ""
-    return data.decode("utf-8", errors="replace")
+    return data.decode("utf-8", errors="replace") if data else ""
 
 
-def _truncate(text: str, limit: int) -> tuple[str, bool]:
-    if limit and len(text) > limit:
-        return text[:limit] + f"\n... [truncated, {len(text) - limit} more chars]", True
-    return text, False
+class _BoundedBuffer:
+    """Keep only a bounded amount of output while draining the pipe."""
+
+    def __init__(self, limit: int):
+        self.limit = max(1, limit)
+        self.data = bytearray()
+        self.dropped = 0
+        self.lock = threading.Lock()
+
+    def add(self, chunk: bytes) -> None:
+        with self.lock:
+            self.data.extend(chunk)
+            if len(self.data) > self.limit:
+                self.dropped += len(self.data) - self.limit
+                del self.data[:-self.limit]
+
+    def result(self) -> tuple[str, bool]:
+        with self.lock:
+            return _decode(bytes(self.data)), self.dropped > 0
 
 
-def _spawn(argv: list[str], *, timeout: float, cwd: str | None):
-    """Run argv; return (stdout, stderr, returncode, timed_out, duration).
+class _WindowsJob:
+    """Kill-on-close job object; child processes cannot escape the timeout."""
 
-    Returns None when the shell binary itself was not found.
-    """
-    kwargs: dict[str, Any] = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    start = time.time()
-    try:
-        proc = subprocess.run(
-            argv, capture_output=True, timeout=timeout, cwd=cwd or None, **kwargs
+    def __init__(self):
+        self.handle = None
+        if os.name != "nt":
+            return
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong
+        ]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        self.handle = kernel32.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_ulong),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_ulong),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_ulong),
+                ("SchedulingClass", ctypes.c_ulong),
+            ]
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_uint64) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = 0x00002000  # KILL_ON_JOB_CLOSE
+        ok = kernel32.SetInformationJobObject(
+            self.handle, 9, ctypes.byref(info), ctypes.sizeof(info)
         )
-        return _decode(proc.stdout), _decode(proc.stderr), proc.returncode, False, time.time() - start
-    except subprocess.TimeoutExpired as exc:
-        return _decode(exc.stdout), _decode(exc.stderr), -1, True, time.time() - start
+        if not ok:
+            self.close()
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.kernel32 = kernel32
+
+    def assign(self, process_handle: int) -> None:
+        if self.handle and not self.kernel32.AssignProcessToJobObject(self.handle, process_handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self) -> None:
+        if self.handle:
+            self.kernel32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _terminate_process(proc: subprocess.Popen, windows: bool, job=None) -> None:
+    """Terminate the shell and its child process tree where supported."""
+    try:
+        if windows:
+            if job is not None:
+                job.close()  # KILL_ON_JOB_CLOSE terminates all assigned processes
+            else:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                               capture_output=True, timeout=3, check=False)
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _spawn(argv: list[str], *, timeout: float, cwd: str | None, max_output_chars: int):
+    """Run argv while continuously draining and bounding stdout/stderr."""
+    windows = os.name == "nt"
+    kwargs: dict[str, Any] = {"cwd": cwd or None,
+                              "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if windows:
+        kwargs["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                                   | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
+    else:
+        kwargs["start_new_session"] = True
+    start = time.monotonic()
+    job = None
+    try:
+        if windows:
+            job = _WindowsJob()
+        proc = subprocess.Popen(argv, **kwargs)
+        if job is not None:
+            try:
+                job.assign(proc._handle)
+            except Exception:
+                # Never leave an untracked process running after isolation fails.
+                proc.kill()
+                proc.wait()
+                raise
     except FileNotFoundError:
+        if job is not None:
+            job.close()
         return None
+    except OSError as exc:
+        if job is not None:
+            job.close()
+        return "", f"{type(exc).__name__}: {exc}", None, False, time.monotonic() - start, False
+
+    stdout, stderr = _BoundedBuffer(max_output_chars), _BoundedBuffer(max_output_chars)
+    def drain(pipe, buffer: _BoundedBuffer) -> None:
+        try:
+            while True:
+                chunk = pipe.read(65536)
+                if not chunk:
+                    break
+                buffer.add(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            pipe.close()
+
+    threads = [threading.Thread(target=drain, args=(pipe, buf), daemon=True)
+               for pipe, buf in ((proc.stdout, stdout), (proc.stderr, stderr))]
+    for thread in threads:
+        thread.start()
+    timed_out = False
+    try:
+        code = proc.wait(timeout=max(0.001, timeout))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _terminate_process(proc, windows, job)
+        code = -1
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    except KeyboardInterrupt:
+        _terminate_process(proc, windows)
+        proc.wait()
+        raise
+    finally:
+        if job is not None:
+            job.close()
+        for thread in threads:
+            thread.join(timeout=2)
+    out, out_truncated = stdout.result()
+    err, err_truncated = stderr.result()
+    result = (out, err, code, timed_out, time.monotonic() - start)
+    # Attach truncation without changing the long-standing tuple unpack API.
+    return result + (out_truncated or err_truncated,)
 
 
 def run_shell(
@@ -168,9 +332,9 @@ def run_shell(
         # Minimal systems (containers, rescue shells) may lack bash: fall back to sh.
         fallback = ["sh", "-c", command] if base == "bash" else None
 
-    spawned = _spawn(argv, timeout=timeout, cwd=cwd)
+    spawned = _spawn(argv, timeout=timeout, cwd=cwd, max_output_chars=max_output_chars)
     if spawned is None and fallback is not None:
-        spawned = _spawn(fallback, timeout=timeout, cwd=cwd)
+        spawned = _spawn(fallback, timeout=timeout, cwd=cwd, max_output_chars=max_output_chars)
     if spawned is None:
         if is_windows():
             hint = "install PowerShell or set [shell] command to 'pwsh'"
@@ -187,20 +351,19 @@ def run_shell(
             "stderr": "",
             "truncated": False,
         }
-    stdout, stderr, code, timed_out, duration = spawned
-    stdout, truncated_out = _truncate(stdout, max_output_chars)
-    stderr, truncated_err = _truncate(stderr, max_output_chars)
-    ok = code == 0 and not timed_out and not stderr.strip()
+    stdout, stderr, code, timed_out, duration, truncated = spawned
+    spawn_error = stderr if code is None else None
+    ok = code == 0 and not timed_out
     return {
         "ok": ok,
-        "error": None,
+        "error": spawn_error,
         "command": command,
         "returncode": code,
         "duration": round(duration, 2),
         "timed_out": timed_out,
         "stdout": stdout,
         "stderr": stderr,
-        "truncated": truncated_out or truncated_err,
+        "truncated": truncated,
     }
 
 
@@ -215,6 +378,8 @@ def format_for_model(res: dict[str, Any]) -> str:
     ]
     if res.get("timed_out"):
         parts.append("The command TIMED OUT and was killed.")
+    if res.get("truncated"):
+        parts.append("Output was truncated; only the bounded tail of each stream is shown.")
     if res.get("stdout"):
         parts.append("Stdout:\n" + res["stdout"])
     if res.get("stderr"):

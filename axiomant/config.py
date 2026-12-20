@@ -57,7 +57,7 @@ class ShellConfig:
 
     enabled: bool = True
     shell: str = ""
-    confirm: bool = False
+    confirm: bool = True
     timeout: float = 120.0
     working_dir: str = ""
     max_output_chars: int = 8000
@@ -112,6 +112,13 @@ class MCPServerConfig:
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
     enabled: bool = True
+    reconnect: bool | None = None  # None: HTTP on, stdio off
+    reconnect_initial: float = 1.0
+    reconnect_max: float = 60.0
+    reconnect_max_attempts: int = 0  # 0 = unlimited
+    health_interval: float = 30.0
+    health_timeout: float = 10.0
+    stable_seconds: float = 60.0
 
 
 @dataclass
@@ -123,6 +130,7 @@ class AppConfig:
     catalog: list[ModelSpec] = field(default_factory=list)
     selected: ModelSpec | None = None
     mcp_connect_timeout: float = 45.0
+    mcp_call_timeout: float = 120.0
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
     reminders: RemindersConfig = field(default_factory=RemindersConfig)
     store_thinking: bool = True
@@ -153,8 +161,9 @@ def load_config(args: Any = None) -> AppConfig:
     """Build the effective configuration from file + environment + CLI flags."""
     cfg_path: Path
     cli_config = getattr(args, "config", None)
-    if cli_config:
-        cfg_path = Path(cli_config).expanduser()
+    env_config = os.environ.get("AXIOMANT_CONFIG")
+    if cli_config or env_config:
+        cfg_path = Path(cli_config or env_config).expanduser()
     else:
         cfg_path = config_dir() / "config.toml"
 
@@ -239,7 +248,7 @@ def load_config(args: Any = None) -> AppConfig:
     shell_cfg = ShellConfig(
         enabled=bool(sh_d.get("enabled", True)),
         shell=str(sh_d.get("command", sh_d.get("shell", ""))),
-        confirm=bool(sh_d.get("confirm", False)),
+        confirm=bool(sh_d.get("confirm", True)),
         timeout=float(sh_d.get("timeout", 120.0)),
         working_dir=str(sh_d.get("working_dir", "")),
         max_output_chars=int(sh_d.get("max_output_chars", 8000)),
@@ -294,12 +303,17 @@ def load_config(args: Any = None) -> AppConfig:
     # --- MCP ------------------------------------------------------------------------
     servers: list[MCPServerConfig] = []
     mcp_connect_timeout = 45.0
+    mcp_call_timeout = 120.0
     mcp_raw = data.get("mcp", {})
     entries: list[Any] = []
     if isinstance(mcp_raw, dict):
         entries = list(mcp_raw.get("servers") or [])
         if mcp_raw.get("connect_timeout") is not None:
             mcp_connect_timeout = float(mcp_raw["connect_timeout"])
+        if mcp_raw.get("call_timeout") is not None:
+            mcp_call_timeout = float(mcp_raw["call_timeout"])
+            if mcp_call_timeout <= 0:
+                raise ValueError("mcp.call_timeout must be > 0")
     elif isinstance(mcp_raw, list):
         entries = list(mcp_raw)
     # Back-compat: older configs (and the shipped example) used a top-level
@@ -312,6 +326,21 @@ def load_config(args: Any = None) -> AppConfig:
         if not isinstance(entry, dict):
             continue
         name = str(entry.get("name") or f"server{i + 1}")
+        try:
+            reconnect_initial = float(entry.get("reconnect_initial", 1.0))
+            reconnect_max = float(entry.get("reconnect_max", 60.0))
+            reconnect_max_attempts = int(entry.get("reconnect_max_attempts", 0))
+            health_interval = float(entry.get("health_interval", 30.0))
+            health_timeout = float(entry.get("health_timeout", 10.0))
+            stable_seconds = float(entry.get("stable_seconds", 60.0))
+            if reconnect_initial <= 0 or reconnect_max <= 0 or health_timeout <= 0:
+                raise ValueError("reconnect_initial/max and health_timeout must be > 0")
+            if health_interval < 0 or stable_seconds < 0 or reconnect_max_attempts < 0:
+                raise ValueError("health_interval/stable_seconds/max_attempts must be >= 0")
+            if reconnect_max < reconnect_initial:
+                raise ValueError("reconnect_max must be >= reconnect_initial")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid MCP reconnect settings for {name!r}: {exc}") from exc
         servers.append(
             MCPServerConfig(
                 name=name,
@@ -327,6 +356,13 @@ def load_config(args: Any = None) -> AppConfig:
                     for k, v in (entry.get("headers") or {}).items()
                 },
                 enabled=bool(entry.get("enabled", True)),
+                reconnect=(bool(entry["reconnect"]) if "reconnect" in entry else None),
+                reconnect_initial=reconnect_initial,
+                reconnect_max=reconnect_max,
+                reconnect_max_attempts=reconnect_max_attempts,
+                health_interval=health_interval,
+                health_timeout=health_timeout,
+                stable_seconds=stable_seconds,
             )
         )
     if args is not None and getattr(args, "no_mcp", False):
@@ -340,6 +376,7 @@ def load_config(args: Any = None) -> AppConfig:
         ui=ui,
         mcp_servers=servers,
         mcp_connect_timeout=mcp_connect_timeout,
+        mcp_call_timeout=mcp_call_timeout,
         compaction=comp,
         reminders=reminders,
         store_thinking=store_thinking,
@@ -378,7 +415,7 @@ enabled = true
 # command = ""                    # empty = platform default: PowerShell on
                                   # Windows, bash on macOS/Linux. Override with
                                   # e.g. "pwsh", "zsh" or "sh".
-confirm = false                   # ask before running LLM-proposed commands
+confirm = true                    # ask before running LLM-proposed commands
 timeout = 120                     # seconds per command
 # working_dir = "C:/src/myproject"
 max_output_chars = 8000           # per-stream cap for command output
@@ -438,4 +475,5 @@ poll_interval = 20                 # seconds between scheduler checks
 # headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
 #
 # connect_timeout = 45            # seconds to wait for each server at startup
+# call_timeout = 120              # seconds to wait for an MCP tool call
 """

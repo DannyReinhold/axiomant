@@ -17,6 +17,11 @@ from axiomant import config_io  # noqa: E402
 from axiomant.config import AppConfig, MCPServerConfig, load_config  # noqa: E402
 from axiomant.toml_edit import TomlEditor, _extract_scalar  # noqa: E402
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
+
 
 # ---------------------------------------------------------------- toml_edit
 
@@ -70,7 +75,6 @@ def test_set_key_creates_missing_section():
     out = ed.text()
     assert "[options]" in out
     assert "store_thinking = false" in out
-    import tomllib
     data = tomllib.loads(out)
     assert data["options"]["store_thinking"] is False
     assert data["llm"]["base_url"] == "http://localhost:12345/v1"
@@ -107,7 +111,6 @@ def test_multiline_value_of_other_key_is_skipped_not_confused():
     out = ed.text()
     assert 'model = "changed"' in out
     assert 'key = "decoy"' in out  # inside the string, untouched
-    import tomllib
     data = tomllib.loads(out)
     assert data["llm"]["model"] == "changed"
     # TOML trims the newline directly after the opening delimiter\n    assert data["llm"]["system_prompt"] == 'key = "decoy"\n'
@@ -128,7 +131,6 @@ def test_append_and_remove_array_table():
     assert 'url = "http://x/mcp"' not in out
     assert 'name = "a"' in out and 'name = "c"' in out and 'name = "d"' in out
     assert ed.remove_array_table("mcp.servers", "name", "zzz") is False
-    import tomllib
     data = tomllib.loads(out)
     assert [s["name"] for s in data["mcp"]["servers"]] == ["a", "c", "d"]
 
@@ -139,7 +141,6 @@ def test_set_in_array_table():
     assert ed.set_in_array_table("mcp.servers", "enabled", "false", "name", "gh") is True
     out = ed.text()
     assert "enabled = false" in out
-    import tomllib
     data = tomllib.loads(out)
     assert data["mcp"]["servers"][0]["enabled"] is False
     # missing block -> False
@@ -248,7 +249,6 @@ def test_save_setting_string_escaping(tmp_path):
     spec = config_io.find_setting("llm.system_prompt")
     tricky = 'say "hi" and \\ bye\nnext line'
     config_io.save_setting(cfg_file, spec, tricky)
-    import tomllib
     data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
     assert data["llm"]["system_prompt"] == tricky
 

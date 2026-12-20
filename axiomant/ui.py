@@ -2,37 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import queue
 import sys
-import time
 from typing import Any
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
-from rich.console import Console, Group
-from rich.live import Live
+from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
-from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
 from . import __version__
 from .agent import Agent, build_system_prompt
-from .config import AppConfig, MCPServerConfig, _expand_env
-from .config_io import (
-    SETTINGS,
-    add_mcp_server_to_file,
-    apply_setting,
-    find_setting,
-    get_setting,
-    remove_mcp_server_from_file,
-    save_setting,
-    set_mcp_server_enabled,
-)
+from .config import AppConfig
+from .config_ui import ConfigUI
+from .config_io import SETTINGS, parse_header_pairs as _headers_from_key_input  # noqa: F401
 from .catalog import (
     apply_spec,
     format_context,
@@ -61,303 +51,12 @@ _THINKING_DISPLAY_CAP = 8000
 _LIVE_CHROME_LINES = 7
 
 
-def _fmt_tokens(n) -> str:
-    if n is None:
-        return "\u2013"
-    if n >= 10000:
-        return f"{n / 1000:.1f}k"
-    return f"{n:,}"
-
-
-def status_line(stats, *, state: str = "") -> Text:
-    """Compact one-line stats summary, shared by the live strip and toolbar."""
-    s = stats or {}
-    segs = []
-    if state:
-        segs.append((state, "bold yellow"))
-    tok = s.get("tok_s")
-    if tok:
-        mark = "~" if s.get("tok_est") else ""
-        segs.append((f"\u26a1 {tok:,.1f} tok/s{mark}", "green"))
-    else:
-        segs.append(("\u26a1 \u2013", "bright_black"))
-    pt = s.get("prompt_tokens")
-    ttft = s.get("ttft")
-    if pt is not None:
-        segs.append((f"\u2191 {_fmt_tokens(pt)} prompt", "magenta"))
-    if ttft is not None:
-        segs.append((f"\u23f3 {ttft:.2f}s prefill", "bright_magenta"))
-    ct = s.get("completion_tokens")
-    if ct is not None:
-        segs.append((f"\u2193 {_fmt_tokens(ct)} gen", "cyan"))
-    th = s.get("think_tok")
-    if th:
-        segs.append((f"\U0001F9E0 ~{_fmt_tokens(th)} think", "yellow"))
-    ts = s.get("tool_s")
-    if ts:
-        segs.append((f"\U0001F527 {ts:.1f}s tools", "bright_blue"))
-    rnd, rounds = s.get("round"), s.get("rounds")
-    if rnd and rounds and rounds > 1:
-        segs.append((f"round {rnd}/{rounds}", "blue"))
-    elapsed = s.get("elapsed")
-    t0 = s.get("t0")
-    if elapsed is None and t0 is not None:
-        elapsed = time.monotonic() - t0
-    if elapsed:
-        segs.append((f"\u23f1 {elapsed:.1f}s", "bright_black"))
-    t = Text()
-    for i, (text, style) in enumerate(segs):
-        if i:
-            t.append(" \u2502 ", style="bright_black")
-        t.append(text, style=style)
-    return t
-
-
-def _cap(text: str, limit: int = _THINKING_DISPLAY_CAP) -> str:
-    if len(text) <= limit:
-        return text
-    return "…\n" + text[-limit:]
-
-
-def _headers_from_key_input(text: str) -> dict[str, str] | None:
-    """Turn what the user pasted into HTTP headers.
-
-    A bare value (no ``=``) is treated as an API key and sent as
-    ``Authorization: Bearer <key>`` - by far the most common case.
-    ``KEY=VAL`` pairs are taken literally for providers that expect a
-    specific header name (e.g. ``X-Api-Key=...``). Returns None when the
-    input contains a malformed KEY=VAL pair.
-    """
-    text = text.strip()
-    if not text:
-        return {}
-    if "=" not in text:
-        # a pasted "Bearer xyz" is already a full Authorization value
-        if text.lower().startswith("bearer "):
-            return {"Authorization": text}
-        return {"Authorization": f"Bearer {text}"}
-    out: dict[str, str] = {}
-    for part in text.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        k, sep, v = part.partition("=")
-        if not sep or not k.strip():
-            return None
-        out[k.strip()] = v.strip()
-    return out
-
-
 # ---------------------------------------------------------------------------
 # streaming renderer for one assistant turn
 # ---------------------------------------------------------------------------
 
 
-class _BottomCrop:
-    """Renderable that keeps only the last lines of its content.
-
-    ``rich.Live`` crops content taller than the terminal from the top
-    (``vertical_overflow="ellipsis"``), which hides the status strip - the
-    last item of the live group. This wrapper anchors the content to the
-    bottom instead: only the last ``height`` lines are emitted, so the
-    status strip stays visible at the bottom of the terminal even while a
-    long thinking block streams by.
-    """
-
-    def __init__(self, renderable: Any) -> None:
-        self.renderable = renderable
-
-    def __rich_console__(self, console: Console, options: Any):
-        # render with height=None so render_lines does not crop from the top;
-        # the bottom lines are kept instead.
-        lines = console.render_lines(self.renderable, options.update(height=None), pad=False)
-        height = options.size.height
-        if height > 0 and len(lines) > height:
-            lines = lines[-height:]
-        last = len(lines) - 1
-        for i, line in enumerate(lines):
-            yield from line
-            if i != last:
-                yield Segment.line()
-
-
-class TurnRenderer:
-    """Live-streaming renderer for one assistant turn.
-
-    While a turn runs, a ``rich.Live`` area shows the thinking text, the
-    streaming answer and tool activity. ``checkpoint()`` / ``flush()`` move
-    everything into persistent scrollback.
-    """
-
-    def __init__(self, console: Console, cfg: AppConfig, live: bool | None = None):
-        self.console = console
-        self.cfg = cfg
-        self.live_enabled = console.is_terminal if live is None else live
-        self._thinking = ""
-        self._text_parts: list[str] = []
-        self._done: list[Any] = []
-        self._running: str | None = None
-        self._live: Live | None = None
-        self.stats: dict[str, Any] = {}
-
-    # -- public API -----------------------------------------------------------
-    def start(self) -> None:
-        if self.live_enabled and self._live is None:
-            self._live = Live(
-                _BottomCrop(self._compose()),
-                console=self.console,
-                transient=True,
-                refresh_per_second=12,
-            )
-            self._live.start()
-
-    def thinking(self, full_text: str) -> None:
-        self._thinking = full_text
-        self._refresh()
-
-    def content(self, chunk: str) -> None:
-        self._text_parts.append(chunk)
-        self._refresh()
-
-    def tool_start(self, label: str) -> None:
-        self._running = label
-        self._refresh()
-
-    def tool_done(self, panel: Panel, ok: bool = True) -> None:
-        self._running = None
-        self._done.append(panel)
-        self._refresh()
-
-    def notice(self, text: str) -> None:
-        self._done.append(Text(text, style="dim yellow"))
-        self._refresh()
-
-    def set_stats(self, stats: dict) -> None:
-        self.stats = stats
-        self._refresh()
-
-    def commit(self) -> None:
-        """Move the current thinking/text buffers into the done list."""
-        if self._thinking and self.cfg.ui.show_thinking:
-            self._done.append(self._thinking_panel(self._thinking))
-        text = "".join(self._text_parts)
-        if text.strip():
-            self._done.append(self._answer_panel(text, streaming=False))
-        self._thinking = ""
-        self._text_parts = []
-
-    def checkpoint(self, restart: bool = True) -> None:
-        """Persist everything so far into scrollback (optionally restart live)."""
-        self._stop_live()
-        self.commit()
-        self._print_done()
-        self._running = None
-        if restart:
-            self.start()
-
-    def flush(self) -> None:
-        """Persist everything and stop (end of turn)."""
-        self._stop_live()
-        self.commit()
-        self._print_done()
-        self._running = None
-
-    # -- internals --------------------------------------------------------------
-    def _thinking_panel(self, text: str, *, live: bool = False) -> Panel:
-        body = self._live_thinking_tail(text) if live else _cap(text)
-        return Panel(
-            Text(body, style="dim italic"),
-            title="🧠 thinking",
-            border_style="bright_black",
-            title_align="left",
-            expand=True,
-        )
-
-    def _live_thinking_tail(self, text: str) -> str:
-        """Tail of the thinking text that fits the live area while streaming.
-
-        The full text goes to scrollback when the turn ends; the live view
-        only shows the most recent reasoning. Keeping the panel short enough
-        that the whole live area (panel + status strip) fits on screen keeps
-        the stats visible at the bottom of the terminal.
-        """
-        height = self.console.size.height
-        budget = height - _LIVE_CHROME_LINES if height else 0
-        if budget < 3:
-            return text
-        lines = text.splitlines()
-        if len(lines) <= budget:
-            return text
-        dropped = len(lines) - budget
-        word = "line" if dropped == 1 else "lines"
-        marker = f"\u2026 ({dropped} more {word} above)"
-        return marker + "\n" + "\n".join(lines[-budget:])
-
-    def _answer_panel(self, text: str, streaming: bool) -> Panel:
-        body = Markdown(text) if self.cfg.ui.markdown else Text(text)
-        title = "🤖 assistant" + (" [dim]…streaming[/]" if streaming else "")
-        return Panel(body, title=title, border_style="cyan", title_align="left", expand=True)
-
-    def _compose(self):
-        items: list[Any] = list(self._done)
-        if self._thinking and self.cfg.ui.show_thinking:
-            items.append(self._thinking_panel(self._thinking, live=True))
-        text = "".join(self._text_parts)
-        if text:
-            items.append(self._answer_panel(text, streaming=True))
-        if self._running:
-            items.append(
-                Panel(
-                    Text(f"⏳ {self._running}", style="yellow"),
-                    title="⚙ working",
-                    border_style="yellow",
-                    title_align="left",
-                    expand=True,
-                )
-            )
-        items.append(self._status_strip())
-        return Group(*items) if items else Group(Text(""))
-
-    def _refresh(self) -> None:
-        if self._live is not None:
-            try:
-                self._live.update(_BottomCrop(self._compose()))
-            except Exception:
-                pass
-
-    def _status_strip(self) -> Panel:
-        if self._running:
-            state = f"\u2699 {self._running}"
-        elif self._thinking and self.cfg.ui.show_thinking:
-            state = "\U0001f9e0 thinking"
-        elif self._text_parts:
-            state = "\u270d generating"
-        else:
-            state = "\u23f3 waiting"
-        return Panel(
-            status_line(self.stats, state=state),
-            border_style="bright_black",
-            title_align="left",
-            expand=True,
-        )
-
-    def _print_done(self) -> None:
-        for item in self._done:
-            self.console.print(item)
-        self._done = []
-
-    def _stop_live(self) -> None:
-        if self._live is not None:
-            try:
-                self._live.stop()
-            except Exception:
-                pass
-            self._live = None
-
-
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
+from .rendering import TurnRenderer, _BottomCrop, _cap, status_line  # noqa: F401,E402
 
 
 def print_chat_transcript(
@@ -493,20 +192,29 @@ class SlashCompleter(Completer):
 # ---------------------------------------------------------------------------
 
 
-class InteractiveApp:
+class _ReminderWakeup(Exception):
+    """Internal control flow: idle prompt must process due reminders."""
+
+
+class InteractiveApp(ConfigUI):
     def __init__(self, cfg: AppConfig, args: Any = None):
         self.cfg = cfg
-        self.args = args
+        self.args = args if args is not None else type("Args", (), {})()
         self.console = Console()
         self.store = ChatStore(cfg.chat_dir)
         self.reminder_store = ReminderStore(cfg.reminders_dir)
         self._reminder_queue: queue.Queue = queue.Queue()
         self._reminder_scheduler: ReminderScheduler | None = None
+        self._reminder_wakeup: asyncio.Event | None = None
+        self._input_loop: asyncio.AbstractEventLoop | None = None
         self.client = LLMClient(cfg.llm)
         self.mcp: MCPManager | None = None
         self.chat: Chat | None = None
         self.agent: Agent | None = None
         self._renderer: TurnRenderer | None = None
+        self._turn_error: Exception | None = None
+        self._running_reminder = False
+        self._active_reminder_lease = None
         self._last_stats: dict[str, Any] = {}
         # prompt_toolkit needs a real console (on Windows a Win32 screen
         # buffer); with piped stdio fall back to plain input().
@@ -571,39 +279,41 @@ class InteractiveApp:
 
     # -- run -------------------------------------------------------------------
     def run(self, chat_ref: str | None = None, continue_last: bool = False) -> int:
-        if not ensure_model(self.client, self.cfg, self.console):
-            self.console.print(
-                "[yellow]no usable model - chat turns will fail until one is set. "
-                "Use /config set llm.model <id>, /model, or restart with a working endpoint.[/]" 
+        try:
+            if not ensure_model(self.client, self.cfg, self.console):
+                self.console.print("[yellow]no usable model - chat turns will fail until one is set.[/]")
+            self._print_banner()
+            self._connect_mcp()
+            self._resolve_chat(chat_ref, continue_last)
+            self.agent = Agent(
+                self.cfg, self.store, self.client, mcp=self.mcp,
+                confirm_fn=self._confirm_command, reminder_store=self.reminder_store,
             )
-        self._print_banner()
-        self._connect_mcp()
-        self._resolve_chat(chat_ref, continue_last)
-        self.agent = Agent(
-            self.cfg, self.store, self.client, mcp=self.mcp, confirm_fn=self._confirm_command,
-            reminder_store=self.reminder_store,
-        )
-        self.agent.chat = self.chat
-        self._start_reminders()
-        self._print_chat_header()
+            self.agent.chat = self.chat
+            self.reminder_store.recover_interrupted()
+            self._start_reminders()
+            self._print_chat_header()
 
-        while True:
-            self._drain_reminders()
-            try:
-                line = self._read_line()
-            except (EOFError, KeyboardInterrupt):
-                self.console.print("\n[dim]— goodbye —[/]")
-                break
-            line = line.strip()
-            if not line:
-                continue
-            if line.startswith("/"):
-                if self._handle_command(line):
+            while True:
+                self._drain_reminders()
+                try:
+                    line = self._read_line()
+                except (EOFError, KeyboardInterrupt):
+                    self.console.print("\n[dim]goodbye[/]")
                     break
-                continue
-            self._run_turn(line)
-        self._cleanup()
-        return 0
+                except _ReminderWakeup:
+                    continue
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("/"):
+                    if self._handle_command(line):
+                        break
+                    continue
+                self._run_turn(line)
+            return 0
+        finally:
+            self._cleanup()
 
     # -- pieces ------------------------------------------------------------------
     def _print_banner(self) -> None:
@@ -624,7 +334,7 @@ class InteractiveApp:
             return
         self.console.print(f"[dim]connecting to {len(servers)} MCP server(s)…[/]")
         try:
-            mgr = MCPManager(servers)
+            mgr = MCPManager(servers, call_timeout=self.cfg.mcp_call_timeout)
         except Exception as exc:
             self.console.print(f"[red]MCP setup failed:[/] {exc}")
             return
@@ -696,40 +406,77 @@ class InteractiveApp:
         return " ".join(parts) or "[dim]none[/]"
 
     def _read_line(self) -> str:
-        """Read one input line, preferring prompt_toolkit when available."""
+        """Read input while allowing due reminders to interrupt an idle prompt."""
         if self._use_ptk and self.session is not None:
             try:
-                return self.session.prompt("❯ ")
+                return asyncio.run(self._read_line_async())
             except EOFError:
                 raise
+            except _ReminderWakeup:
+                raise
             except Exception as exc:
-                self.console.print(
-                    f"[dim]rich prompt unavailable ({type(exc).__name__}) — "
-                    "falling back to basic input[/]"
-                )
+                self.console.print(f"[dim]rich prompt unavailable ({type(exc).__name__}) - fallback[/]")
                 self._use_ptk = False
                 self.session = None
-        return input("❯ ")
+        return input("> ")
+
+    async def _read_line_async(self) -> str:
+        loop = asyncio.get_running_loop()
+        self._input_loop = loop
+        self._reminder_wakeup = asyncio.Event()
+        prompt_task = asyncio.create_task(self.session.prompt_async("> "))
+        wake_task = asyncio.create_task(self._reminder_wakeup.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {prompt_task, wake_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if wake_task in done and not prompt_task.done():
+                prompt_task.cancel()
+                try:
+                    await prompt_task
+                except (asyncio.CancelledError, KeyboardInterrupt):
+                    pass
+                raise _ReminderWakeup
+            if prompt_task in done:
+                return prompt_task.result()
+            raise _ReminderWakeup
+        finally:
+            for task in (prompt_task, wake_task):
+                if not task.done():
+                    task.cancel()
+            self._input_loop = None
+            self._reminder_wakeup = None
 
     def _run_turn(self, text: str) -> None:
         assert self.agent is not None
         self.agent.chat = self.chat
+        self._run_turn_locked(text, self.chat)
+
+    def _run_turn_locked(self, text: str, chat: Chat) -> None:
+        self.agent.chat = chat
         renderer = TurnRenderer(self.console, self.cfg)
+        self.agent.reminder_lease = self._active_reminder_lease
         self._renderer = renderer
         renderer.start()
+        self._turn_error = None
         try:
             self.agent.run(text, renderer)
             renderer.flush()  # normal end of turn: stop live area, commit panels
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
+            self._turn_error = exc
             renderer.flush()
-            self.console.print("[yellow]⚠ interrupted[/]")
+            self.console.print("[yellow]interrupted[/]")
+            if self._running_reminder:
+                raise
         except LLMError as exc:
+            self._turn_error = exc
             renderer.flush()
             self.console.print(
                 Panel(Text(str(exc), style="red"), title="⚠ LLM error",
                       border_style="red", title_align="left", expand=True)
             )
         except Exception as exc:
+            self._turn_error = exc
             renderer.flush()
             self.console.print(
                 Panel(
@@ -740,7 +487,7 @@ class InteractiveApp:
                     expand=True,
                 )
             )
-            if getattr(self.args, "verbose", False):
+            if getattr(self.args, "verbose", False) or self._running_reminder:
                 raise
         finally:
             self._last_stats = dict(renderer.stats)
@@ -799,15 +546,24 @@ class InteractiveApp:
                 pass
 
     def _apply_reminders_enabled(self, enabled: bool) -> None:
-        """Live-apply ``/config set reminders.enabled``: start or stop the scheduler."""
         if enabled:
             self._start_reminders()
         else:
             self._stop_reminders()
 
+    def _apply_reminder_settings(self) -> None:
+        """Live-apply interval/bell changes without losing pending claims."""
+        was_running = self._reminder_scheduler is not None
+        self._stop_reminders()
+        if was_running and self.cfg.reminders.enabled:
+            self._start_reminders()
+
     def _on_reminder_fire(self, r) -> None:
         """Scheduler-thread callback: enqueue only - the main loop runs the turn."""
         self._reminder_queue.put(r)
+        loop, event = self._input_loop, self._reminder_wakeup
+        if loop is not None and event is not None:
+            loop.call_soon_threadsafe(event.set)
 
     def _drain_reminders(self) -> None:
         """Run reminders that fired since the last checkpoint as chat turns.
@@ -827,29 +583,43 @@ class InteractiveApp:
 
     def _run_reminder(self, r) -> None:
         assert self.agent is not None
+        running = self.reminder_store.mark_running(r)
+        if running is None:
+            return  # cancelled, completed, or claimed by another process
+        r = running
+        self._active_reminder_lease = (r, self.reminder_store)
         msg = reminder_trigger_message(r)
-        self.console.print(
-            Panel(
-                Text(msg),
-                title=f"reminder {r.id} fired",
-                border_style="cyan",
-                title_align="left",
-                expand=True,
-            )
-        )
+        self.console.print(Panel(Text(msg), title=f"reminder {r.id} fired", border_style="cyan"))
+        previous_chat = self.chat
         target: Chat | None = None
         if r.target_session_id:
             try:
                 target = self.store.get(r.target_session_id)
             except ValueError:
-                target = None  # deleted or ambiguous ref: fall back to a new chat
+                target = None
         if target is None:
             target = self.store.draft(self.cfg.llm.model)
             target.title = f"reminder: {' '.join(r.prompt.split())[:56]}"
-        if self.chat is None or target.id != self.chat.id:
+        error = ""
+        self._running_reminder = True
+        try:
+            self.chat = target
+            self.agent.chat = target
             self.agent.reset_chat_state()
-        self.chat = target
-        self._run_turn(msg)
+            self._run_turn(msg)
+            if self._turn_error is not None:
+                raise self._turn_error
+        except (KeyboardInterrupt, Exception) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            self.console.print(f"[red]reminder {r.id} failed: {error}[/]")
+        finally:
+            self._running_reminder = False
+            self._active_reminder_lease = None
+            self.reminder_store.complete(r, error=error)
+            self.chat = previous_chat
+            self.agent.chat = previous_chat
+            self.agent.reminder_lease = None
+            self.agent.reset_chat_state()
 
     def _reminders_command(self, rest: str) -> None:
         """/reminders - list all reminders; /reminders cancel <id> cancels one."""
@@ -910,100 +680,95 @@ class InteractiveApp:
 
     # -- slash commands -----------------------------------------------------------
     def _handle_command(self, line: str) -> bool:
-        """Handle a /command. Returns True when the app should quit."""
+        """Dispatch through a registry; handlers return True only to quit."""
         parts = line.split(maxsplit=1)
         cmd = parts[0].lower()
         rest = parts[1].strip() if len(parts) > 1 else ""
-
         if cmd in ("/quit", "/exit", "/q"):
             return True
-        elif cmd == "/help":
-            self._print_help()
-        elif cmd == "/new":
-            self.chat = self.store.draft(self.cfg.llm.model)
-            if rest:
-                self.chat.title = rest[:60]
-            if self.agent is not None:
-                # fresh chat: drop token/tool state from the previous conversation
-                self.agent.reset_chat_state()
-            self.console.print(f"[dim]new chat started:[/] [bold]{self.chat.title}[/]")
-            self._print_chat_header()
-        elif cmd == "/chats":
-            self._print_chats()
-        elif cmd == "/use":
-            if not rest:
-                self.console.print("[red]usage: /use <id|title>[/]")
-            else:
-                try:
-                    chat = self.store.get(rest)
-                except ValueError as exc:
-                    self.console.print(f"[red]{exc}[/]")
-                    chat = None
-                if chat:
-                    self.chat = chat
-                    if self.agent is not None:
-                        # different conversation: drop stale per-chat state
-                        self.agent.reset_chat_state()
-                    self.console.print(
-                        f"[dim]switched to[/] [bold]{chat.title}[/] "
-                        f"[dim]({len(chat.messages)} messages)[/]"
-                    )
-                    if chat.messages:
-                        print_chat_transcript(self.console, chat, self.cfg)
-        elif cmd == "/rename":
-            if not rest or self.chat is None:
-                self.console.print("[red]usage: /rename <new title>[/]")
-            else:
-                self.chat.title = rest[:80]
-                self.store.save(self.chat)
-                self.console.print(f"[dim]chat renamed to[/] [bold]{self.chat.title}[/]")
-        elif cmd == "/delete":
-            self._delete_chat(rest)
-        elif cmd == "/history":
-            n = 10
-            if rest:
-                try:
-                    n = max(1, int(rest))
-                except ValueError:
-                    pass
-            if self.chat:
-                print_chat_transcript(self.console, self.chat, self.cfg, last=n)
-        elif cmd == "/export":
-            self._export(rest)
-        elif cmd == "/system":
-            if rest:
-                self.cfg.llm.system_prompt = rest
-                self.console.print("[dim]system prompt updated for this session[/]")
-            else:
-                self.console.print(
-                    Panel(Text(build_system_prompt(self.cfg)), title="system prompt",
-                          title_align="left", expand=True)
-                )
-        elif cmd == "/model":
-            self._model_command(rest)
-        elif cmd == "/models":
-            self._print_models()
-        elif cmd == "/thinking":
-            if rest in ("on", "off"):
-                self.cfg.ui.show_thinking = rest == "on"
-            else:
-                self.cfg.ui.show_thinking = not self.cfg.ui.show_thinking
-            self.console.print(
-                f"[dim]thinking display {'on' if self.cfg.ui.show_thinking else 'off'}[/]"
-            )
-        elif cmd == "/tools":
-            self._print_tools()
-        elif cmd == "/reminders":
-            self._reminders_command(rest)
-        elif cmd == "/compact":
-            self._compact_now()
-        elif cmd == "/config":
-            self._config_command(rest)
-        elif cmd == "/clear":
-            self.console.clear()
-        else:
-            self.console.print(f"[red]unknown command {cmd}[/] — try /help")
+        handlers = {
+            "/help": lambda: self._print_help(),
+            "/new": lambda: self._new_chat(rest),
+            "/chats": self._print_chats,
+            "/use": lambda: self._use_chat(rest),
+            "/rename": lambda: self._rename_chat(rest),
+            "/delete": lambda: self._delete_chat(rest),
+            "/history": lambda: self._show_history(rest),
+            "/export": lambda: self._export(rest),
+            "/system": lambda: self._system_command(rest),
+            "/model": lambda: self._model_command(rest),
+            "/models": self._print_models,
+            "/thinking": lambda: self._thinking_command(rest),
+            "/tools": self._print_tools,
+            "/reminders": lambda: self._reminders_command(rest),
+            "/compact": self._compact_now,
+            "/config": lambda: self._config_command(rest),
+            "/clear": self.console.clear,
+        }
+        handler = handlers.get(cmd)
+        if handler is None:
+            self.console.print(f"[red]unknown command {cmd}[/] - try /help")
+            return False
+        handler()
         return False
+
+    def _new_chat(self, rest: str) -> None:
+        self.chat = self.store.draft(self.cfg.llm.model)
+        if rest:
+            self.chat.title = rest[:60]
+        if self.agent is not None:
+            self.agent.reset_chat_state()
+        self.console.print(f"[dim]new chat started:[/] [bold]{self.chat.title}[/]")
+        self._print_chat_header()
+
+    def _use_chat(self, rest: str) -> None:
+        if not rest:
+            self.console.print("[red]usage: /use <id|title>[/]")
+            return
+        try:
+            chat = self.store.get(rest)
+        except ValueError as exc:
+            self.console.print(f"[red]{exc}[/]")
+            return
+        if chat is None:
+            self.console.print(f"[red]no chat matching {rest!r}[/]")
+            return
+        self.chat = chat
+        if self.agent is not None:
+            self.agent.reset_chat_state()
+        self.console.print(f"[dim]switched to[/] [bold]{chat.title}[/] [dim]({len(chat.messages)} messages)[/]")
+        if chat.messages:
+            print_chat_transcript(self.console, chat, self.cfg)
+
+    def _rename_chat(self, rest: str) -> None:
+        if not rest or self.chat is None:
+            self.console.print("[red]usage: /rename <new title>[/]")
+            return
+        self.chat.title = rest[:80]
+        self.store.save(self.chat)
+        self.console.print(f"[dim]chat renamed to[/] [bold]{self.chat.title}[/]")
+
+    def _show_history(self, rest: str) -> None:
+        try:
+            n = max(1, int(rest)) if rest else 10
+        except ValueError:
+            n = 10
+        if self.chat:
+            print_chat_transcript(self.console, self.chat, self.cfg, last=n)
+
+    def _system_command(self, rest: str) -> None:
+        if rest:
+            self.cfg.llm.system_prompt = rest
+            self.console.print("[dim]system prompt updated for this session[/]")
+        else:
+            self.console.print(Panel(Text(build_system_prompt(self.cfg)), title="system prompt"))
+
+    def _thinking_command(self, rest: str) -> None:
+        if rest in ("on", "off"):
+            self.cfg.ui.show_thinking = rest == "on"
+        else:
+            self.cfg.ui.show_thinking = not self.cfg.ui.show_thinking
+        self.console.print(f"[dim]thinking display {'on' if self.cfg.ui.show_thinking else 'off'}[/]")
 
     def _print_help(self) -> None:
         rows = [
@@ -1258,518 +1023,6 @@ class InteractiveApp:
                 "[yellow]nothing to compact yet - the chat fits inside the "
                 "keep_recent window[/]"
             )
-
-    def _config_command(self, rest: str) -> None:
-        tokens = rest.split(maxsplit=1)
-        sub = tokens[0].lower() if tokens else "show"
-        arg = tokens[1].strip() if len(tokens) > 1 else ""
-        if sub in ("", "show"):
-            self._config_show()
-        elif sub in ("list", "ls"):
-            self._config_list()
-        elif sub == "get":
-            self._config_get(arg)
-        elif sub == "set":
-            self._config_set(arg)
-        elif sub == "mcp":
-            self._config_mcp(arg)
-        else:
-            self.console.print(
-                f"[red]unknown /config subcommand {sub!r}[/] - "
-                "try /config show | list | get | set | mcp"
-            )
-
-    def _config_show(self) -> None:
-        cfg = self.cfg
-        servers = ", ".join(s.name for s in cfg.mcp_servers) or "none"
-        self.console.print(
-            Panel.fit(
-                f"[dim]file[/]     {cfg.config_path}\n"
-                f"[dim]endpoint[/] {cfg.llm.base_url}\n"
-                f"[dim]model[/]    [bold]{cfg.llm.model or '(auto)'}[/]\n"
-                f"[dim]tools[/]    {self._tools_summary()}\n"
-                f"[dim]mcp[/]      {servers}\n"
-                "\n"
-                "[dim]change settings with[/] [bold]/config set <key> <value>[/]"
-                "  [dim](activated + saved to file)[/]\n"
-                "[dim]see all keys with[/] /config list   [dim]MCP: /config mcp add[/]",
-                border_style="blue",
-                title="configuration",
-                title_align="left",
-            )
-        )
-
-    def _config_list(self) -> None:
-        table = Table(title=f"settings  [dim]({self.cfg.config_path})[/]", header_style="bold")
-        table.add_column("key", style="cyan", no_wrap=True)
-        table.add_column("value")
-        table.add_column("description", style="dim")
-        for spec in SETTINGS:
-            try:
-                value = get_setting(self.cfg, spec.key)
-            except ValueError:
-                value = "?"
-            table.add_row(spec.key, self._fmt_value(spec, value), spec.help)
-        self.console.print(table)
-        self.console.print(
-            "[dim]env vars and CLI flags still override these at startup. "
-            "change one with: /config set <key> <value>[/]"
-        )
-
-    @staticmethod
-    def _fmt_value(spec, value) -> str:
-        if spec.toml_key == "api_key":
-            return "(set)" if value else "(not set)"
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        return repr(value)
-
-    def _config_get(self, arg: str) -> None:
-        if not arg:
-            self.console.print("[red]usage: /config get <key>[/] - see /config list")
-            return
-        try:
-            value = get_setting(self.cfg, arg)
-        except ValueError as exc:
-            self.console.print(f"[red]{exc}[/]")
-            return
-        spec = find_setting(arg)
-        self.console.print(f"{arg} = {self._fmt_value(spec, value)}")
-
-    def _config_set(self, arg: str) -> None:
-        key, _, value = arg.partition(" ")
-        key = key.strip().lower()
-        value = value.strip()
-        if not key or not value:
-            self.console.print(
-                "[red]usage: /config set <key> <value>[/] - see /config list for keys"
-            )
-            return
-        spec = find_setting(key)
-        if spec is None:
-            self.console.print(f"[red]unknown setting {key!r}[/] - see /config list")
-            return
-        try:
-            coerced = apply_setting(self.cfg, key, value)
-        except ValueError as exc:
-            self.console.print(f"[red]{exc}[/]")
-            return
-
-        # keep state.toml in sync so the change survives the next session
-        note = ""
-        if spec.key == "llm.model":
-            try:
-                sel = resolve_model(self.cfg.catalog, str(coerced))
-                save_selected_id(sel.id)
-                note = "matches a catalog entry - saved as default"
-            except ValueError:
-                save_selected_id("")
-                note = "saved catalog default cleared so this value wins"
-        elif spec.key in ("llm.base_url", "llm.api_key"):
-            save_selected_id("")
-            note = "saved catalog default cleared so this value wins"
-
-        saved = True
-        save_error = ""
-        try:
-            save_setting(self.cfg.config_path, spec, coerced)
-        except Exception as exc:  # keep the session usable even if the file write fails
-            saved = False
-            save_error = str(exc)
-
-        if spec.key.startswith("llm."):
-            self._reload_llm_client()
-        if spec.key == "reminders.enabled":
-            self._apply_reminders_enabled(bool(coerced))
-
-        msg = f"[green]updated[/] {key} = {self._fmt_value(spec, coerced)}"
-        if saved:
-            msg += f" [dim](saved to {self.cfg.config_path})[/]"
-        else:
-            msg += f" [yellow](session only - saving failed: {save_error})[/]"
-        if note:
-            msg += f" [dim]{note}[/]"
-        self.console.print(msg)
-
-    def _reload_llm_client(self) -> None:
-        """Recreate the LLM client so endpoint/key/timeout changes take effect."""
-        try:
-            self.client.close()
-        except Exception:
-            pass
-        try:
-            self.client = LLMClient(self.cfg.llm)
-        except Exception as exc:
-            self.console.print(f"[red]could not recreate the LLM client:[/] {exc}")
-            return
-        if self.agent is not None:
-            self.agent.client = self.client
-            # endpoint/key changes invalidate stale per-chat state
-            self.agent.reset_chat_state()
-
-    # -- /config mcp ---------------------------------------------------------------
-
-    def _config_mcp(self, arg: str) -> None:
-        tokens = arg.split(maxsplit=1)
-        sub = tokens[0].lower() if tokens else "list"
-        rest = tokens[1].strip() if len(tokens) > 1 else ""
-        if sub in ("", "list", "ls"):
-            self._config_mcp_list()
-        elif sub == "add":
-            self._config_mcp_add()
-        elif sub in ("remove", "rm", "del"):
-            self._config_mcp_remove(rest)
-        elif sub in ("on", "enable"):
-            self._config_mcp_toggle(rest, True)
-        elif sub in ("off", "disable"):
-            self._config_mcp_toggle(rest, False)
-        else:
-            self.console.print(
-                f"[red]unknown /config mcp subcommand {sub!r}[/] - "
-                "try: list | add | remove <name> | on <name> | off <name>"
-            )
-
-    def _config_mcp_list(self) -> None:
-        status_map = {}
-        if self.mcp:
-            for name, status, count in self.mcp.summary():
-                status_map[name] = (status, count)
-        if not self.cfg.mcp_servers:
-            self.console.print("[dim]no MCP servers configured[/]")
-        else:
-            table = Table(title="mcp servers", header_style="bold")
-            table.add_column("name", style="cyan", no_wrap=True)
-            table.add_column("type")
-            table.add_column("enabled")
-            table.add_column("status")
-            table.add_column("tools", justify="right")
-            for s in self.cfg.mcp_servers:
-                kind = "stdio" if s.command else "http"
-                if s.enabled:
-                    status, count = status_map.get(s.name, ("not connected", 0))
-                    status_cell = f"[green]{status}[/]" if status == "connected" \
-                        else f"[red]{status}[/]"
-                    enabled_cell, tools_cell = "[green]yes[/]", str(count)
-                else:
-                    status_cell, enabled_cell, tools_cell = "[dim]off[/]", "[dim]no[/]", "-"
-                table.add_row(s.name, kind, enabled_cell, status_cell, tools_cell)
-            self.console.print(table)
-        self.console.print("[dim]add one with /config mcp add[/]")
-
-    def _find_mcp_server(self, name: str):
-        name = name.strip()
-        if not name:
-            self.console.print("[red]usage: /config mcp <sub> <name>[/]")
-            return None
-        matches = [s for s in self.cfg.mcp_servers if s.name == name]
-        if not matches:
-            matches = [s for s in self.cfg.mcp_servers if s.name.startswith(name)]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            names = ", ".join(s.name for s in matches)
-            self.console.print(f"[red]ambiguous server {name!r}:[/] {names}")
-            return None
-        self.console.print(f"[red]no MCP server matching {name!r}[/]")
-        return None
-
-    def _config_mcp_remove(self, name: str) -> None:
-        server = self._find_mcp_server(name)
-        if server is None:
-            return
-        try:
-            answer = input(
-                f"remove mcp server '{server.name}' from the config and disconnect? [y/N] "
-            ).strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            answer = "n"
-        if answer not in ("y", "yes"):
-            self.console.print("[dim]kept[/]")
-            return
-        self.cfg.mcp_servers = [s for s in self.cfg.mcp_servers if s.name != server.name]
-        saved = True
-        try:
-            remove_mcp_server_from_file(self.cfg.config_path, server.name)
-        except Exception as exc:
-            saved = False
-            self.console.print(
-                f"[yellow]removed for this session, but the config file edit failed: {exc}[/]"
-            )
-        self._restart_mcp()
-        self.console.print(
-            f"[green]removed[/] mcp server [bold]{server.name}[/]"
-            + (" [dim](saved)[/]" if saved else "")
-        )
-
-    def _config_mcp_toggle(self, name: str, enable: bool) -> None:
-        server = self._find_mcp_server(name)
-        if server is None:
-            return
-        server.enabled = enable
-        saved = True
-        try:
-            set_mcp_server_enabled(self.cfg.config_path, server.name, enable)
-        except Exception as exc:
-            saved = False
-            self.console.print(
-                f"[yellow]changed for this session, but the config file edit failed: {exc}[/]"
-            )
-        self._restart_mcp()
-        state = "enabled" if enable else "disabled"
-        self.console.print(
-            f"[green]{state}[/] mcp server [bold]{server.name}[/]"
-            + (" [dim](saved)[/]" if saved else "")
-        )
-
-    def _restart_mcp(self) -> None:
-        """Rebuild the live MCP connections from the current configuration."""
-        if self.mcp:
-            try:
-                self.mcp.stop()
-            except Exception:
-                pass
-            self.mcp = None
-        self._start_mcp()
-        # The agent captured the manager when it was built; keep its
-        # reference in sync so MCP changes made mid-session reach the model.
-        if self.agent is not None:
-            self.agent.mcp = self.mcp
-
-    def _start_mcp(self) -> None:
-        servers = [s for s in self.cfg.mcp_servers if s.enabled]
-        if not servers:
-            return
-        try:
-            mgr = MCPManager(servers)
-        except Exception as exc:
-            self.console.print(f"[red]MCP setup failed:[/] {exc}")
-            return
-        with self.console.status("[dim]connecting...[/]"):
-            mgr.start(connect_timeout=self.cfg.mcp_connect_timeout)
-        for name, status, count in mgr.summary():
-            if status == "connected":
-                self.console.print(f"  [green]ok[/] {name} [dim]({count} tools)[/]")
-            else:
-                self.console.print(f"  [red]fail[/] {name} [dim]({status})[/]")
-        self.mcp = mgr
-
-    # -- MCP add wizard ---------------------------------------------------------------
-
-    def _ask(self, prompt: str, default: str = "") -> str | None:
-        """One interactive question. Returns None when the user cancels."""
-        suffix = f" [{default}]" if default else ""
-        try:
-            answer = input(f"{prompt}{suffix}: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            self.console.print()
-            return None
-        return answer if answer else default
-
-    def _parse_pairs(self, text: str) -> dict[str, str] | None:
-        """Parse ``KEY=VAL, KEY=VAL`` input. None on malformed pairs."""
-        out: dict[str, str] = {}
-        for part in text.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            k, sep, v = part.partition("=")
-            if not sep or not k.strip():
-                self.console.print(
-                    f"[red]expected KEY=VAL pairs[/] like 'X-Api-Key=abc', "
-                    f"got {part!r}"
-                )
-                return None
-            out[k.strip()] = v.strip()
-        return out
-
-    def _config_mcp_add(self) -> None:
-        self.console.print(
-            Panel(
-                "[bold]MCP servers[/] give me extra tools - web search, "
-                "databases, your notes, third-party APIs, ...\n"
-                "There are two kinds:\n"
-                "  [bold]http[/]  -  a remote server I reach over the network "
-                "(paste its URL - most common)\n"
-                "  [bold]stdio[/] -  a local program I launch myself "
-                "(e.g. [dim]npx -y some-package[/])\n"
-                "[dim]press Enter to accept the value in brackets; "
-                "Ctrl-C cancels[/]",
-                border_style="blue",
-                title="add an MCP server",
-                title_align="left",
-            )
-        )
-        default_name = f"server{len(self.cfg.mcp_servers) + 1}"
-        name = self._ask("nickname for this server", default_name)
-        if name is None:
-            return
-        name = name.strip() or default_name
-        if any(s.name == name for s in self.cfg.mcp_servers):
-            self.console.print(f"[red]a server named {name!r} already exists[/]")
-            return
-        kind = self._ask(
-            "type: [1] http (remote URL - most common) / [2] stdio (local command)",
-            "1",
-        )
-        if kind is None:
-            return
-        use_http = not kind.strip().lower().startswith(("2", "s"))
-        previous = None
-        raw = None
-        live = None
-        while True:
-            if raw is None:
-                raw = self._wizard_http(name, previous) if use_http \
-                    else self._wizard_stdio(name, previous)
-                if raw is None:
-                    return
-                # ${VAR} references stay untouched in the file, but are
-                # expanded for the live connection so the server can actually
-                # authenticate.
-                live = MCPServerConfig(
-                    name=raw.name,
-                    command=_expand_env(raw.command),
-                    args=[_expand_env(a) for a in raw.args],
-                    env={k: _expand_env(v) for k, v in raw.env.items()},
-                    url=_expand_env(raw.url),
-                    headers={k: _expand_env(v) for k, v in raw.headers.items()},
-                    enabled=True,
-                )
-            ok, detail = self._test_mcp_server(live)
-            if ok:
-                self.console.print(f"[green]connected[/] - {detail}")
-                break
-            self.console.print(f"[red]connection failed:[/] {detail}")
-            action = self._ask("[r]etry / [e]dit / [q]uit", "r")
-            if action is None or action.strip().lower().startswith("q"):
-                return
-            if action.strip().lower().startswith("e"):
-                # re-collect the fields prefilled with these values, then test
-                previous = raw
-                raw = None
-
-        self.cfg.mcp_servers.append(live)
-        saved = True
-        try:
-            add_mcp_server_to_file(self.cfg.config_path, raw)
-        except Exception as exc:
-            saved = False
-            self.console.print(
-                f"[yellow]active for this session, but saving to the config file failed: {exc}[/]"
-            )
-        self._restart_mcp()
-        self.console.print(
-            f"[green]added[/] mcp server [bold]{name}[/]"
-            + (" [dim](saved to config)[/]" if saved else "")
-            + " [dim]- its tools are live now, see /tools[/]"
-        )
-
-    def _wizard_stdio(self, name: str, previous):
-        self.console.print(
-            "[dim]stdio servers are local programs I start myself; they talk "
-            "to me through stdin/stdout pipes. Typical setup: a package runner "
-            "like [bold]npx[/] or [bold]uvx[/] plus the server package.[/]"
-        )
-        command = ""
-        while True:
-            command = self._ask(
-                "command to run (e.g. npx)",
-                previous.command if previous else "",
-            )
-            if command is None:
-                return None
-            if command.strip():
-                break
-            self.console.print("[red]a stdio server needs a command to run[/]")
-        args_raw = self._ask(
-            "arguments for it (space-separated, e.g. -y my-server-package)",
-            " ".join(previous.args) if previous else "",
-        )
-        if args_raw is None:
-            return None
-        self.console.print(
-            "[dim]env vars are environment variables for that program - often "
-            "an API key it needs, e.g. GITHUB_TOKEN=ghp_xxx[/]"
-        )
-        while True:
-            env_raw = self._ask(
-                "env vars (KEY=VAL, comma-separated)",
-                ", ".join(f"{k}={v}" for k, v in previous.env.items()) if previous else "",
-            )
-            if env_raw is None:
-                return None
-            env = self._parse_pairs(env_raw)
-            if env is not None:
-                break
-        return MCPServerConfig(
-            name=name, command=command.strip(), args=args_raw.split(), env=env
-        )
-
-    def _wizard_http(self, name: str, previous):
-        self.console.print(
-            "[dim]http servers run elsewhere - you reach them over the network "
-            "by URL. Providers usually hand you a URL and an API key.[/]"
-        )
-        url = ""
-        while True:
-            url = self._ask(
-                "url (paste the server URL, e.g. https://api.githubcopilot.com/mcp/)",
-                previous.url if previous else "",
-            )
-            if url is None:
-                return None
-            if url.strip().startswith(("http://", "https://")):
-                break
-            self.console.print("[red]url must start with http:// or https://[/]")
-        # Most remote servers authenticate with nothing but an API key; a bare
-        # paste becomes "Authorization: Bearer <key>". Providers that want a
-        # custom header name can type it as KEY=VAL instead.
-        self.console.print(
-            "[dim]the API key is sent as 'Authorization: Bearer <key>'. "
-            "Need a different header name? type KEY=VAL, e.g. X-Api-Key=abc123 "
-            "(or ${ENV_VAR} to keep the secret out of the config file)[/]"
-        )
-        if previous is not None and previous.headers:
-            prompt = "API key (paste to replace, empty keeps the current one)"
-        else:
-            prompt = "API key (paste it; empty if this server needs none)"
-        while True:
-            key_raw = self._ask(prompt, "")
-            if key_raw is None:
-                return None
-            if not key_raw.strip():
-                # empty: no key needed (or keep the previous one when editing)
-                headers = dict(previous.headers) if previous is not None else {}
-                return MCPServerConfig(name=name, url=url.strip(), headers=headers)
-            headers = _headers_from_key_input(key_raw)
-            if headers is not None:
-                return MCPServerConfig(name=name, url=url.strip(), headers=headers)
-            self.console.print(
-                "[red]expected KEY=VAL pairs[/] like 'X-Api-Key=abc'[/]"
-            )
-
-    def _test_mcp_server(self, server) -> tuple[bool, str]:
-        """Connect to a single server on a throwaway manager; report the result."""
-        try:
-            mgr = MCPManager([server])
-        except Exception as exc:
-            return False, f"{type(exc).__name__}: {exc}"
-        try:
-            mgr.start(connect_timeout=min(self.cfg.mcp_connect_timeout, 45.0))
-            rows = mgr.summary()
-        except Exception as exc:
-            return False, str(exc)
-        finally:
-            try:
-                mgr.stop()
-            except Exception:
-                pass
-        if not rows:
-            return False, "no status reported"
-        _name, status, count = rows[0]
-        if status == "connected":
-            return True, f"{count} tools"
-        return False, status
 
     def _cleanup(self) -> None:
         self._stop_reminders()

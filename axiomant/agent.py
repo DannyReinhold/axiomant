@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import platform
+import threading
 import time
 from typing import Any, Callable
 
@@ -18,6 +19,7 @@ from .llm import LLMClient, LLMError
 from . import reminders
 from . import shell_tool
 from .storage import Chat, messages_for_api
+from .fileutil import file_lock
 
 def _default_system_prompt(shell_name: str) -> str:
     """Built-in system prompt, adapted to the platform's shell tool."""
@@ -87,6 +89,10 @@ class Agent:
         self._tools_unavailable = False
         self._last_prompt_tokens: int | None = None
         self._overflow_handled = False
+        self._chat_state_key: tuple[str, str, str] | None = None
+        self._turn_lock = threading.RLock()
+        self._reminder_lease_stop: threading.Event | None = None
+        self.reminder_lease: tuple[object, object] | None = None
 
     # ------------------------------------------------------------------ tools
 
@@ -113,23 +119,69 @@ class Agent:
         self._last_prompt_tokens = None
         self._tools_unavailable = False
         self._overflow_handled = False
+        self._always_approve = False
+        self._chat_state_key = None
 
     # ------------------------------------------------------------------- run
 
     def run(self, user_text: str, renderer) -> None:
         if self.chat is None:
             raise RuntimeError("no chat set on agent")
+        chat = self.chat
+        # Serialize turns for every caller, not just the interactive UI.
+        with self._turn_lock:
+            lock_path = None
+            if self.store is not None:
+                lock_path = self.store._path(chat.id).with_name(chat.id + ".turn.lock")
+            if lock_path is None:
+                self._run_locked(user_text, renderer)
+            else:
+                with file_lock(lock_path):
+                    latest = self.store.get(chat.id)
+                    if latest is not None:
+                        self.chat = latest
+                    self._run_locked(user_text, renderer)
+
+    def _run_locked(self, user_text: str, renderer) -> None:
         self._renderer = renderer
+        self._always_approve = False
+        self._start_reminder_lease()
         try:
             self._run_turn(user_text)
         finally:
+            self._stop_reminder_lease()
+            if self.store is not None and self.chat is not None:
+                self.store.save(self.chat)
             self._renderer = None
+
+    def _start_reminder_lease(self) -> None:
+        self._stop_reminder_lease()
+        # The UI owns the currently executing reminder and renews its lease.
+        owner = self.reminder_lease
+        if owner is None:
+            return
+        reminder, store = owner
+        self._reminder_lease_stop = threading.Event()
+        def renew() -> None:
+            while not self._reminder_lease_stop.wait(max(1.0, store.lease_seconds / 3)):
+                if not store.renew(reminder):
+                    return
+        threading.Thread(target=renew, name="axiomant-reminder-lease", daemon=True).start()
+
+    def _stop_reminder_lease(self) -> None:
+        if self._reminder_lease_stop is not None:
+            self._reminder_lease_stop.set()
+            self._reminder_lease_stop = None
 
     # ------------------------------------------------------------- internals
 
     def _run_turn(self, user_text: str) -> None:
         chat = self.chat
         assert chat is not None
+        state_key = (chat.id, self.cfg.llm.base_url, self.cfg.llm.model)
+        if state_key != self._chat_state_key:
+            self.reset_chat_state()
+            self._chat_state_key = state_key
         renderer = self._renderer
         assert renderer is not None
 
@@ -163,6 +215,7 @@ class Agent:
             thinking_parts: list[str] = []
             text_parts: list[str] = []
             tool_calls: list[dict] = []
+            finish_reason: str | None = None
             think_chars = 0
             stats.update(
                 round=_round + 1, ttft=None, prompt_tokens=None,
@@ -207,6 +260,8 @@ class Agent:
                         stats["timings"] = payload
                     elif kind == "tool_calls":
                         tool_calls = payload
+                    elif kind == "done":
+                        finish_reason = payload
             except KeyboardInterrupt:
                 self._save_partial(chat, thinking_parts, text_parts)
                 raise
@@ -237,6 +292,7 @@ class Agent:
                     tools = []
                     renderer.notice("⚠ endpoint rejected tool calling — retrying without tools")
                     continue
+                self._save_partial(chat, thinking_parts, text_parts)
                 raise
 
             t_end = time.monotonic()
@@ -264,6 +320,9 @@ class Agent:
 
             if not tool_calls:
                 message: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts) or None}
+                if finish_reason and finish_reason != "stop":
+                    message["finish_reason"] = finish_reason
+                    renderer.notice(f"[llm] response ended with finish_reason={finish_reason!r}")
                 if thinking_parts and self.cfg.store_thinking:
                     message["thinking"] = "".join(thinking_parts)
                 chat.messages.append(message)
@@ -285,10 +344,15 @@ class Agent:
                     for call in tool_calls
                 ],
             }
+            if finish_reason and finish_reason != "stop":
+                assistant_message["finish_reason"] = finish_reason
             if thinking_parts and self.cfg.store_thinking:
                 assistant_message["thinking"] = "".join(thinking_parts)
             chat.messages.append(assistant_message)
-            api_messages.append(assistant_message)
+            api_messages.append({
+                "role": "assistant", "content": assistant_message["content"],
+                "tool_calls": assistant_message["tool_calls"],
+            })
             renderer.commit()
             self.store.save(chat)
 
@@ -299,7 +363,20 @@ class Agent:
             for call in tool_calls:
                 name = call["function"]["name"]
                 raw_args = call["function"].get("arguments") or "{}"
-                result_text, panel, ok = self._execute_tool(name, raw_args)
+                try:
+                    result_text, panel, ok = self._execute_tool(name, raw_args)
+                except KeyboardInterrupt:
+                    result_text = "ERROR: tool execution was interrupted."
+                    panel = Panel(Text(result_text, style="red"), title=f"[x] {name}", border_style="red")
+                    ok = False
+                    interrupted = True
+                except Exception as exc:
+                    result_text = f"ERROR: {type(exc).__name__}: {exc}"
+                    panel = Panel(Text(result_text, style="red"), title=f"[x] {name}", border_style="red")
+                    ok = False
+                    interrupted = False
+                else:
+                    interrupted = False
                 tool_message = {"role": "tool", "tool_call_id": call["id"], "content": result_text}
                 chat.messages.append(tool_message)
                 api_messages.append(tool_message)
@@ -312,6 +389,8 @@ class Agent:
                 stats["tool_s"] = stats.get("tool_s", 0.0) + (time.monotonic() - t_tools0)
                 t_tools0 = time.monotonic()
                 renderer.set_stats(stats)
+                if interrupted:
+                    raise KeyboardInterrupt
 
             # Tool output may have filled the context: compact before the next
             # round. The reported prompt tokens predate this round's tool
@@ -372,6 +451,29 @@ class Agent:
         chat.messages.append(message)
         self.store.save(chat)
 
+    def _approve_tool(self, label: str) -> bool:
+        """Apply the confirmation policy to shell, reminders and MCP alike."""
+        if not self.cfg.shell.confirm or self._always_approve:
+            return True
+        decision = self.confirm_fn(label) if self.confirm_fn else "no"
+        if decision == "always":
+            self._always_approve = True
+            return True
+        return decision == "yes"
+
+    @staticmethod
+    def _declined_tool(name: str, detail: str) -> tuple[str, Panel, bool]:
+        text = "User declined this tool call. Do not retry without asking the user."
+        body = Text.assemble((detail + "\n\n", "bold yellow"),
+                             ("not executed - user declined", "dim"))
+        return text, Panel(body, title=f"[>] {name} (declined)",
+                           border_style="yellow", title_align="left"), False
+
+    @staticmethod
+    def _argument_error(name: str, exc: Exception) -> tuple[str, Panel, bool]:
+        text = f"ERROR: invalid arguments: {exc}"
+        return text, Panel(Text(text, style="red"), title=name, border_style="red"), False
+
     def _execute_tool(self, name: str, raw_args: str) -> tuple[str, Panel, bool]:
         renderer = self._renderer
         assert renderer is not None
@@ -412,28 +514,12 @@ class Agent:
             except (TypeError, ValueError):
                 timeout = self.cfg.shell.timeout
 
-            if self.cfg.shell.confirm and not self._always_approve:
-                decision = self.confirm_fn(command) if self.confirm_fn else "no"
-                if decision == "always":
-                    self._always_approve = True
-                elif decision != "yes":
-                    body = Text.assemble(
-                        (f"$ {command}\n\n", "bold yellow"),
-                        ("not executed - user declined", "dim"),
-                    )
-                    return (
-                        "User declined to run this command. Ask the user before trying "
-                        "again, or suggest an alternative.",
-                        Panel(body, title=f"[>] {shell_name} (declined)",
-                              border_style="yellow", title_align="left"),
-                        False,
-                    )
-
+            if not self._approve_tool(f"{shell_name}: {command}"):
+                return self._declined_tool(name, command)
             renderer.tool_start(f"{shell_name}: {command[:70]}")
+            effective_timeout = min(max(0.001, timeout), max(0.001, self.cfg.shell.timeout))
             result = shell_tool.run_shell(
-                command,
-                shell=self.cfg.shell.shell,
-                timeout=timeout,
+                command, shell=self.cfg.shell.shell, timeout=effective_timeout,
                 max_output_chars=self.cfg.shell.max_output_chars,
                 cwd=self.cfg.shell.working_dir or None,
             )
@@ -467,9 +553,11 @@ class Agent:
             try:
                 args = json.loads(raw_args) if raw_args.strip() else {}
                 if not isinstance(args, dict):
-                    args = {}
-            except json.JSONDecodeError:
-                args = {}
+                    raise ValueError("arguments must be a JSON object")
+            except (json.JSONDecodeError, ValueError) as exc:
+                return self._argument_error(name, exc)
+            if not self._approve_tool(name):
+                return self._declined_tool(name, raw_args)
             renderer.tool_start(f"reminder: {name}")
             text, ok = reminders.execute_reminder_tool(name, args, self.reminder_store)
             title = f"[ok] {name}" if ok else f"[x] {name}"
@@ -487,9 +575,14 @@ class Agent:
             try:
                 args = json.loads(raw_args) if raw_args.strip() else {}
                 if not isinstance(args, dict):
-                    args = {}
-            except json.JSONDecodeError:
-                args = {}
+                    raise ValueError("arguments must be a JSON object")
+            except (json.JSONDecodeError, ValueError) as exc:
+                return self._argument_error(name, exc)
+            error = self.mcp.validate_arguments(name, args)
+            if error:
+                return self._argument_error(name, ValueError(error))
+            if not self._approve_tool(f"{server_name}.{tool_name}"):
+                return self._declined_tool(name, raw_args)
             renderer.tool_start(f"mcp: {server_name}.{tool_name}")
             output = self.mcp.call(name, args)
             ok = not output.startswith("ERROR")
