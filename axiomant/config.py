@@ -60,6 +60,8 @@ class LLMConfig:
     extra_body: dict[str, Any] = field(default_factory=dict)
     request_timeout: float = 600.0
     max_tool_rounds: int = 12
+    supports_vision: bool | None = None
+    supports_vision_explicit: bool = False
     # Diagnostics for auth errors: how the effective api_key was derived.
     # Entries: {"stage": str, "info": str (masked), "used": bool}.
     auth_trace: list[dict] = field(default_factory=list)
@@ -223,6 +225,8 @@ def load_config(args: Any = None) -> AppConfig:
         extra_body=dict(llm_d.get("extra_body") or {}),
         request_timeout=float(llm_d.get("request_timeout", 600.0)),
         max_tool_rounds=int(llm_d.get("max_tool_rounds", 12)),
+        supports_vision=(bool(llm_d["supports_vision"]) if "supports_vision" in llm_d else None),
+        supports_vision_explicit="supports_vision" in llm_d,
     )
     # --- auth diagnostics trace (masked; rendered on authentication errors) ---
     llm.auth_trace = [{
@@ -263,7 +267,14 @@ def load_config(args: Any = None) -> AppConfig:
             llm.base_url_source = f"catalog model '{selected.id}'"
         if selected.id:
             llm.model = selected.id
+        if not llm.supports_vision_explicit:
+            llm.supports_vision = bool(selected.supports_vision)
         _key = selected.resolve_api_key()
+        if selected.api_key_env and not _key:
+            # Do not leave a generic key from another provider active when the
+            # selected catalog entry's declared key environment variable is unset.
+            llm.api_key = ""
+            _key_winner = -1
         if selected.api_key_env:
             _stage = f"catalog model '{selected.id}' via env {selected.api_key_env}"
         elif selected.api_key:
@@ -303,6 +314,9 @@ def load_config(args: Any = None) -> AppConfig:
             f"invalid llm.base_url {llm.base_url!r} — must start with http:// or https:// "
             "(include /v1 for OpenAI-compatible servers)"
         )
+
+    if llm.supports_vision is None:
+        llm.supports_vision = False
 
     # --- Shell (built-in tool) -------------------------------------------------
     # Canonical section is [shell]; the older [powershell] section is still

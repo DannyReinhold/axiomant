@@ -82,6 +82,26 @@ _PROVIDER_KEY_VARS = [
 ]
 
 
+def _provider_key_var(base_url: str) -> str | None:
+    host = (base_url or "").lower()
+    return next((var for fragment, var in _PROVIDER_KEY_VARS if fragment in host), None)
+
+
+def resolve_api_key(cfg: LLMConfig) -> str:
+    """Resolve a key without sending another provider's key to this endpoint.
+
+    An explicit configured key wins. For known hosted providers, only that
+    provider's environment variable is used as a fallback; local/custom
+    endpoints retain the generic OpenAI-compatible fallback.
+    """
+    if cfg.api_key:
+        return cfg.api_key
+    provider_var = _provider_key_var(cfg.base_url)
+    if provider_var:
+        return os.environ.get(provider_var, "")
+    return os.environ.get("OPENAI_API_KEY", "") or "axiomant"
+
+
 def render_auth_diagnostics(cfg: LLMConfig) -> str:
     """Masked diagnostics for a 401/403: how key and endpoint were derived.
 
@@ -100,7 +120,7 @@ def render_auth_diagnostics(cfg: LLMConfig) -> str:
     lines.append(f"  endpoint: {cfg.base_url}  (source: {source})")
 
     host = cfg.base_url.lower()
-    provider_var = next((v for frag, v in _PROVIDER_KEY_VARS if frag in host), None)
+    provider_var = _provider_key_var(cfg.base_url)
     lines.append("Relevant environment variables right now:")
     seen: set[str] = set()
     for var in (provider_var, "AXIOMANT_API_KEY", "OPENAI_API_KEY"):
@@ -119,6 +139,10 @@ def render_auth_diagnostics(cfg: LLMConfig) -> str:
                 " key comes from a different source - it is probably a key for"
                 " another provider"
             )
+    elif provider_var and not os.environ.get(provider_var, ""):
+        lines.append(
+            f"  - no api key was resolved: {provider_var} is not set for this endpoint"
+        )
     else:
         lines.append("  - no api key was resolved from any source")
     if "localhost" in host or "127.0.0.1" in host:
@@ -147,7 +171,7 @@ class LLMClient:
             raise LLMError("the 'openai' package is required (pip install openai)") from exc
         self._openai = openai
         self.cfg = cfg
-        api_key = cfg.api_key or os.environ.get("OPENAI_API_KEY") or "axiomant"
+        api_key = resolve_api_key(cfg)
         kwargs: dict[str, Any] = {
             "base_url": cfg.base_url,
             "api_key": api_key,
@@ -212,7 +236,12 @@ class LLMClient:
             kwargs["temperature"] = self.cfg.temperature
         eff_max = max_tokens if max_tokens is not None else self.cfg.max_tokens
         if eff_max:
-            kwargs["max_tokens"] = eff_max
+            max_param = (
+                "max_completion_tokens"
+                if _provider_key_var(self.cfg.base_url) == "OPENAI_API_KEY"
+                else "max_tokens"
+            )
+            kwargs[max_param] = eff_max
         if tools:
             kwargs["tools"] = tools
         if self.cfg.extra_body:
@@ -352,7 +381,7 @@ def probe_endpoint(base_url: str, api_key: str = "", timeout: float = 8.0) -> bo
         import openai
     except ImportError:
         return False
-    key = api_key or os.environ.get("OPENAI_API_KEY") or "axiomant"
+    key = api_key or resolve_api_key(LLMConfig(base_url=base_url))
     client = None
     try:
         client = openai.OpenAI(base_url=base_url, api_key=key, timeout=timeout, max_retries=0)

@@ -27,6 +27,7 @@ temperature = 0.6
 max_tokens = 0              # 0 = server default
 request_timeout = 300       # seconds for the whole streaming request
 max_tool_rounds = 30        # safety limit on tool-call rounds per turn
+# supports_vision = false   # enable image input and read_screenshot for vision models
 system_prompt = """You are Axiomant, an AI assistant embedded in the user's terminal on their machine."""
 # Extra request fields merged into every completion request (provider extensions):
 extra_body = { reasoning_effort = "high" }

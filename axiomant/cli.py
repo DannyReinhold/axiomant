@@ -8,6 +8,7 @@ import sys
 from . import __version__
 from .config import SAMPLE_CONFIG, AppConfig, load_config
 from .shell_tool import build_tool_schema
+from .screenshot_tool import TOOL_SCHEMA as SCREENSHOT_TOOL_SCHEMA
 
 
 def _common_flags(parser: argparse.ArgumentParser) -> None:
@@ -599,6 +600,8 @@ def _cmd_tools(cfg: AppConfig, args) -> int:
     if cfg.shell.enabled:
         fn = build_tool_schema(cfg.shell.shell)["function"]
         table.add_row(fn["name"], "builtin", fn["description"])
+    fn = SCREENSHOT_TOOL_SCHEMA["function"]
+    table.add_row(fn["name"], "builtin", fn["description"])
     if cfg.memory_enabled:
         for tool in context_tools.build_memory_tool_schemas():
             fn = tool["function"]

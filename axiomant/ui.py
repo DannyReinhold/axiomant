@@ -37,6 +37,7 @@ from .storage import Chat, ChatStore, chat_to_markdown
 from .database import Topic
 from .context_tools import format_memory
 from .shell_tool import build_tool_schema, tool_name
+from .screenshot_tool import TOOL_SCHEMA as SCREENSHOT_TOOL_SCHEMA, content_to_text
 from .reminders import (
     ReminderScheduler,
     ReminderStore,
@@ -76,7 +77,7 @@ def print_chat_transcript(
         role = msg.get("role")
         if role == "user":
             console.print(
-                Panel(Text(str(msg.get("content", ""))), title="🧑 you",
+                Panel(Text(content_to_text(msg.get("content"))), title="🧑 you",
                       border_style="blue", title_align="left")
             )
         elif role == "assistant":
@@ -88,6 +89,7 @@ def print_chat_transcript(
                 )
             content = msg.get("content")
             if content:
+                content = content_to_text(content)
                 title = "🤖 assistant"
                 if msg.get("interrupted"):
                     title += " [dim](interrupted)[/]"
@@ -108,11 +110,11 @@ def print_chat_transcript(
         elif role == "system":
             if msg.get("compacted"):
                 console.print(
-                    Panel(Text(str(msg.get("content", ""))), title="[compaction] context summary",
+                    Panel(Text(content_to_text(msg.get("content"))), title="[compaction] context summary",
                           border_style="bright_black", title_align="left")
                 )
         elif role == "tool":
-            content = str(msg.get("content", ""))
+            content = content_to_text(msg.get("content"))
             if len(content) > 1200:
                 content = content[:1200] + "\n…"
             console.print(
@@ -400,6 +402,7 @@ class InteractiveApp(ConfigUI):
         parts = []
         if self.cfg.shell.enabled:
             parts.append(f"[green]{tool_name(self.cfg.shell.shell)}[/]")
+        parts.append(f"[green]{SCREENSHOT_TOOL_SCHEMA['function']['name']}[/]")
         if self.cfg.reminders.enabled:
             parts.append("[cyan]reminders[/]")
         if self.mcp:
@@ -1023,6 +1026,8 @@ class InteractiveApp(ConfigUI):
         if self.cfg.shell.enabled:
             fn = build_tool_schema(self.cfg.shell.shell)["function"]
             table.add_row(fn["name"], "builtin", fn["description"])
+        fn = SCREENSHOT_TOOL_SCHEMA["function"]
+        table.add_row(fn["name"], "builtin", fn["description"])
         if self.cfg.reminders.enabled:
             for tool in build_reminder_tool_schemas():
                 fn = tool["function"]

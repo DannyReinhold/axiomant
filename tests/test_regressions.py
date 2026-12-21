@@ -524,3 +524,35 @@ def test_mcp_restart_clears_stale_ready_state(monkeypatch):
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=2)
         loop.close()
+
+
+def test_direct_openai_uses_max_completion_tokens():
+    from axiomant.llm import LLMClient
+
+    class Completions:
+        def __init__(self):
+            self.calls = []
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            return iter(())
+
+    client = LLMClient.__new__(LLMClient)
+    client.cfg = LLMConfig(
+        base_url="https://api.openai.com/v1", model="gpt-5.5", max_tokens=123
+    )
+    client._openai = SimpleNamespace(
+        APIConnectionError=type("APIConnectionError", (Exception,), {}),
+        AuthenticationError=type("AuthenticationError", (Exception,), {}),
+        NotFoundError=type("NotFoundError", (Exception,), {}),
+        APIStatusError=type("APIStatusError", (Exception,), {}),
+    )
+    completions = Completions()
+    client._client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    assert list(client.stream_chat([{"role": "user", "content": "x"}])) == [("done", None)]
+    assert completions.calls[0]["max_completion_tokens"] == 123
+    assert "max_tokens" not in completions.calls[0]
+
+    client.cfg.base_url = "https://openrouter.ai/api/v1"
+    assert list(client.stream_chat([{"role": "user", "content": "x"}])) == [("done", None)]
+    assert completions.calls[1]["max_tokens"] == 123
+    assert "max_completion_tokens" not in completions.calls[1]

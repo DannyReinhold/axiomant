@@ -48,6 +48,7 @@ class ModelSpec:
     max_output: int = 0
     supports_tools: bool = True
     supports_thinking: bool = False
+    supports_vision: bool = False
     temperature: float | None = None
     max_tokens: int | None = None
     extra_body: dict[str, Any] = field(default_factory=dict)
@@ -81,6 +82,9 @@ class ModelSpec:
             max_output=int(data.get("max_output") or 0),
             supports_tools=bool(data.get("supports_tools", True)),
             supports_thinking=bool(data.get("supports_thinking", False)),
+            supports_vision=bool(data.get("supports_vision", any(
+                str(tag).lower() == "vision" for tag in (data.get("tags") or [])
+            ))),
             temperature=data.get("temperature"),
             max_tokens=data.get("max_tokens"),
             extra_body=dict(data.get("extra_body") or {}),
@@ -239,7 +243,7 @@ def apply_spec(llm: Any, spec: ModelSpec) -> None:
 
     Used when switching models mid-session (/model) or from the CLI
     (`axiomant model`). The API key always comes from the spec (possibly
-    empty); LLMClient falls back to OPENAI_API_KEY / a placeholder.
+    empty); LLMClient uses provider-aware environment fallbacks.
     """
     from .config import describe_secret  # function-level: config imports catalog
 
@@ -265,6 +269,10 @@ def apply_spec(llm: Any, spec: ModelSpec) -> None:
     llm.temperature = spec.temperature
     llm.max_tokens = spec.max_tokens or None
     llm.extra_body = dict(spec.extra_body)
+    if not getattr(llm, "supports_vision_explicit", False):
+        llm.supports_vision = bool(spec.supports_vision or any(
+            str(tag).lower() == "vision" for tag in spec.tags
+        ))
 
 
 def missing_key_warning(spec: ModelSpec) -> str:

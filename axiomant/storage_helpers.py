@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from .database import Chat
+from .screenshot_tool import content_to_text
 
 
 def messages_for_api(messages: list[dict]) -> list[dict]:
@@ -31,7 +32,10 @@ def messages_for_api(messages: list[dict]) -> list[dict]:
             continue
         finish_batch()
         if role in ("user", "system"):
-            out.append({"role": role, "content": str(msg.get("content") or "")})
+            content = msg.get("content")
+            if not isinstance(content, list):
+                content = str(content or "")
+            out.append({"role": role, "content": content})
         elif role == "assistant":
             content = msg.get("content")
             calls = []
@@ -46,6 +50,8 @@ def messages_for_api(messages: list[dict]) -> list[dict]:
                     "name": name, "arguments": str(fn.get("arguments") or "")}})
                 pending.append(call_id)
             if content or calls:
+                if content is not None and not isinstance(content, (str, list)):
+                    content = str(content)
                 entry = {"role": "assistant", "content": content or None}
                 if calls:
                     entry["tool_calls"] = calls
@@ -67,12 +73,13 @@ def chat_to_markdown(chat: Chat) -> str:
     for msg in chat.messages:
         role = msg.get("role")
         if role == "user":
-            lines += ["## 🧑 User", "", str(msg.get("content", "")), ""]
+            lines += ["## 🧑 User", "", content_to_text(msg.get("content")), ""]
         elif role == "assistant":
             if msg.get("thinking"):
                 lines += ["<details><summary>🧠 Thinking</summary>", "", str(msg["thinking"]), "", "</details>", ""]
             content = msg.get("content")
             if content:
+                content = content_to_text(content)
                 suffix = " *(interrupted)*" if msg.get("interrupted") else ""
                 lines += [f"## 🤖 Assistant{suffix}", "", str(content), ""]
             for call in msg.get("tool_calls") or []:
@@ -81,7 +88,7 @@ def chat_to_markdown(chat: Chat) -> str:
                           "```json", str(fn.get("arguments", "")), "```", ""]
         elif role == "system":
             if msg.get("compacted"):
-                lines += ["## [compaction] Context summary", "", str(msg.get("content", "")), ""]
+                lines += ["## [compaction] Context summary", "", content_to_text(msg.get("content")), ""]
         elif role == "tool":
-            lines += ["**↩ tool result**", "", "```", str(msg.get("content", "")), "```", ""]
+            lines += ["**↩ tool result**", "", "```", content_to_text(msg.get("content")), "```", ""]
     return "\n".join(lines)
