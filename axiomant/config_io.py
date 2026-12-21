@@ -49,6 +49,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "seconds for a whole streaming request"),
     SettingSpec("llm.max_tool_rounds", "llm", "max_tool_rounds", "max_tool_rounds", "int",
                 "tool-call rounds per user message"),
+    SettingSpec("llm.supports_vision", "llm", "supports_vision", "supports_vision", "bool",
+                "enable image input and the read_screenshot tool"),
     SettingSpec("llm.system_prompt", "llm", "system_prompt", "system_prompt", "str",
                 "system prompt"),
     SettingSpec("shell.enabled", "shell", "enabled", "enabled", "bool",
@@ -229,6 +231,8 @@ def apply_setting(cfg: AppConfig, key: str, raw: str) -> Any:
     value = coerce(spec, raw)
     _validate(spec, value)
     setattr(_target(cfg, spec.section), spec.attr, value)
+    if key == "llm.supports_vision":
+        cfg.llm.supports_vision_explicit = True
     return value
 
 

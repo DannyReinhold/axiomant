@@ -37,6 +37,7 @@ from .config import AppConfig
 from .llm import LLMError
 from .fileutil import atomic_write_text
 from .storage import Chat
+from .screenshot_tool import IMAGE_TOKENS_ESTIMATE, content_to_text, is_image_message
 
 # Rough per-message framing overhead (role, separators) in tokens.
 _PER_MESSAGE_OVERHEAD = 4
@@ -78,12 +79,13 @@ def estimate_tokens(
     cpt = max(0.5, float(chars_per_token or 4.0))
     chars = len(extra_text or "")
     for m in messages:
-        chars += len(str(m.get("content") or ""))
+        chars += len(content_to_text(m.get("content")))
         for call in m.get("tool_calls") or []:
             fn = call.get("function") or {}
             chars += len(str(fn.get("name") or "")) + len(str(fn.get("arguments") or ""))
     n_msgs = len(messages) + (1 if extra_text else 0)
-    return int(chars / cpt) + _PER_MESSAGE_OVERHEAD * n_msgs
+    images = sum(1 for m in messages if is_image_message(m))
+    return int(chars / cpt) + _PER_MESSAGE_OVERHEAD * n_msgs + IMAGE_TOKENS_ESTIMATE * images
 
 
 def resolve_context_tokens(cfg: AppConfig) -> int:
@@ -230,13 +232,13 @@ def render_messages_for_summary(
         if role == "system":
             if m.get("compacted"):
                 lines.append(
-                    "PREVIOUS SUMMARY: " + _clip(str(m.get("content") or ""), tool_result_cap)
+                    "PREVIOUS SUMMARY: " + _clip(content_to_text(m.get("content")), tool_result_cap)
                 )
             continue
         if role == "user":
-            lines.append("USER: " + _clip(str(m.get("content") or ""), tool_result_cap))
+            lines.append("USER: " + _clip(content_to_text(m.get("content")), tool_result_cap))
         elif role == "assistant":
-            content = str(m.get("content") or "").strip()
+            content = content_to_text(m.get("content")).strip()
             if content:
                 lines.append("ASSISTANT: " + _clip(content, tool_result_cap))
             for call in m.get("tool_calls") or []:
@@ -246,7 +248,7 @@ def render_messages_for_summary(
                     + _clip(str(fn.get("arguments") or ""), tool_result_cap)
                 )
         elif role == "tool":
-            lines.append("TOOL RESULT: " + _clip(str(m.get("content") or ""), tool_result_cap))
+            lines.append("TOOL RESULT: " + _clip(content_to_text(m.get("content")), tool_result_cap))
     transcript = "\n".join(lines)
     if len(transcript) > transcript_cap:
         head = transcript_cap // 3
@@ -296,7 +298,7 @@ def mechanical_summary(old_messages: list[dict]) -> str:
     first_user = ""
     for m in old_messages:
         if m.get("role") == "user":
-            first_user = str(m.get("content") or "").strip()
+            first_user = content_to_text(m.get("content")).strip()
             break
     note = (
         f"[compaction] The earlier part of this conversation ({n} messages) was "
@@ -332,7 +334,7 @@ def compact_history(cfg: AppConfig, chat: Chat, client) -> bool:
         summary = mechanical_summary(old)
         # keep any earlier summary so nothing is lost on repeated failures
         if messages[0].get("role") == "system" and messages[0].get("compacted"):
-            summary = str(messages[0].get("content") or "") + "\n\n" + summary
+            summary = content_to_text(messages[0].get("content")) + "\n\n" + summary
     summary_msg: dict[str, Any] = {
         "role": "system",
         "content": summary,

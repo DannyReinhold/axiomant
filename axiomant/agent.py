@@ -18,6 +18,7 @@ from .compaction import compact_history, estimate_tokens, is_context_overflow, s
 from .llm import LLMClient, LLMError
 from . import reminders
 from . import shell_tool
+from . import screenshot_tool
 from .storage import Chat, messages_for_api
 from . import context_tools
 from .fileutil import file_lock
@@ -43,7 +44,7 @@ def _default_system_prompt(shell_name: str) -> str:
         "machine. You help with coding, system administration and general tasks. "
         "When a tool can answer better than your knowledge (current state of the "
         "machine, running processes, installed software, file contents), use it "
-        "instead of guessing. Prefer short, direct answers. " + shell_hint
+        "instead of guessing. Prefer short, direct answers. When the user provides a screenshot path, use read_screenshot. Images are sent only to models configured with supports_vision=true. " + shell_hint
     )
 
 
@@ -109,6 +110,7 @@ class Agent:
         self._turn_lock = threading.RLock()
         self._reminder_lease_stop: threading.Event | None = None
         self.reminder_lease: tuple[object, object] | None = None
+        self._pending_images: list[dict] = []
 
     # ------------------------------------------------------------------ tools
 
@@ -116,6 +118,7 @@ class Agent:
         out: list[dict] = []
         if self.cfg.shell.enabled:
             out.append(shell_tool.build_tool_schema(self.cfg.shell.shell))
+        out.append(screenshot_tool.TOOL_SCHEMA)
         if self.cfg.reminders.enabled and self.reminder_store is not None:
             out.extend(reminders.build_reminder_tool_schemas())
         if self.db is not None:
@@ -214,6 +217,7 @@ class Agent:
         self.store.save(chat)
 
         self._overflow_handled = False
+        self._pending_images = []
         system_prompt = build_system_prompt(self.cfg, chat=chat, store=self.store)
         self._compact_if_needed(
             chat, renderer, last_prompt_tokens=self._last_prompt_tokens,
@@ -413,6 +417,14 @@ class Agent:
                 if interrupted:
                     raise KeyboardInterrupt
 
+            if self._pending_images:
+                for image in self._pending_images:
+                    chat.messages.append(image)
+                    api_messages.append({"role": "user", "content": image["content"]})
+                    since_request.append(image)
+                self._pending_images.clear()
+                self.store.save(chat)
+
             # Tool output may have filled the context: compact before the next
             # round. The reported prompt tokens predate this round's tool
             # output, so add an estimate of what was appended since the
@@ -560,6 +572,25 @@ class Agent:
                 Panel(body, title=title, border_style=border, title_align="left"),
                 ok,
             )
+
+        # -- screenshot tool ---------------------------------------------------
+        if name == screenshot_tool.TOOL_NAME:
+            if not getattr(self.cfg.llm, "supports_vision", False):
+                return (
+                    "ERROR: the current model does not support images. Set llm.supports_vision=true or switch to a vision-capable model.",
+                    Panel(Text("screenshot requires vision support", style="red"), title="[x] read_screenshot", border_style="red"),
+                    False,
+                )
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict) or set(args) != {"path"} or not isinstance(args.get("path"), str):
+                    raise ValueError("expected exactly one string argument: path")
+                image = screenshot_tool.load_screenshot(args["path"])
+            except (json.JSONDecodeError, ValueError) as exc:
+                return self._argument_error(name, exc)
+            self._pending_images.append(image)
+            text = f"Screenshot loaded: {image['image_path']}"
+            return text, Panel(Text(text), title="[ok] read_screenshot", border_style="green"), True
 
         # -- reminder tools ----------------------------------------------------
         if name in reminders.REMINDER_TOOL_NAMES:

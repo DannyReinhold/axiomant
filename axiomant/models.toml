@@ -17,6 +17,7 @@
 #      max_output         default max tokens per response (0 = server default)
 #      supports_tools     true/false - can the model call tools?
 #      supports_thinking  true/false - does the model emit reasoning text?
+#      supports_vision    true/false - accepts images (default: vision tag)
 #      temperature        per-model sampling override (optional)
 #      max_tokens         per-model output cap (optional)
 #      extra_body         provider-specific request fields (optional)
@@ -40,7 +41,7 @@ base_url = "http://localhost:8081/v1"
 context = 131072
 supports_tools = true
 supports_thinking = true
-tags = ["local", "qwen", "moe"]
+tags = ["local", "qwen", "moe", "vision"]
 notes = "Default model on this machine; no API key needed."
 
 # More local servers - uncomment / edit to match your setup:
@@ -201,7 +202,7 @@ api_key_env = "OPENROUTER_API_KEY"
 context = 1048576
 supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "mistral", "preview", "long-context"]
+tags = ["openrouter", "mistral", "preview", "long-context", "vision"]
 cost_in = 0.084
 cost_out = 0.24
 notes = "Preview: 1M context, tool calling and reasoning_effort supported. Prices are OpenRouter launch rates - verify before relying on them."
@@ -215,10 +216,289 @@ api_key_env = "OPENROUTER_API_KEY"
 context = 1048576
 supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "mistral", "preview", "cheap", "long-context"]
+tags = ["openrouter", "mistral", "preview", "cheap", "long-context", "vision"]
 cost_in = 0.042
 cost_out = 0.12
 notes = "Preview: 1M context. Sources list $0.042-$0.0525 in / $0.12-$0.15 out per 1M tokens - verify at openrouter.ai."
+
+# --- Direct OpenAI -------------------------------------------------------------
+# These use the bare model IDs returned by https://api.openai.com/v1/models and
+# authenticate with OPENAI_API_KEY. OpenRouter entries above use
+# OPENROUTER_API_KEY instead. Only models supporting v1/chat/completions are
+# included; Responses-API-only Pro/Codex models are intentionally excluded.
+# Context, output, modality and pricing metadata: OpenAI model documentation.
+
+[[models]]
+id = "chat-latest"
+provider = "openai"
+name = "Chat Latest (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 400000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = false
+tags = ["openai", "direct", "vision"]
+cost_in = 5
+cost_out = 30
+notes = "Latest Instant model used in ChatGPT; text and image input."
+
+[[models]]
+id = "gpt-5.2"
+provider = "openai"
+name = "GPT-5.2 (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 400000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 1.75
+cost_out = 14
+notes = "Previous flagship; text and image input, configurable reasoning."
+
+[[models]]
+id = "gpt-5.4"
+provider = "openai"
+name = "GPT-5.4 (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 2.5
+cost_out = 15
+notes = "Text and image input, configurable reasoning."
+
+[[models]]
+id = "gpt-5.4-mini"
+provider = "openai"
+name = "GPT-5.4 mini (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 400000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 0.75
+cost_out = 4.5
+notes = "Compact model for coding and agent workloads; text and image input."
+
+[[models]]
+id = "gpt-5.4-nano"
+provider = "openai"
+name = "GPT-5.4 nano (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 400000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 0.2
+cost_out = 1.25
+notes = "Low-cost model; text and image input, configurable reasoning."
+
+[[models]]
+id = "gpt-5.5"
+provider = "openai"
+name = "GPT-5.5 (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 5
+cost_out = 30
+notes = "Text and image input, configurable reasoning."
+
+[[models]]
+id = "gpt-5.6-luna"
+provider = "openai"
+name = "GPT-5.6 Luna (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 0.2
+cost_out = 1.2
+notes = "Cost-sensitive workloads; text and image input."
+
+[[models]]
+id = "gpt-5.6-sol"
+provider = "openai"
+name = "GPT-5.6 Sol (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 5
+cost_out = 30
+notes = "Professional and coding workloads; text and image input."
+
+[[models]]
+id = "gpt-5.6-terra"
+provider = "openai"
+name = "GPT-5.6 Terra (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 2
+cost_out = 12
+notes = "Balanced intelligence and cost; text and image input."
+
+[[models]]
+id = "gpt-6-astra"
+provider = "openai"
+name = "GPT-6 Astra (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 10
+cost_out = 50
+notes = "Reasoning model for complex work; text and image input."
+
+[[models]]
+id = "gpt-6-luna"
+provider = "openai"
+name = "GPT-6 Luna (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 0.1
+cost_out = 0.5
+notes = "Efficient high-volume model; text and image input."
+
+[[models]]
+id = "gpt-6-sol"
+provider = "openai"
+name = "GPT-6 Sol (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 2
+cost_out = 10
+notes = "Coding and agentic workflows; text and image input."
+
+[[models]]
+id = "gpt-6.1-sol"
+provider = "openai"
+name = "GPT-6.1 Sol (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 2
+cost_out = 10
+notes = "Near-flagship performance at lower cost; text and image input."
+
+[[models]]
+id = "gpt-6.1-terra"
+provider = "openai"
+name = "GPT-6.1 Terra (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 1
+cost_out = 5
+notes = "Visual reasoning and computer use; text and image input."
+
+[[models]]
+id = "gpt-6.2-astra"
+provider = "openai"
+name = "GPT-6.2 Astra (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 8
+cost_out = 40
+notes = "Reasoning, coding and document editing; text and image input."
+
+[[models]]
+id = "gpt-6.2-sol"
+provider = "openai"
+name = "GPT-6.2 Sol (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 2
+cost_out = 10
+notes = "Everyday coding and agents; text and image input."
+
+[[models]]
+id = "gpt-6.3-astra"
+provider = "openai"
+name = "GPT-6.3 Astra (direct)"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+context = 1050000
+max_output = 128000
+supports_tools = true
+temperature = 1.0
+supports_thinking = true
+tags = ["openai", "direct", "vision", "reasoning"]
+cost_in = 8
+cost_out = 40
+notes = "Flagship reasoning and coding model; text, image and audio input."
 
 # --- Direct providers (optional) ----------------------------------------------
 #

@@ -24,6 +24,7 @@ def clean_home(monkeypatch, tmp_path):
     for var in (
         "AXIOMANT_HOME", "AXIOMANT_MODELS", "AXIOMANT_BASE_URL", "AXIOMANT_MODEL",
         "AXIOMANT_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+        "OPENROUTER_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("AXIOMANT_HOME", str(tmp_path))
@@ -201,12 +202,74 @@ def test_generic_openai_key_still_applies_without_selection(clean_home, monkeypa
     assert cfg.llm.api_key == "generic-openai-key"
 
 
-def test_generic_key_survives_spec_with_unresolvable_key_env(clean_home, monkeypatch):
-    """A spec whose api_key_env is unset must not wipe the generic key."""
+def test_missing_hosted_provider_key_does_not_use_generic_key(clean_home, monkeypatch):
+    """A missing hosted-provider key must not fall back to another provider's key."""
     monkeypatch.setenv("OPENAI_API_KEY", "generic-openai-key")
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     catalog.save_selected_id("mistralai/mistral-5-nano")
 
     cfg = load_config(None)
-    assert cfg.llm.api_key == "generic-openai-key"
+    assert cfg.llm.api_key == ""
     assert cfg.llm.base_url == "https://openrouter.ai/api/v1"
+
+
+def test_direct_openai_and_openrouter_use_their_own_keys(clean_home, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "direct-openai-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+
+    direct = resolve_model(load_catalog(), "gpt-5.5")
+    assert direct.id == "gpt-5.5"
+    assert direct.provider == "openai"
+    assert direct.base_url == "https://api.openai.com/v1"
+    assert direct.api_key_env == "OPENAI_API_KEY"
+    assert direct.resolve_api_key() == "direct-openai-key"
+
+    catalog.save_selected_id(direct.id)
+    cfg = load_config(None)
+    assert cfg.llm.model == "gpt-5.5"
+    assert cfg.llm.base_url == "https://api.openai.com/v1"
+    assert cfg.llm.api_key == "direct-openai-key"
+
+    openrouter = resolve_model(load_catalog(), "mistralai/mistral-5-nano")
+    assert openrouter.api_key_env == "OPENROUTER_API_KEY"
+    assert openrouter.resolve_api_key() == "openrouter-key"
+    apply_spec(cfg.llm, openrouter)
+    assert cfg.llm.base_url == "https://openrouter.ai/api/v1"
+    assert cfg.llm.api_key == "openrouter-key"
+
+    apply_spec(cfg.llm, direct)
+    assert cfg.llm.base_url == "https://api.openai.com/v1"
+    assert cfg.llm.api_key == "direct-openai-key"
+
+
+def test_direct_openai_entries_have_no_id_collisions():
+    models = load_catalog()
+    direct = [m for m in models if m.provider == "openai"]
+    assert len(direct) == 17
+    assert len({m.id for m in models}) == len(models)
+    assert all(m.base_url == "https://api.openai.com/v1" for m in direct)
+    assert all(m.api_key_env == "OPENAI_API_KEY" for m in direct)
+    assert all(m.supports_tools and m.supports_vision for m in direct)
+    assert all(m.context > 0 and m.max_output > 0 for m in direct)
+    assert resolve_model(models, "gpt-4o").provider == "openrouter"
+
+
+def test_hosted_provider_fallback_does_not_use_other_providers_key(monkeypatch):
+    from axiomant.llm import resolve_api_key
+    monkeypatch.setenv("OPENAI_API_KEY", "direct-openai-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+    assert resolve_api_key(LLMConfig(base_url="https://api.openai.com/v1")) == "direct-openai-key"
+    assert resolve_api_key(LLMConfig(base_url="https://openrouter.ai/api/v1")) == "openrouter-key"
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert resolve_api_key(LLMConfig(base_url="https://openrouter.ai/api/v1")) == ""
+    assert resolve_api_key(LLMConfig(base_url="http://localhost:8081/v1")) == "direct-openai-key"
+    assert resolve_api_key(LLMConfig(base_url="https://api.openai.com/v1", api_key="explicit")) == "explicit"
+
+
+def test_explicit_vision_setting_survives_model_switch():
+    llm = LLMConfig()
+    llm.supports_vision = False
+    llm.supports_vision_explicit = True
+    apply_spec(llm, ModelSpec(id="vision-test", tags=["vision"]))
+    assert llm.supports_vision is False
+    assert llm.supports_vision_explicit is True

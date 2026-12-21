@@ -311,6 +311,20 @@ Safety & behaviour:
   supported; on macOS/Linux a `powershell` setting is routed to `pwsh`
 - the old `[powershell]` config section is still accepted; `[shell]` wins
 
+## Screenshot input
+
+Vision-capable models can read local images through the built-in
+`read_screenshot(path)` tool. When the user pastes an image path, the model can
+call this tool to attach a PNG, JPEG, GIF, WebP or BMP as multimodal input.
+Images are sent in a separate user message after the tool result; base64 data
+is omitted from transcripts and compaction summaries.
+
+The current model must accept images. Catalog entries tagged `vision` enable
+this automatically; set `supports_vision = true` explicitly under `[llm]` for
+other models, or `false` to disable it. Use `/config set llm.supports_vision
+true` after switching to a vision model. Restart Axiomant after installing this
+version so the new tool is loaded.
+
 ## MCP servers
 
 Add servers under `[[mcp_servers]]` in the config (see

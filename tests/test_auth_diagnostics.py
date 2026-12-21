@@ -58,19 +58,20 @@ def test_trace_never_contains_full_secret(clean_env, monkeypatch):
     assert KEY_OAI not in blob
 
 
-def test_renderer_shows_masked_trace_and_mismatch_hint(clean_env, monkeypatch):
-    """The old broken scenario: generic key wins over the provider key."""
+def test_renderer_reports_missing_provider_key(clean_env, monkeypatch):
+    """A missing hosted-provider key must not silently use another provider's key."""
     monkeypatch.setenv("OPENAI_API_KEY", KEY_OAI)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     catalog.save_selected_id("mistralai/mistral-5-nano")
 
     cfg = load_config(None).llm
     out = render_auth_diagnostics(cfg)
-    assert "OPENROUTER_API_KEY" in out       # provider-typical var listed
-    assert "mismatch" in out                 # wrong key source flagged
-    assert KEY_OAI not in out                # never the full secret
+    assert "OPENROUTER_API_KEY" in out
+    assert "OPENROUTER_API_KEY is not set for this endpoint" in out
+    assert "mismatch" not in out
+    assert KEY_OAI not in out
     assert "openrouter.ai" in out
-    assert "<-- used" in out
+    assert "<-- used" not in out
 
 
 def test_renderer_local_endpoint_hint(clean_env):
