@@ -330,7 +330,10 @@ def test_transcript_long_thinking_uses_renderer_cap(tmp_path):
     chat = Chat(id="c", title="c", created_at=0, updated_at=0)
     chat.messages = [{"role": "assistant", "content": "answer", "thinking": "x" * 9000}]
     output = io.StringIO()
-    print_chat_transcript(Console(file=output, width=100), chat, AppConfig())
+    cfg = AppConfig()
+    cfg.ui.fold_thinking = False
+    print_chat_transcript(Console(file=output, width=100), chat, cfg)
+    assert output.getvalue().count("x") == 8000
     assert "answer" in output.getvalue()
 
 

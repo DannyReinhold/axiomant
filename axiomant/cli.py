@@ -65,7 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     def add(name: str, aliases=None, **kw):
         return sub.add_parser(name, aliases=aliases or (), parents=[common], **kw)
 
-    add("chat", help="interactive chat (default)")
+    chat = add("chat", help="interactive chat (default)")
+    for target in (parser, chat):
+        target.add_argument("--classic", action="store_true", default=argparse.SUPPRESS,
+                            help="use the scrollback interface for this session")
 
     ask = add("ask", help="one-shot: ask a question, print the answer, exit")
     ask.add_argument("prompt", nargs="+", help="question text")
@@ -126,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
 def _cmd_interactive(cfg: AppConfig, args) -> int:
     from .ui import InteractiveApp
 
+    if getattr(args, "classic", False):
+        cfg.ui.fullscreen = False
     app = InteractiveApp(cfg, args)
     return app.run(
         chat_ref=getattr(args, "chat", None),

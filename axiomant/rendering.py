@@ -131,6 +131,7 @@ class TurnRenderer:
         self._text_parts: list[str] = []
         self._done: list[Any] = []
         self._running: str | None = None
+        self._folded_tools = 0
         self._live: Live | None = None
         self.stats: dict[str, Any] = {}
 
@@ -158,8 +159,15 @@ class TurnRenderer:
         self._refresh()
 
     def tool_done(self, panel: Panel, ok: bool = True) -> None:
+        if ok and self.cfg.ui.fold_tools:
+            self._folded_tools += 1
+            label = self._running or str(panel.title or "tool").removeprefix("[ok] ")
+            summary = Text("OK  ", style="green", no_wrap=True, overflow="ellipsis")
+            summary.append(" ".join(label.split()), style="cyan")
+            self._done.append(summary)
+        else:
+            self._done.append(panel)
         self._running = None
-        self._done.append(panel)
         self._refresh()
 
     def notice(self, text: str) -> None:
@@ -174,7 +182,7 @@ class TurnRenderer:
         """Move the current thinking/text buffers into the done list."""
         if self._thinking and self.cfg.ui.show_thinking:
             panel = (
-                self._thinking_folded_panel(self._thinking)
+                self._thinking_folded_line(self._thinking)
                 if self.cfg.ui.fold_thinking or "".join(self._text_parts).strip()
                 else self._thinking_panel(self._thinking)
             )
@@ -197,6 +205,12 @@ class TurnRenderer:
     def flush(self) -> None:
         """Persist everything and stop (end of turn)."""
         self._stop_live()
+        if self._folded_tools:
+            noun = "tool" if self._folded_tools == 1 else "tools"
+            self._done.append(Text(
+                f"{self._folded_tools} {noun} folded  /history full", style="dim",
+            ))
+            self._folded_tools = 0
         self.commit()
         self._print_done()
         self._running = None
@@ -212,22 +226,11 @@ class TurnRenderer:
             expand=True,
         )
 
-    def _thinking_folded_panel(self, text: str) -> Panel:
-        """Compact persistent reasoning summary; full text stays in chat storage."""
-        hint = (
-            " Use /thinking on, then /history to inspect the full reasoning."
-            if self.cfg.store_thinking
-            else " Reasoning storage is disabled (options.store_thinking)."
-        )
-        return Panel(
-            Text(
-                f"{len(text):,} characters folded.{hint}",
-                style="dim italic",
-            ),
-            title="\U0001f9e0 thinking [dim]folded[/]",
-            border_style="bright_black",
-            title_align="left",
-            expand=True,
+    def _thinking_folded_line(self, text: str) -> Text:
+        hint = "/history full" if self.cfg.store_thinking else "not stored"
+        return Text(
+            f"\U0001f9e0 thinking  {len(text):,} characters folded  {hint}",
+            style="dim", no_wrap=True, overflow="ellipsis",
         )
 
     def _live_thinking_tail(self, text: str) -> str:
@@ -277,23 +280,13 @@ class TurnRenderer:
                 # Once the real answer starts, reasoning must not push it off
                 # screen. The setting also folds during reasoning-only rounds.
                 items.append(Text(
-                    f"... reasoning folded ({len(self._thinking):,} chars)",
+                    f"\U0001f9e0 reasoning folded ({len(self._thinking):,} chars)",
                     style="dim italic",
                 ))
             else:
                 items.append(self._thinking_panel(self._thinking, live=True))
         if text:
             items.append(self._answer_panel(text, streaming=True))
-        if self._running:
-            items.append(
-                Panel(
-                    Text(f"\u23f3 {self._running}", style="yellow"),
-                    title="\u2699 working",
-                    border_style="yellow",
-                    title_align="left",
-                    expand=True,
-                )
-            )
         items.append(self._status_strip())
         return Group(*items) if items else Group(Text(""))
 
@@ -306,13 +299,15 @@ class TurnRenderer:
 
     def _status_strip(self) -> Panel:
         if self._running:
-            state = f"\u2699 {self._running}"
+            state = "\u2699 " + " ".join(self._running.split())
         elif self._text_parts:
             state = "\u270d generating"
         elif self._thinking and self.cfg.ui.show_thinking:
             state = "\U0001f9e0 thinking (folded)" if self.cfg.ui.fold_thinking else "\U0001f9e0 thinking"
         else:
             state = "\u23f3 waiting"
+        if self._folded_tools:
+            state += f" | folded tools: {self._folded_tools}"
         return Panel(
             status_line(self.stats, state=state),
             border_style="bright_black",
@@ -322,7 +317,10 @@ class TurnRenderer:
 
     def _print_done(self) -> None:
         for item in self._done:
-            self.console.print(item)
+            if isinstance(item, Text) and item.no_wrap:
+                self.console.print(item, no_wrap=True, overflow="ellipsis")
+            else:
+                self.console.print(item)
         self._done = []
 
     def _stop_live(self) -> None:
