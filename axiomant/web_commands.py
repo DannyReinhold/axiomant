@@ -80,7 +80,8 @@ def command(ws, body):
     project = chat.project if chat else body.get('project', '')
     if project and project not in db.projects():
         raise ValueError('Unknown project')
-    if ws.turn and cmd not in ('/tools', '/chats', '/use', '/history', '/export'):
+    if ((key in ws.turns and cmd in ('/compact', '/topic')) or
+            (ws.turns and cmd in ('/thinking', '/system', '/context') and (arg or cmd == '/thinking'))):
         raise HTTPException(409, 'Wait for the current turn to finish')
     if cmd == '/tools':
         cfg = ws.turn_config(chat) if chat else cfg

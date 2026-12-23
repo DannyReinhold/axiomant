@@ -23,6 +23,7 @@ except ModuleNotFoundError:  # Python < 3.11
     import tomli as tomllib  # type: ignore
 
 APP_NAME = "axiomant"
+DEFAULT_TOOL_ROUNDS = 200
 
 
 def config_dir() -> Path:
@@ -59,7 +60,7 @@ class LLMConfig:
     system_prompt: str = ""
     extra_body: dict[str, Any] = field(default_factory=dict)
     request_timeout: float = 600.0
-    max_tool_rounds: int = 12
+    max_tool_rounds: int = DEFAULT_TOOL_ROUNDS
     supports_vision: bool | None = None
     supports_vision_explicit: bool = False
     # Diagnostics for auth errors: how the effective api_key was derived.
@@ -169,6 +170,7 @@ class AppConfig:
     topics_enabled: bool = True
     memory_enabled: bool = True
     mcp_disabled: bool = False
+    uploads_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "tmp" / "uploads")
     files_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "files")
     projects_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "projects")
 
@@ -241,7 +243,7 @@ def load_config(args: Any = None) -> AppConfig:
         system_prompt=str(llm_d.get("system_prompt", "")),
         extra_body=dict(llm_d.get("extra_body") or {}),
         request_timeout=float(llm_d.get("request_timeout", 600.0)),
-        max_tool_rounds=int(llm_d.get("max_tool_rounds", 12)),
+        max_tool_rounds=int(llm_d.get("max_tool_rounds", DEFAULT_TOOL_ROUNDS)),
         supports_vision=(bool(llm_d["supports_vision"]) if "supports_vision" in llm_d else None),
         supports_vision_explicit="supports_vision" in llm_d,
     )
@@ -527,7 +529,7 @@ temperature = 0.7
 # max_tokens = 4096
 # system_prompt = "You are a helpful assistant."
 # request_timeout = 600           # seconds
-# max_tool_rounds = 12            # tool-call rounds per user message
+# max_tool_rounds = 200            # tool-call rounds per user message
 # Provider-specific parameters merged into every request:
 # extra_body = { reasoning_effort = "high" }
 

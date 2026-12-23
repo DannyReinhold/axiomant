@@ -76,12 +76,12 @@ def test_resume_and_decide(workspace, monkeypatch, allow):
         assert state['active'] == key
         assert state['items'][-1]['text'] == 'checking'
         assert state['approval']['label'].endswith('pwd')
-        assert phone.post('/api', json={'prompt': 'another'}).status_code == 409
+        assert phone.post('/api', json={'id':key, 'prompt': 'another'}).status_code == 409
         assert phone.post('/api', json={'id': 'wrong', 'allow': True}).status_code == 409
         decision = {'id': state['approval']['id'], 'allow': allow}
         assert phone.post('/api', json=decision).status_code == 200
         assert phone.post('/api', json=decision).status_code == 409
-        workspace.worker.join(3)
+        workspace.wait(key, 3)
         assert calls == (['pwd'] if allow else [])
         state = phone.get(url).json()
         assert not state['active'] and not state['error']
@@ -109,6 +109,21 @@ def wait_until(predicate):
     pytest.fail('condition not met')
 
 
+def test_unread_tracks_completed_turns(workspace):
+    workspace.client = Answer()
+    key = workspace.start('', 'first')['id']
+    workspace.wait(key, 3)
+    first = workspace.state(key, '')['chats'][0]['unread']
+    assert first
+    workspace.start(key, 'second')
+    workspace.wait(key, 3)
+    workspace.action(dict(op='read', id=key, turn=first))
+    second = workspace.state('', '')['chats'][0]['unread']
+    assert second and second != first
+    workspace.action(dict(op='read', id=key, turn=second))
+    assert not workspace.state('', '')['chats'][0]['unread']
+
+
 def test_background_reminders(workspace):
     workspace.client = Answer()
     workspace.cfg.reminders.enabled = True
@@ -126,6 +141,17 @@ def test_background_reminders(workspace):
         messages = workspace.store.get(target.id).messages
         assert 'first' in messages[0]['content'] and messages[-1]['role'] == 'assistant'
     assert not workspace.dispatcher.thread.is_alive()
+    restarted = Workspace(workspace.cfg, Answer())
+    try:
+        state = restarted.state('', '')
+        assert all(chat['unread'] for chat in state['chats'])
+        first, second = sorted(state['alerts'], key=lambda a: a['preview'])
+        assert first['preview'] == 'first' and first['chat_id'] == target.id
+        restarted.action(dict(op='dismiss', id=target.id, turn=first['turn']))
+        assert restarted.state('', '')['alerts'] == [second]
+        assert all(c['unread'] for c in restarted.state(target.id, '')['chats'])
+    finally:
+        restarted.close()
 
 
 def test_busy_and_failed_reminder(workspace):
@@ -137,7 +163,7 @@ def test_busy_and_failed_reminder(workspace):
     with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
         chat = browser.post('/api', json={'prompt':'wait for approval'}).json()['id']
         wait_until(lambda: workspace.state(chat, '')['approval'])
-        reminder = workspace.dispatcher.store.add('event', time.time()-5)
+        reminder = workspace.dispatcher.store.add('event', time.time()-5, target_session_id=chat)
         workspace.dispatch()
         assert workspace.dispatcher.store.get(reminder.id).status == 'PENDING'
         workspace.client = Broken()
@@ -168,7 +194,7 @@ def test_controls(workspace, tmp_path, monkeypatch):
         assert workspace.cfg.llm.model == 'other'
         assert action('project', id='myproject', value=str(tmp_path)).status_code == 200
         key = browser.post('/api', json={'prompt':'hey','project':'myproject'}).json()['id']
-        workspace.worker.join(3)
+        workspace.wait(key, 3)
         assert workspace.store.get(key).project == 'myproject'
         result = browser.get('/api?id='+key).json()['items'][-1]['nodes']
         tags = [node[0] for node in result]
@@ -222,7 +248,7 @@ def test_web_commands_do_not_go_to_model(workspace, tmp_path):
         assert 'blue' in cmd('/memory show color', key).json()['text']
         assert cmd('/export md', key).json()['filename'].endswith('.md')
         assert cmd('/delete', key).json()['delete']  # confirmation only
-        assert not workspace.chat(key).messages and not workspace.worker
+        assert not workspace.chat(key).messages and not workspace.turns
 
 
 def test_mcp_permissions(workspace):
@@ -289,11 +315,11 @@ def test_mcp_live_registry_and_agent(workspace, monkeypatch):
         approval = workspace.state(key, '')['approval']
         assert approval['canTrustChat'] and approval['kind'] == 'mcp'
         assert browser.post('/api', json=dict(id=approval['id'], allow=True, scope='chat')).status_code == 200
-        workspace.worker.join(5)
+        workspace.wait(key, 5)
         assert calls == ['find'] and workspace.chat(key).messages[-1]['content'] == 'result'
         assert workspace.policy('mcp', key)['automatic'] and not workspace.policy('mcp')['automatic']
         assert browser.post('/api', json={'id':key, 'prompt':'again'}).status_code == 200
-        workspace.worker.join(5)
+        workspace.wait(key, 5)
         assert calls == ['find', 'find']
         assert change('disable').status_code == 200 and not workspace.mcp.tool_map
         args = SimpleNamespace(config=workspace.cfg.config_path)
@@ -334,7 +360,7 @@ def test_prompt_model_sticks_to_chat_not_workspace(workspace, monkeypatch):
         def send(**opts):
             result = browser.post('/api', json=dict(prompt='hello', **opts))
             assert result.status_code == 200, result.text
-            workspace.worker.join(3)
+            workspace.wait(result.json()['id'], 3)
             assert not workspace.errors
             return result.json()['id']
 
@@ -370,7 +396,7 @@ def test_prompt_model_sticks_to_chat_not_workspace(workspace, monkeypatch):
         assert client.get('/api?id='+a).json()['chatModel'] == 'alt'
         assert client.get('/api').json()['chatModel'] == 'test'
         assert client.post('/api', json={'id': a, 'prompt':'continue'}).status_code == 200
-        restarted.worker.join(3)
+        restarted.wait(a, 3)
         assert seen[-1][0] == 'alt'
 
 
@@ -423,9 +449,9 @@ def test_shell_policy_scope_and_persistence(workspace, monkeypatch):
         assert browser.post('/api', json=dict(id='stale', allow=True, scope='chat')).status_code == 409
         assert not workspace.policy('shell', a)['automatic']
         assert browser.post('/api', json=dict(id=approval['id'], allow=True, scope='chat')).status_code == 200
-        workspace.worker.join(3)
+        workspace.wait(a, 3)
         send(a)
-        workspace.worker.join(3)
+        workspace.wait(a, 3)
         assert calls == ['pwd', 'pwd']
         b = workspace.store.create().id
         assert not workspace.policy('shell', b)['automatic']
@@ -436,7 +462,7 @@ def test_shell_policy_scope_and_persistence(workspace, monkeypatch):
         assert policy('auto', '').status_code == 400
         assert policy('bad').status_code == 400
         send(b)
-        workspace.worker.join(3)
+        workspace.wait(b, 3)
         assert len(calls) == 3
         assert policy('ask').status_code == 200
     restarted = Workspace(workspace.cfg, Model())
@@ -457,7 +483,7 @@ def test_shell_auto_approval_server_locks_and_reminders(workspace):
         request = workspace.state(chat.id, '')['approval']
         assert not request['canTrustChat']
         assert browser.post('/api', json=dict(id=request['id'], allow=False)).status_code == 200
-        workspace.worker.join(3)
+        workspace.wait(chat.id, 3)
     for enabled in (True, False):
         workspace.cfg.shell.enabled = enabled
         workspace.cfg.reminders.enabled = False
@@ -492,3 +518,172 @@ def test_mcp_policy_scope_and_locks(workspace):
     restarted.store.delete(key)
     assert not restarted.policy('mcp', key)['automatic']
     restarted.close()
+
+
+def test_independent_parallel_approvals(workspace):
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        keys = [browser.post('/api', json={'prompt':str(i)}).json()['id'] for i in range(5)]
+        wait_until(lambda: all(workspace.state(key, '').get('approval') for key in keys))
+        for key in reversed(keys):
+            state = workspace.state(key, '')
+            assert state['active'] == key
+            assert browser.post('/api', json={'id':state['approval']['id'], 'allow':False}).is_success
+            workspace.wait(key, 3)
+            assert workspace.chat(key).messages[-1]['content'] == 'finished'
+
+
+def test_stop_is_scoped_to_one_turn(workspace):
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        a, b = [workspace.start('', text)['id'] for text in ('one', 'two')]
+        wait_until(lambda: all(workspace.state(k, '').get('approval') for k in (a, b)))
+        stop = dict(op='stop', id=a, turn=workspace.state(a, '')['turn'])
+        assert browser.post('/api', json=dict(stop, id=b)).status_code == 409
+        assert browser.post('/api', json=stop).is_success
+        workspace.wait(a, 2)
+        assert 'turn' not in workspace.state(a, '')
+        assert workspace.state(b, '')['approval']
+        workspace.start(a, 'next')
+        assert browser.post('/api', json=stop).status_code == 409
+        wait_until(lambda: workspace.state(a, '').get('approval'))
+
+
+def test_stop_preserves_partial_answer(workspace):
+    class Stream:
+        def stream_chat(self, messages, tools):
+            for _ in range(500):
+                yield 'content', 'partial '
+                time.sleep(.01)
+
+    workspace.client = Stream()
+    key = workspace.start('', 'hello')['id']
+    wait_until(lambda: workspace.state(key, '')['items'][-1]['role'] == 'assistant')
+    workspace.action(dict(op='stop', id=key, turn=workspace.state(key, '')['turn']))
+    workspace.wait(key, 2)
+    last = workspace.chat(key).messages[-1]
+    assert last['interrupted'] and last['content'].startswith('partial')
+    assert workspace.errors[key] == 'Stopped by user'
+
+
+def test_web_attachments(workspace, tmp_path, monkeypatch):
+    from axiomant import uploads
+    workspace.cfg.uploads_dir = tmp_path / 'uploads'
+    seen = []
+
+    class Vision:
+        def stream_chat(self, messages, tools):
+            seen.append(messages[-1]['content'])
+            yield 'content', 'ok'
+            yield 'done', 'stop'
+
+    workspace.client = Vision()
+    with TestClient(create_app(workspace, TOKEN)) as browser:
+        assert browser.post('/upload', content=b'file').status_code == 401
+        browser.headers.update(AUTH)
+        image = browser.post('/upload?name=clipboard.png', content=b'\x89PNG\r\n\x1a\nexample').json()['name']
+        file = browser.post('/upload?name=../../log.txt', content=b'notes').json()['name']
+        path = workspace.cfg.uploads_dir / file
+        assert path.parent == workspace.cfg.uploads_dir and path.read_bytes() == b'notes'
+        body = dict(prompt='check', attachments=[image, file])
+        assert browser.post('/api', json=body).status_code == 400
+        workspace.cfg.llm.supports_vision = True
+        assert browser.post('/api', json=dict(body, attachments=['../secret'])).status_code == 400
+        key = browser.post('/api', json=body).json()['id']
+        workspace.wait(key, 3)
+        assert str(path) in seen[0][0]['text']
+        assert seen[0][1]['image_url']['url'].startswith('data:image/png;base64,')
+        assert 'base64' not in str(workspace.chat(key).messages)
+        monkeypatch.setattr(uploads, 'MAX_BYTES', 3)
+        assert browser.post('/upload', content=b'1234').status_code == 413
+        assert browser.post('/api', json=body).status_code == 400
+
+
+def test_upload_cleanup(tmp_path):
+    import os
+    from axiomant import uploads
+    expired = tmp_path / uploads.save(tmp_path, 'old.txt', b'x')
+    fresh = tmp_path / uploads.save(tmp_path, 'new.txt', b'y')
+    other = tmp_path / 'other.txt'
+    other.write_text('keep')
+    for path in (expired, other):
+        os.utime(path, (1, 1))
+    uploads.cleanup(tmp_path)
+    assert not expired.exists() and fresh.exists() and other.exists()
+
+
+@pytest.mark.parametrize('final', ['answer', 'extra_tool', 'empty', 'error'])
+def test_tool_limit_finishes_in_saved_web_history(workspace, monkeypatch, final):
+    from axiomant.llm import LLMError
+    requests = []
+    commands = []
+
+    class Limited:
+        def stream_chat(self, messages, tools):
+            requests.append(bool(tools))
+            if tools or final == 'extra_tool':
+                yield 'tool_calls', [{'id': 'call', 'function': {
+                    'name': shell_tool.tool_name(''), 'arguments': '{"command":"pwd"}'}}]
+            elif final == 'answer':
+                assert messages[-1]['role'] == 'tool' and 'result' in messages[-1]['content']
+                yield 'content', 'Final answer'
+            elif final == 'error':
+                raise LLMError('provider failure')
+            yield 'done', 'stop'
+
+    def shell(command, **kwargs):
+        commands.append(command)
+        return dict(ok=True, command=command, returncode=0, duration=1, stdout='result')
+
+    monkeypatch.setattr(shell_tool, 'run_shell', shell)
+    workspace.cfg.llm.max_tool_rounds = 1
+    workspace.store.db.set_web_tool_policy('shell', '', 'auto')
+    workspace.client = Limited()
+    key = workspace.start('', 'check')['id']
+    workspace.wait(key, 3)
+    assert requests == [True, False] and commands == ['pwd']
+    state = workspace.state(key, '')
+    assert not state['active']
+    assert state['items'][-1]['role'] == 'notice'
+    assert state['roundLimit']['limit'] == 1
+    last = state['items'][-2]
+    assert last['role'] == 'assistant'
+    assert last['text'] == workspace.chat(key).messages[-1]['content']
+    if final == 'answer':
+        assert last['text'] == 'Final answer'
+    else:
+        assert 'Tool round limit (1)' in last['text']
+
+
+def test_round_limit_setting(workspace):
+    from types import SimpleNamespace
+    from axiomant.config import load_config
+    args = SimpleNamespace(config=workspace.cfg.config_path)
+    assert load_config(args).llm.max_tool_rounds == workspace.cfg.llm.max_tool_rounds == 200
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        setting = dict(op='setting', id='llm.max_tool_rounds')
+        assert browser.post('/api', json=dict(setting, value='0')).status_code == 400
+        assert browser.post('/api', json=dict(setting, value='75')).is_success
+        settings = browser.get('/api?controls').json()['settings']
+        assert next(s for s in settings if s['key'] == setting['id'])['value'] == 75
+        assert load_config(args).llm.max_tool_rounds == 75
+
+
+@pytest.mark.parametrize('decision', ['finish_rounds', 'continue_rounds'])
+def test_round_decision_after_restart(workspace, decision):
+    workspace.cfg.llm.max_tool_rounds = 1
+    key = workspace.start('', 'start')['id']
+    wait_until(lambda: workspace.state(key, '').get('approval'))
+    workspace.action(dict(id=workspace.state(key, '')['approval']['id'], allow=False))
+    workspace.wait(key, 3)
+    state = workspace.state(key, '')
+    assert state['roundLimit']['limit'] == 1
+    restarted = Workspace(workspace.cfg, Answer())
+    with TestClient(create_app(restarted, TOKEN), headers=AUTH) as browser:
+        url = '/api?id=' + key
+        assert browser.get(url).json()['roundLimit'] == state['roundLimit']
+        body = dict(op=decision, id=key, revision=state['roundLimit']['revision'])
+        assert browser.post('/api', json=body).is_success
+        restarted.wait(key, 3)
+        assert browser.post('/api', json=body).status_code == 409
+        assert 'roundLimit' not in browser.get(url).json()
+        messages = restarted.chat(key).messages
+        assert sum(m['role'] == 'user' for m in messages) == (2 if decision == 'continue_rounds' else 1)

@@ -27,19 +27,159 @@ function element(tag, text, cls = '') {
   return node;
 }
 
+let currentOnly = false, alerts = [];
 function sidebar() {
-  const filter = $('search').value.toLowerCase();
-  $('chats').replaceChildren(...chats.filter(c => c.project === project && c.title.toLowerCase().includes(filter)).map(c => {
-    const button = element('button', c.title, c.id === id ? 'selected' : '');
-    button.onclick = () => select(c.id);
-    return button;
-  }));
+  const filter = $('search').value.trim().toLowerCase();
+  const unread = chats.filter(c => c.unread).length;
+  $('allChats').textContent = unread ? `All projects (${unread})` : 'All projects';
+  $('allChats').setAttribute('aria-pressed', !currentOnly);
+  $('projectChats').setAttribute('aria-pressed', currentOnly);
+  $('menu').textContent = unread ? `☰ ${unread}` : '☰';
+  document.title = (alerts.length ? `🔔 ${alerts.length} · ` : '') + (unread ? `(${unread}) ` : '') + 'Axiomant';
+  const visible = chats.filter(c => (!currentOnly || c.project === project) &&
+    `${c.project || 'No project'} ${c.title}`.toLowerCase().includes(filter));
+  const list = $('chats');
+  list.replaceChildren();
+  for (const pending of [true, false]) {
+    const group = visible.filter(c => !!c.unread === pending);
+    if (!group.length) continue;
+    list.append(element('small', pending ? `UNREAD · ${group.length}` : 'RECENT CHATS'));
+    for (const c of group) {
+      const row = button('', () => select(c.id), c.id === id ? 'selected' : '');
+      row.classList.toggle('unread', pending);
+      row.title = c.title;
+      const label = c.project || 'No project';
+      row.append(element('span', c.running ? `${c.running} · ${label}` : label), document.createTextNode(c.title));
+      list.append(row);
+    }
+  }
 }
+$('allChats').onclick = () => { currentOnly = false; sidebar(); };
+$('projectChats').onclick = () => { currentOnly = true; sidebar(); };
+
+function showAlerts(next) {
+  if (JSON.stringify(next) === JSON.stringify(alerts)) return;
+  alerts = next;
+  $('alerts').replaceChildren(...alerts.map(a => {
+    const toast = element('article', '', a.failed ? 'failed' : '');
+    const dismiss = async () => {
+      try {
+        await api('', {op:'dismiss', id:a.chat_id, turn:a.turn});
+        showAlerts(alerts.filter(item => item.turn !== a.turn));
+      } catch (err) { $('error').textContent = err.message; }
+    };
+    const close = button('×', dismiss);
+    close.setAttribute('aria-label', 'Dismiss reminder');
+    toast.append(close, element('strong', a.failed ? '⚠ Reminder failed' : '🔔 Reminder'),
+      element('div', a.preview), button('Open chat →', () => {
+        if (posting) return;
+        select(a.chat_id);
+        dismiss();
+      }));
+    return toast;
+  }));
+  sidebar();
+}
+
+const reading = new Set();
+async function markVisibleRead() {
+  const chat = chats.find(c => c.id === id), scroll = $('scroll');
+  if (!chat?.unread || !version || reading.has(chat.unread) || !document.hasFocus() || document.hidden ||
+      document.querySelector('dialog[open]') || document.body.classList.contains('drawer') ||
+      scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 100) return;
+  const turn = chat.unread;
+  reading.add(turn);
+  try {
+    await api('', {op:'read', id:chat.id, turn});
+    const latest = chats.find(c => c.id === chat.id);
+    if (latest?.unread === turn) {
+      latest.unread = null;
+      sidebar();
+    }
+  } catch (err) { $('error').textContent = err.message; }
+  finally { reading.delete(turn); }
+}
+$('scroll').addEventListener('scroll', markVisibleRead);
+window.addEventListener('focus', markVisibleRead);
+$('panel').addEventListener('close', markVisibleRead);
 
 const picker = $('promptModel');
 let catalog = null, pendingModel = '', defaultModel = '', chatModel = '';
 
+const fileDrafts = new Map();
+const attachments = () => fileDrafts.get(draftKey()) || [];
+let defaultVision = false;
+function attachmentIssue(files) {
+  if (!files.length) return '';
+  if (files.length > 5 || files.reduce((sum, f) => sum + f.size, 0) > 20 * 1024 * 1024)
+    return 'Up to 5 files, 20 MiB total.';
+  if (files.some(f => !f.size)) return 'Cannot attach empty files.';
+  const model = catalog?.find(m => m.id === picker.value);
+  if (model && model.output !== 'text') return 'Choose a chat model for attachments.';
+  const vision = picker.value === defaultModel ? defaultVision : model?.inputs.includes('image');
+  if (files.some(f => /^image\/(png|jpeg|gif|webp|bmp)$/.test(f.type)) && !vision) return 'Choose a model with image input.';
+  return '';
+}
+function showAttachments() {
+  const files = attachments();
+  $('prompt').required = !files.length;
+  const tray = $('attachments');
+  tray.querySelectorAll('img').forEach(img => URL.revokeObjectURL(img.src));
+  tray.replaceChildren(...files.map((file, index) => {
+    const chip = button('', () => {
+      if (posting) return;
+      files.splice(index, 1);
+      showAttachments();
+    });
+    chip.title = 'Remove ' + file.name;
+    chip.setAttribute('aria-label', chip.title);
+    if (file.type.startsWith('image/')) {
+      const img = element('img', '');
+      img.alt = '';
+      img.src = URL.createObjectURL(file);
+      chip.append(img);
+    }
+    chip.append(element('span', file.name), ' ×');
+    return chip;
+  }));
+  $('fileStatus').textContent = attachmentIssue(files) || (files.length ? 'Temporary upload · 24 h' : '');
+}
+function attach(files) {
+  if (posting || !files.length) return;
+  const next = [...attachments(), ...files];
+  if (next.length > 5 || next.reduce((sum, f) => sum + f.size, 0) > 20 * 1024 * 1024 || files.some(f => !f.size)) {
+    $('fileStatus').textContent = attachmentIssue(next);
+    return;
+  }
+  fileDrafts.set(draftKey(), next);
+  showAttachments();
+  $('prompt').focus();
+}
+$('attach').onclick = () => { if (!posting) $('files').click(); };
+$('files').onchange = e => { attach([...e.target.files]); e.target.value = ''; };
+$('prompt').onpaste = e => {
+  const files = [...e.clipboardData.files];
+  if (!files.length) return;
+  e.preventDefault();
+  attach(files);
+};
+async function uploadAttachments(files) {
+  const names = [];
+  for (const file of files) {
+    $('fileStatus').textContent = `Uploading ${names.length + 1}/${files.length}…`;
+    const response = await fetch('/upload?' + new URLSearchParams({name:file.name}), {
+      method:'POST', headers:{Authorization:'Bearer ' + token}, body:file,
+      redirect:'error', signal:AbortSignal.timeout(120000)
+    });
+    if (!response.ok) throw new Error(await response.text());
+    names.push((await response.json()).name);
+  }
+  $('fileStatus').textContent = 'Sending…';
+  return names;
+}
+
 function modelHint() {
+  showAttachments();
   const spec = catalog?.find(m => m.id === picker.value);
   const kind = spec?.output || 'text';
   updateMediaButton(spec);
@@ -90,6 +230,10 @@ function select(next, scope = project) {
   $('edit').hidden = !next;
   $('shellAuto').hidden = $('mcpAuto').hidden = true;
   id = next;
+  showAttachments();
+  activeTurn = null;
+  stopping = false;
+  updateSend();
   pendingModel = chatModel = '';
   picker.disabled = true;
   $('mediaOptions').hidden = true;
@@ -97,7 +241,7 @@ function select(next, scope = project) {
   $('suggestions').hidden = true;
   document.body.classList.remove('drawer');
   $('welcome').hidden = !!id;
-  $('review').hidden = $('activity').hidden = $('send').disabled = true;
+  $('roundLimit').hidden = $('review').hidden = $('activity').hidden = $('send').disabled = true;
   $('messages').replaceChildren();
   $('title').textContent = id ? 'Loading…' : 'New chat';
   version = '';
@@ -206,6 +350,7 @@ function render(data) {
   $('project').value = project;
   $('project').title = projects[project] || 'Default working directory';
 
+  defaultVision = data.vision;
   $('model').textContent = `Default: ${data.model}`;
   if (data.models || defaultModel !== data.model || chatModel !== data.chatModel || picker.disabled) {
     if (data.models) catalog = data.models;
@@ -218,14 +363,26 @@ function render(data) {
     sidebar();
     $('title').textContent = chats.find(c => c.id === id)?.title || 'New chat';
   }
-  activeTurn = !!data.active;
+  activeTurn = data.turn || null;
+  stopping = !!data.stopping;
   updateSend();
   $('error').textContent = data.error || '';
   $('activity').hidden = !data.active;
   $('activity').textContent = data.active === id ? '●  ' + data.status + '…' : '●  View running chat →';
-  $('activity').onclick = () => select(data.active);
+  $('activity').onclick = () => { if (!activeTurn) select(data.active); };
   $('shellAuto').hidden = !data.shell.automatic;
   $('mcpAuto').hidden = !data.mcpPolicy.automatic;
+  // Unchanged polls omit the transcript and its associated decision.
+  if (data.items || activeTurn || !id) {
+    $('roundLimit').hidden = !data.roundLimit;
+    if (data.roundLimit) {
+      const {limit, revision} = data.roundLimit;
+      $('roundQuestion').textContent = `Tool round limit reached (${limit}). Continue working?`;
+      $('finishRounds').onclick = () => post({op:'finish_rounds', id, revision});
+      $('continueRounds').onclick = () => post({op:'continue_rounds', id, revision});
+    }
+  }
+  if (!$('roundLimit').hidden) $('continueRounds').textContent = `Continue · up to ${data.nextRounds} more`;
   $('review').hidden = !data.approval;
   if (data.approval) {
     $('command').textContent = data.approval.label.replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,
@@ -263,11 +420,13 @@ async function refresh() {
     const data = await api('?' + query);
     if (generation !== current) return;
     render(data);
+    showAlerts(data.alerts);
     if ($('gate').open) {
       $('gate').close();
       $('token').value = '';
       if (data.active) return select(data.active);
     }
+    markVisibleRead();
     timer = setTimeout(refresh, data.active ? 500 : 5000);
   } catch (err) {
     if (generation !== current) return;
@@ -287,9 +446,11 @@ async function post(body) {
   generation++;
   $('prompt').readOnly = picker.disabled = $('mediaOptions').disabled = true;
   try {
+    if (body.prompt && attachments().length) body.attachments = await uploadAttachments(attachments());
     const result = await api('', body);
     posting = false;
     if (body.prompt) {
+      fileDrafts.delete(draftKey());
       if (!id) {
         if (body.options) settingsByChat.set(settingsKey(body.model, result.id), body.options);
         settingsByChat.delete(settingsKey(body.model));
@@ -302,6 +463,7 @@ async function post(body) {
     }
   } catch (err) {
     posting = picker.disabled = $('send').disabled = false;
+    showAttachments();
     $('error').textContent = err.message;
     timer = setTimeout(refresh, 4000);
   } finally {
@@ -318,10 +480,12 @@ $('login').onsubmit = e => {
 };
 $('compose').onsubmit = e => {
   e.preventDefault();
-  const prompt = $('prompt').value.trim();
+  const prompt = $('prompt').value.trim() || (attachments().length ? 'Please examine the attachments.' : '');
   if (!prompt || posting) return;
   if (prompt.startsWith('/') && !prompt.startsWith('//')) return runCommand(prompt);
-  if (!$('send').disabled && !picker.disabled) {
+  if (!activeTurn && !$('send').disabled && !picker.disabled) {
+    const issue = attachmentIssue(attachments());
+    if (issue) { $('fileStatus').textContent = issue; return; }
     post({id, prompt:prompt.startsWith('//') ? prompt.slice(1) : prompt, project, model:picker.value,
           options:settingsByChat.get(settingsKey(picker.value))});
   }
@@ -490,11 +654,19 @@ $('model').onclick = () => openPanel('Global default model', info => {
 });
 $('settings').onclick = () => openPanel('Settings', info => {
   approvalSettings(info);
-  const keys = choose(info.settings.map(s => [s.key, s.key]));
+  const rounds = info.settings.find(s => s.key === 'llm.max_tool_rounds');
+  const limit = input('number', '200', rounds.value);
+  limit.min = 1;
+  form('Save tool round limit', () => {
+    manage({op:'setting', id:rounds.key, value:limit.value}, () => {});
+  }, field('Tool rounds per message', limit),
+    element('small', 'Default: 200. At the limit, Axiomant reports progress and asks before continuing.'));
+  const settings = info.settings.filter(s => s !== rounds);
+  const keys = choose(settings.map(s => [s.key, s.key]));
   const description = element('small', ''), editor = element('div', '');
   let control;
   keys.onchange = () => {
-    const spec = info.settings[keys.selectedIndex];
+    const spec = settings[keys.selectedIndex];
     description.textContent = spec.help;
     control = spec.kind === 'bool' ? choose([['Enabled','true'],['Disabled','false']]) :
       spec.kind === 'str' ? element('textarea','') : input('number', 'Enter a number');
@@ -505,7 +677,7 @@ $('settings').onclick = () => openPanel('Settings', info => {
   };
   keys.onchange();
   form('Save to server config', () => {
-    const entry = info.settings[keys.selectedIndex], value = control.value;
+    const entry = settings[keys.selectedIndex], value = control.value;
     manage({op:'setting', id:entry.key, value}, () => { entry.value = value; });
   }, field('Setting', keys), description, editor);
   fields.append(element('small', 'Applies immediately. Credentials, endpoints, tool permissions and service startup options are managed on the server.'));
@@ -552,10 +724,20 @@ const commands = {
   clear:'Clear view without deleting history', quit:'Lock this browser tab'
 };
 const suggestions = $('suggestions'), composer = $('prompt');
-let activeTurn = false, highlighted = -1;
+let activeTurn = null, stopping = false, highlighted = -1;
 function updateSend() {
-  $('send').disabled = posting || (activeTurn && !/^\s*\/(?!\/)/.test(composer.value));
+  const send = $('send');
+  send.type = activeTurn ? 'button' : 'submit';
+  send.disabled = posting || stopping;
+  send.textContent = activeTurn ? '■' : '↑';
+  send.title = stopping ? 'Stopping…' : activeTurn ? 'Stop response' : 'Send message';
+  send.setAttribute('aria-label', send.title);
 }
+$('send').onclick = event => {
+  if (!activeTurn) return;
+  event.preventDefault();
+  post({op:'stop', id, turn:activeTurn});
+};
 function fillCommand(name) {
   composer.value = '/' + name + ' ';
   suggestions.hidden = true;

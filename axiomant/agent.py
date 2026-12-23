@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import cancellation
+
 import datetime
 import json
 import os
@@ -125,6 +127,7 @@ class Agent:
         self._reminder_lease_stop: threading.Event | None = None
         self.reminder_lease: tuple[object, object] | None = None
         self._pending_images: list[dict] = []
+        self.input_images = []
 
     # ------------------------------------------------------------------ tools
 
@@ -191,6 +194,7 @@ class Agent:
         self._renderer = renderer
         self._always_approve = False
         try:
+            cancellation.check()
             self._run_turn(user_text)
         finally:
             if self.store is not None and self.chat is not None:
@@ -253,8 +257,20 @@ class Agent:
             system_prompt=system_prompt,
         )
 
-        api_messages: list[dict] = [{"role": "system", "content": system_prompt}]
-        api_messages.extend(messages_for_api(chat.messages))
+        # Only send uploaded image bytes for this turn, never persist them in SQLite.
+        images = [screenshot_tool.load_screenshot(str(path))['content'][1] for path in self.input_images]
+        self.input_images = []
+
+        def request_history():
+            history = messages_for_api(chat.messages)
+            if images:
+                for msg in reversed(history):
+                    if msg['role'] == 'user' and msg['content'] == user_text:
+                        msg['content'] = [dict(type='text', text=user_text), *images]
+                        break
+            return [{"role": "system", "content": system_prompt}, *history]
+
+        api_messages = request_history()
         tools = self.tools()
         max_rounds = max(1, self.cfg.llm.max_tool_rounds)
 
@@ -265,7 +281,19 @@ class Agent:
         renderer.set_stats(stats)
         cpt = max(0.5, float(self.cfg.compaction.chars_per_token or 4.0))
 
-        for _round in range(max_rounds):
+        # The last tool result still needs a model response. Give it exactly
+        # one answer-only request; do not persist the instruction in history.
+        for _round in range(max_rounds + 1):
+            final_only = _round == max_rounds
+            if final_only:
+                tools = []
+                stats['rounds'] = max_rounds + 1
+                renderer.notice('Tool round limit reached; preparing final answer.')
+                api_messages[0] = dict(role='system', content=system_prompt + (
+                    '\nThe tool round limit has been reached. Do not request further tools. '
+                    'Answer the user now in their language using the results so far. '
+                    'Clearly distinguish completed work from anything unfinished or unverified.'
+                ))
             thinking_parts: list[str] = []
             text_parts: list[str] = []
             tool_calls: list[dict] = []
@@ -281,7 +309,9 @@ class Agent:
             t_stream = stats["t0"]
             n_chars = 0
             try:
+                cancellation.check()
                 for kind, payload in self.client.stream_chat(api_messages, tools or None):
+                    cancellation.check()
                     if kind == "ttft":
                         stats["ttft"] = payload
                         renderer.set_stats(stats)
@@ -318,10 +348,15 @@ class Agent:
                         tool_calls = payload
                     elif kind == "done":
                         finish_reason = payload
+                cancellation.check()
             except KeyboardInterrupt:
                 self._save_partial(chat, thinking_parts, text_parts)
                 raise
             except LLMError as exc:
+                if final_only:
+                    self._save_partial(chat, thinking_parts, text_parts)
+                    self._record_round_limit(chat, renderer, max_rounds)
+                    raise
                 message = str(exc).lower()
                 if not self._overflow_handled and is_context_overflow(message):
                     # The endpoint says the prompt no longer fits: compact and retry once.
@@ -330,8 +365,7 @@ class Agent:
                     if compact_history(self.cfg, chat, self.client):
                         self.store.save(chat)
                         self._last_prompt_tokens = None
-                        api_messages = [{"role": "system", "content": system_prompt}]
-                        api_messages.extend(messages_for_api(chat.messages))
+                        api_messages = request_history()
                         renderer.notice("[compaction] history compacted - retrying")
                         continue
                     renderer.notice("[compaction] compaction could not shrink the history")
@@ -375,6 +409,9 @@ class Agent:
                     stats["tok_est"] = False
             renderer.set_stats(stats)
 
+            if final_only and (tool_calls or not ''.join(text_parts).strip()):
+                self._record_round_limit(chat, renderer, max_rounds)
+                return
             if not tool_calls:
                 message: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts) or None}
                 if finish_reason and finish_reason != "stop":
@@ -383,6 +420,8 @@ class Agent:
                 if thinking_parts and self.cfg.store_thinking:
                     message["thinking"] = "".join(thinking_parts)
                 message["model"] = chat.model
+                if final_only:
+                    message['round_limit'] = max_rounds
                 chat.messages.append(message)
                 return
 
@@ -420,10 +459,11 @@ class Agent:
             # assistant tool-call message plus its tool results.
             since_request: list[dict] = [assistant_message]
             t_tools0 = time.monotonic()
-            for call in tool_calls:
+            for index, call in enumerate(tool_calls):
                 name = call["function"]["name"]
                 raw_args = call["function"].get("arguments") or "{}"
                 try:
+                    cancellation.check()
                     result_text, result, ok = self._execute_tool(name, raw_args)
                 except KeyboardInterrupt:
                     result_text = "ERROR: tool execution was interrupted."
@@ -451,6 +491,11 @@ class Agent:
                 t_tools0 = time.monotonic()
                 renderer.set_stats(stats)
                 if interrupted:
+                    # Every tool call needs a matching result before a follow-up.
+                    for skipped in tool_calls[index + 1:]:
+                        chat.messages.append(dict(role='tool', tool_call_id=skipped['id'],
+                                                  content='Not executed: turn interrupted.', tool_ok=False))
+                    cancellation.check()
                     raise KeyboardInterrupt
 
             if self._pending_images:
@@ -476,12 +521,15 @@ class Agent:
                 chat, renderer, last_prompt_tokens=last_prompt,
                 system_prompt=system_prompt,
             ):
-                api_messages = [{"role": "system", "content": system_prompt}]
-                api_messages.extend(messages_for_api(chat.messages))
-        else:
-            renderer.notice(f"⚠ stopped after {max_rounds} tool rounds")
+                api_messages = request_history()
 
-        self.store.save(chat)
+    @staticmethod
+    def _record_round_limit(chat, renderer, limit):
+        # Live notices disappear when the web UI switches to saved history.
+        text = (f'Tool round limit ({limit}) reached. No final answer was available. '
+                'The task may be incomplete. Ask me to continue from the last result.')
+        chat.messages.append(dict(role='assistant', content=text, model=chat.model, interrupted=True, round_limit=limit))
+        renderer.notice(text)
 
     def _compact_if_needed(
         self, chat: Chat, renderer, last_prompt_tokens: int | None = None,

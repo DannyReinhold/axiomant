@@ -1,12 +1,13 @@
 """Single-owner web adapter. The worker outlives individual HTTP connections."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import secrets
 import threading
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +19,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from . import cancellation, uploads
 from .agent import Agent
 from . import media, media_options, media_presets
 from .dispatcher import ReminderDispatcher
@@ -55,6 +57,8 @@ def transcript(chat, thinking):
             if role == 'assistant' and media.valid_name(msg.get('media')):
                 item['media'] = msg['media']
             items.append(item)
+        if msg.get('round_limit'):
+            items.append(dict(role='notice', text=f"Tool round limit reached ({msg['round_limit']})."))
     return items
 
 
@@ -69,27 +73,33 @@ class LiveTurn:
         self.condition = threading.Condition()
         self.pending = None
         self.answer = None
-        self.stopping = False
+        self.cancel = threading.Event()
         self.status = "Working"
         self.version = 0
 
+    def stop(self):
+        with self.condition:
+            self.cancel.set()
+            self.condition.notify_all()
+
     def confirm(self, label, *, kind=None, db=None):
         with self.condition:
-            if self.stopping:
-                return "no"
+            if self.cancel.is_set():
+                raise cancellation.Stopped
             if db and db.web_tool_policy(kind, self.chat_id)['automatic']:
                 return "yes"
             self.pending = dict(id=secrets.token_hex(16), label=label, kind=kind, canTrustChat=db is not None)
             self.answer = None
             self.version += 1
-            self.condition.wait_for(lambda: self.answer or self.stopping, timeout=120)
+            self.condition.wait_for(lambda: self.answer or self.cancel.is_set(), timeout=120)
             self.pending = None
             self.version += 1
+            cancellation.check()
             return self.answer or "no"
 
     def decide(self, key, allow, *, remember_db=None):
         with self.condition:
-            if not self.pending or self.pending["id"] != key or self.answer:
+            if self.cancel.is_set() or not self.pending or self.pending["id"] != key or self.answer:
                 raise HTTPException(409, "Approval expired or already answered")
             if remember_db is not None:
                 if not allow or not self.pending['canTrustChat']:
@@ -155,7 +165,8 @@ class Workspace:
         self.mcp = mcp
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()
-        self.turn = self.worker = None
+        self.turns: dict[str, LiveTurn] = {}
+        self.closing = False
         self.errors = {}
 
     def policy(self, kind, key=''):
@@ -177,8 +188,8 @@ class Workspace:
 
     def dispatch(self):
         with self.lock:
-            if not self.turn and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
-                self.dispatcher.dispatch_one(self.store, self.cfg.llm.model, self.launch)
+            if not self.closing and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
+                self.dispatcher.dispatch_one(self.store, self.cfg.llm.model, self.launch, busy=set(self.turns))
 
     def turn_config(self, chat, model=None):
         # An empty draft has no previously used model. Never change the global
@@ -213,32 +224,45 @@ class Workspace:
         finally:
             self.preview_lock.release()
 
-    def launch(self, chat, prompt, reminder=None, *, model=None, options=None):
+    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None):
+        if self.closing:
+            raise HTTPException(503, "Workspace shutting down")
+        if chat.id in self.turns:
+            raise HTTPException(409, "This chat is already running")
         cfg = self.turn_config(chat, model)
         spec = media.generator(cfg)
         if options is not None:
             custom = media_options.with_options(spec, options)
             if custom is not spec:
                 cfg = replace(cfg, selected=custom, catalog=[custom if m is spec else m for m in cfg.catalog])
+        images = []
+        if attachments is not None:
+            if spec:
+                raise ValueError('Attachments require a chat model')
+            files, images = uploads.resolve(cfg.uploads_dir, attachments, cfg.llm.supports_vision)
+            if files:
+                prompt += '\n\nTemporary server files (24h):\n' + '\n'.join(map(str, files))
+            if images:
+                prompt += '\n\n' + '\n'.join('[Image: ' + path.name[36:] + ']' for path in images)
         if not chat.revision:
             chat.model = cfg.llm.model
             self.store.save(chat)
         self.errors.pop(chat.id, None)
-        self.turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
+        turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
+        turn.images = images
         if spec:
-            self.turn.status = "Generating " + spec.output
-        self.worker = threading.Thread(target=self.run, args=(chat, prompt, self.turn, reminder, cfg))
+            turn.status = "Generating " + spec.output
+        turn.worker = threading.Thread(target=self.run, args=(chat, prompt, turn, reminder, cfg))
+        self.turns[chat.id] = turn
         try:
-            self.worker.start()
+            turn.worker.start()
         except Exception:
-            self.turn = self.worker = None
+            del self.turns[chat.id]
             raise
         return dict(id=chat.id)
 
-    def start(self, key, prompt, project='', model=None, options=None):
+    def start(self, key, prompt, project='', model=None, options=None, attachments=None):
         with self.lock:
-            if self.turn:
-                raise HTTPException(409, "Another turn is running")
             if key:
                 chat = self.chat(key)
             else:
@@ -248,11 +272,13 @@ class Workspace:
                     self.store.db.project_directory(project)
                 chat = self.store.draft(self.cfg.llm.model)
                 chat.title, chat.project = prompt[:48], project
-            return self.launch(chat, prompt, model=model, options=options)
+            return self.launch(chat, prompt, model=model, options=options, attachments=attachments)
 
     def run(self, chat, prompt, turn, reminder, cfg):
         error = None
+        token = cancellation.current.set(turn.cancel)
         try:
+            cancellation.check()
             with self.client_for(cfg) as client:
                 agent = Agent(cfg, self.store, client, mcp=self.mcp, confirm_fn=turn.confirm,
                               detailed_review=True, reminder_store=self.dispatcher.store)
@@ -260,14 +286,18 @@ class Workspace:
                     agent.reminder_lease = (reminder, self.dispatcher.store)
                 else:
                     agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
+                agent.input_images = turn.images
                 agent.chat = chat
                 agent.run(prompt, turn)
+        except cancellation.Stopped:
+            error = "Stopped by user"
         except media.MediaError as exc:
             error = str(exc)
         except Exception as exc:
             logging.exception("Web turn failed")
             error = f"{type(exc).__name__}: turn failed. Check the server log."
         finally:
+            cancellation.current.reset(token)
             if reminder:
                 try:
                     self.dispatcher.store.complete(reminder, error=error or '', session_id=chat.id)
@@ -276,19 +306,40 @@ class Workspace:
             with self.lock:
                 if error:
                     self.errors[chat.id] = error
-                self.turn = None
+                try:
+                    if reminder or not turn.cancel.is_set():
+                        self.notify(turn, reminder, error)
+                except Exception:
+                    logging.exception("Failed to record web notification for %s", chat.id)
+                del self.turns[chat.id]
                 self.dispatcher.wake.set()
+
+    def notify(self, turn, reminder, error):
+        # Track completed turns, not revisions (also changed by tools and renames).
+        with self.store.db.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO web_unread(chat_id,turn) VALUES (?,?)",
+                       (turn.chat_id, turn.prefix))
+            if reminder:
+                db.execute("INSERT INTO web_alerts(turn,chat_id,preview,failed) VALUES (?,?,?,?)",
+                           (turn.prefix, turn.chat_id, reminder.prompt[:240], bool(error)))
+
+    def wait(self, key, timeout=None):
+        with self.lock:
+            turn = self.turns.get(key)
+        if turn:
+            turn.worker.join(timeout)
+            if turn.worker.is_alive():
+                raise TimeoutError(f"Chat {key} still running")
 
     def close(self):
         self.dispatcher.stop()
         with self.lock:
-            turn = self.turn
-            if turn:
-                with turn.condition:
-                    turn.stopping = True
-                    turn.condition.notify_all()
-        if self.worker:
-            self.worker.join()
+            self.closing = True
+            turns = list(self.turns.values())
+            for turn in turns:
+                turn.stop()
+        for turn in turns:
+            turn.worker.join()
         if self.mcp:
             self.mcp.stop()
 
@@ -298,21 +349,32 @@ class Workspace:
 
     def state(self, key, known, *, include_models=False):
         with self.lock:
-            rows = self.store.db.read("SELECT id,title,revision,project,model FROM chats ORDER BY updated_at DESC,id")
-            turn = self.turn
+            rows = self.store.db.read("""SELECT id,title,revision,project,model,turn AS unread
+                FROM chats LEFT JOIN web_unread ON chat_id=id ORDER BY updated_at DESC,id""")
+            alerts = self.store.db.read("SELECT * FROM web_alerts ORDER BY rowid")
+            turn = self.turns.get(key)
+            chats = [dict(r) for r in rows]
+            for chat in chats:
+                running = self.turns.get(chat['id'])
+                if running:
+                    with running.condition:
+                        chat['running'] = 'Approval needed' if running.pending else 'Running'
             ui = self.cfg.ui
             saved = next((r['model'] for r in rows if r['id'] == key), '')
             data = dict(shell=self.policy('shell', key or ''), mcpPolicy=self.policy('mcp', key or ''),
-                        model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
-                        projects=self.store.db.projects(),
-                        foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=[dict(r) for r in rows],
-                        active=turn.chat_id if turn else None, error=self.errors.get(key))
+                        vision=bool(self.cfg.llm.supports_vision), model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
+                        projects=self.store.db.projects(), alerts=[dict(a) for a in alerts],
+                        foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=chats,
+                        active=key if turn else next(iter(self.turns), None), error=self.errors.get(key))
             if include_models:
                 data['models'] = model_options(self.cfg)
-            if turn and key == turn.chat_id:
+            if turn:
                 with turn.condition:
                     version = turn.prefix + str(turn.version)
-                    data.update(version=version, status=turn.status, approval=turn.pending, chatModel=turn.model)
+                    stopping = turn.cancel.is_set()
+                    data.update(version=version, turn=turn.prefix, stopping=stopping,
+                                status='Stopping' if stopping else turn.status,
+                                approval=None if stopping else turn.pending, chatModel=turn.model)
                     if known != version:
                         # A reconnect needs history; subsequent polls only need the live tail.
                         offset = turn.offset if (known or "").startswith(turn.prefix) else 0
@@ -324,7 +386,12 @@ class Workspace:
                     version += f":{ui.markdown}:{ui.show_thinking}:{ui.fold_thinking}:{ui.fold_tools}"
                 data.update(version=version)
                 if version is None or known != version:
-                    data["items"] = transcript(self.chat(key), self.cfg.ui.show_thinking)
+                    chat = self.chat(key)
+                    data["items"] = transcript(chat, self.cfg.ui.show_thinking)
+                    last = chat.messages[-1] if chat.messages else {}
+                    if last.get('round_limit') and not last.get('limit_dismissed'):
+                        data['roundLimit'] = dict(limit=last['round_limit'], revision=chat.revision)
+                data['nextRounds'] = self.cfg.llm.max_tool_rounds
         if ui.markdown:
             for item in data.get('items', []):
                 if item['role'] == 'assistant':
@@ -336,6 +403,38 @@ class Workspace:
             raise HTTPException(400)
         if 'op' in body:
             with self.lock:
+                if body['op'] in ('continue_rounds', 'finish_rounds'):
+                    key = body.get('id', '')
+                    if not key or key in self.turns:
+                        raise HTTPException(409, 'This decision is no longer available')
+                    self.chat(key)  # Validate the id before constructing a lock path.
+                    with self.store.turn_lock(key):
+                        chat = self.chat(key)
+                        last = chat.messages[-1] if chat.messages else {}
+                        if (chat.revision != body.get('revision') or not last.get('round_limit')
+                                or last.get('limit_dismissed')):
+                            raise HTTPException(409, 'This decision is no longer available')
+                        if body['op'] == 'continue_rounds':
+                            return self.launch(chat, 'Continue the previous task from the last result. '
+                                               'Do not repeat completed actions. Respond in the original language.')
+                        last['limit_dismissed'] = True
+                        self.store.save(chat)
+                        return {}
+                if body['op'] == 'stop':
+                    turn = self.turns.get(body.get('id'))
+                    if not turn or turn.prefix != body.get('turn'):
+                        raise HTTPException(409, 'This turn has ended')
+                    turn.stop()
+                    return {}
+                if body["op"] in ("read", "dismiss"):
+                    # A delayed acknowledgement must never clear a newer turn.
+                    query = ("DELETE FROM web_unread WHERE chat_id=? AND turn=?" if body["op"] == "read"
+                             else "DELETE FROM web_alerts WHERE chat_id=? AND turn=?")
+                    if not isinstance(body.get("turn"), str):
+                        raise HTTPException(400, "Missing turn")
+                    with self.store.db.transaction() as db:
+                        db.execute(query, (body.get("id"), body["turn"]))
+                    return {}
                 if body["op"] in ("shell_policy", "mcp_policy"):
                     kind = body["op"].split('_')[0]
                     if self.policy(kind)['locked']:
@@ -356,17 +455,19 @@ class Workspace:
                 return manage(self, body)
         if isinstance(body.get("prompt"), str) and body["prompt"].strip():
             return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""),
-                              model=body.get("model"), options=body.get("options"))
+                              model=body.get("model"), options=body.get("options"), attachments=body.get("attachments"))
         if isinstance(body.get("allow"), bool):
             with self.lock:
-                if not self.turn:
-                    raise HTTPException(409, "No active turn")
                 remember = body.get('scope', 'once')
                 if remember not in ('once', 'chat'):
                     raise HTTPException(400)
-                self.turn.decide(body.get("id"), body["allow"],
-                                 remember_db=self.store.db if remember == 'chat' else None)
-            return {}
+                for turn in self.turns.values():
+                    with turn.condition:
+                        if turn.pending and turn.pending['id'] == body.get('id'):
+                            turn.decide(body['id'], body['allow'],
+                                        remember_db=self.store.db if remember == 'chat' else None)
+                            return {}
+                raise HTTPException(409, "Approval expired or already answered")
         raise HTTPException(400)
 
 
@@ -389,6 +490,30 @@ def create_app(workspace, token):
         return FileResponse(path, media_type=media.MIME[path.suffix[1:]], headers={
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'"})
+
+    async def upload(request):
+        authenticate(request)
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > uploads.MAX_BYTES:
+                raise HTTPException(413, 'File exceeds 20 MiB')
+            data.extend(chunk)
+        if not data:
+            raise HTTPException(400, 'Empty file')
+        try:
+            name = await run_in_threadpool(uploads.save, workspace.cfg.uploads_dir,
+                                           request.query_params.get('name', 'file'), data)
+        except (OSError, ValueError):
+            raise HTTPException(500, 'Cannot store attachment') from None
+        return JSONResponse({'name': name}, headers={'Cache-Control': 'no-store'})
+
+    async def cleanup_uploads():
+        while True:
+            try:
+                await run_in_threadpool(uploads.cleanup, workspace.cfg.uploads_dir)
+            except OSError:
+                logging.exception('Upload cleanup failed')
+            await asyncio.sleep(3600)
 
     async def api(request):
         authenticate(request)
@@ -433,12 +558,17 @@ def create_app(workspace, token):
         # Browser reconnects don't affect the lifetime of this server task.
         if workspace.cfg.reminders.enabled:
             workspace.dispatcher.start()
+        cleanup = asyncio.create_task(cleanup_uploads())
         try:
             yield
         finally:
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
             await run_in_threadpool(workspace.close)
 
     return Starlette(lifespan=lifespan, routes=[Route("/api", api, methods=["GET", "POST"]),
+                             Route("/upload", upload, methods=["POST"]),
                              Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
 
 

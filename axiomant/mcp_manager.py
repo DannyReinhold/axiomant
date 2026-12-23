@@ -7,6 +7,8 @@ never retried automatically: a failed call may already have caused side effects.
 
 from __future__ import annotations
 
+from . import cancellation
+
 import asyncio
 import contextlib
 import inspect
@@ -700,8 +702,22 @@ class MCPManager:
 
         future = None
         try:
+            cancellation.check()
             future = asyncio.run_coroutine_threadsafe(_run(), loop)
-            result = future.result(timeout=self._call_timeout + 1)
+            deadline = time.monotonic() + self._call_timeout + 1
+            while True:
+                cancellation.check()
+                remaining = max(0, deadline - time.monotonic())
+                try:
+                    result = future.result(timeout=min(0.2, remaining) if cancellation.current.get() else remaining)
+                    break
+                except FutureTimeout:
+                    if future.done() or time.monotonic() >= deadline:
+                        raise
+        except cancellation.Stopped:
+            if future is not None:
+                future.cancel()
+            raise
         except FutureTimeout:
             if future is not None:
                 future.cancel()

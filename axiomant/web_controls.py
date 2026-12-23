@@ -74,7 +74,7 @@ def configure(ws, op, key, value, persist):
         value = apply_setting(cfg, key, value)
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError('Enter a finite number')
-    replace = op == 'model' or key.startswith('llm.')
+    replace = op == 'model' or (key.startswith('llm.') and key != 'llm.max_tool_rounds')
     client = LLMClient(cfg.llm) if replace else ws.client
     try:
         if op == 'setting':
@@ -125,7 +125,7 @@ def manage(ws, body):
             raise ValueError('Directory required')
         return dict(project=ws.store.db.add_project(key, value))
     elif op in ('model', 'setting', 'rename', 'delete'):
-        if ws.turn:
+        if (ws.turns if op in ('model', 'setting') else key in ws.turns):
             raise HTTPException(409, 'Wait for the current turn to finish')
         if op in ('model', 'setting'):
             configure(ws, op, key, value, body.get('persist') is True)

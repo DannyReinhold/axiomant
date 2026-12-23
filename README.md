@@ -133,9 +133,30 @@ URLs or local storage. Rotate it by restarting with a new token. Anyone with
 access and this token can read **all chats** and authorize tools as the server
 account. This is not a multi-user service or a sandbox.
 
+**Settings → Tool rounds per message** controls the tool budget (default 200,
+`[llm] max_tool_rounds` in config.toml). Explicit values take precedence.
+At the limit, one answer-only request summarizes progress. The web chat then
+asks whether to continue with a fresh budget or finish. It never automatically
+starts another batch. The choice survives a reload.
+
+Paste images into the composer or use the paperclip to attach up to five
+files (20 MiB total). Upload starts on Send. PNG, JPEG, GIF, WebP and BMP
+images are sent to the selected vision chat model for that turn only. Other
+files are referenced by server path; inspecting them requires suitable tools.
+The web server checks `~/axiomant/tmp/uploads` on startup and hourly and
+removes its own uploads older than 24 hours. This does not erase chat text,
+tool output or any copies already sent to providers.
+
+The sidebar defaults to **All projects**, with unread web replies first, then
+recent chats across projects. **Current only** filters the list. Opening a chat
+selects its project for new chats. Web reminders leave a persistent in-app
+alert until opened or dismissed. Read status and dismissals are shared across
+browsers. These aren't OS notifications; reconnect to see missed reminders.
+
 Search and resume chats, start a new one, or reconnect to a running answer
-from another device. One web turn runs at a time; closing the tab does not
-cancel it. Chats are shared with the terminal **using the same server account
+from another device. Different web chats run concurrently, with one turn at a
+time per chat. Closing the tab does not cancel a turn. Provider limits and
+server resources still apply; concurrent tools may edit the same files. Chats are shared with the terminal **using the same server account
 and chat directory**, not synced across separate installations. Run without
 `--no-shell` or `--no-mcp` to enable those configured tools. Web mode asks before each shell command and MCP tool call by default, even
 with `--yes`. **Settings > Shell commands** and **Settings > MCP tools** set

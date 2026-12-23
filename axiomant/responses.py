@@ -5,6 +5,7 @@ keeps Axiomant's internal Chat Completions message/tool format at the agent
 boundary and translates requests and streaming events only at the API edge.
 """
 from __future__ import annotations
+from . import cancellation
 
 from copy import deepcopy
 import secrets
@@ -218,6 +219,7 @@ def stream_responses(stream: Any) -> Iterator[tuple[str, Any]]:
 
     try:
         for event in stream:
+            cancellation.check()
             data = _dump(event)
             kind = str(data.get("type") or "")
             if kind in ("response.output_text.delta", "response.refusal.delta"):
@@ -282,7 +284,7 @@ def stream_responses(stream: Any) -> Iterator[tuple[str, Any]]:
                         "completion_tokens": raw_usage.get("output_tokens"),
                         "total_tokens": raw_usage.get("total_tokens"),
                     }
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, GeneratorExit):
         try:
             stream.close()
         except Exception:

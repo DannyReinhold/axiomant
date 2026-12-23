@@ -91,7 +91,7 @@ def manage_mcp(ws, body):
     cfg = ws.cfg
     if cfg.mcp_disabled:
         raise HTTPException(403, 'MCP disabled by --no-mcp')
-    if ws.turn:
+    if ws.turns:
         raise HTTPException(409, 'Wait for the current turn to finish')
     action, name = body.get('action'), body.get('id', '')
     old = next((s for s in cfg.mcp_servers if s.name == name), None)

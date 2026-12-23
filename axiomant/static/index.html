@@ -30,7 +30,10 @@
     <button id="new" class="accent">＋ &nbsp; New chat</button>
     <select id="project" aria-label="Current project"></select>
     <input type="search" placeholder="Find a chat" aria-label="Find a chat" id="search">
-    <small>RECENT CHATS</small>
+    <div id="scope" aria-label="Chat list filter" role="group">
+      <button id="allChats" aria-pressed="true">All projects</button>
+      <button id="projectChats" aria-pressed="false">Current only</button>
+    </div>
     <nav id="chats"></nav>
     <div id="actions">
       <button id="reminders">Reminders</button><button id="projects">Projects</button>
@@ -38,6 +41,7 @@
       <button id="settings">Settings</button><button id="lock">Lock</button>
     </div>
   </aside>
+  <section id="alerts" aria-live="assertive" aria-label="Reminder alerts"></section>
   <main>
     <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" title="Change the global default for new chats"></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
     <section id="scroll">
@@ -49,6 +53,11 @@
       <button id="mcpAuto" hidden>MCP: auto-approve - Change</button>
       <div id="error" role="alert"></div>
       <button id="activity" hidden></button>
+      <section id="roundLimit" hidden>
+        <strong id="roundQuestion" role="alert"></strong>
+        <button id="finishRounds">Finish</button>
+        <button id="continueRounds" class="accent">Continue</button>
+      </section>
       <section id="review" hidden>
         <strong>Allow this action on the server?</strong>
         <pre id="command"></pre>
@@ -64,7 +73,11 @@
       </div>
       <small id="capabilities"></small>
       <div id="suggestions" aria-label="Slash commands" hidden></div>
+      <input type="file" id="files" multiple hidden>
+      <div id="attachments"></div>
+      <small id="fileStatus" role="status"></small>
       <form id="compose">
+        <button type="button" id="attach" aria-label="Attach files" title="Attach files · 5 files / 20 MiB · 24 h">📎</button>
         <button type="button" id="slash" aria-label="Show commands" title="Commands">/</button>
         <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
         <button id="send" class="accent" aria-label="Send message">↑</button>

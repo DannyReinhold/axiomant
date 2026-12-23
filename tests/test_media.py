@@ -137,7 +137,7 @@ def test_web_file_access(cfg, monkeypatch):
     with TestClient(create_app(ws, TOKEN)) as browser:
         result = browser.post('/api', headers=AUTH, json={'model':'music_v1', 'prompt':'demo'})
         key = result.json()['id']
-        ws.worker.join(3)
+        ws.wait(key, 3)
         transcript = browser.get('/api?id=' + key, headers=AUTH).json()
         name = transcript['items'][-1]['media']
         url = '/files/' + name
@@ -257,7 +257,7 @@ def test_voice_audition_and_send(cfg, monkeypatch, model, voice, total):
         assert not ws.store.list() and not cfg.files_dir.exists()
         assert requests == [dict(options, model=model, input='Sample', response_format='mp3')]
         response = browser.post('/api', headers=AUTH, json=dict(prompt='Real', model=model, options=options))
-        ws.worker.join(3)
+        ws.wait(response.json()['id'], 3)
         assert requests[-1] == dict(requests[0], input='Real')
         assert ws.chat(response.json()['id']).messages[-1]['media'].endswith('.mp3')
         assert resolve_model(ws.cfg.catalog, model).extra_body['voice'] != voice
@@ -334,3 +334,57 @@ def test_presets_reject_invalid_data(cfg):
                         dict(action='update'), dict(action='delete'), dict(options=None)):
             assert client.post('/api', json={**body, **invalid}).status_code == 400
         assert all(p['starter'] for p in client.post('/api', json={'op':'presets'}).json()['presets'])
+
+
+def test_web_text_finishes_while_video_is_running(cfg, monkeypatch):
+    from threading import Event
+
+    started, release = Event(), Event()
+
+    def generate(cfg, spec, prompt):
+        assert spec.output == 'video'
+        started.set()
+        assert release.wait(10)
+        return 'a'*32 + '.mp4'
+
+    class Text:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'text reply'
+            yield 'done', 'stop'
+
+    monkeypatch.setattr(media, 'generate', generate)
+    ws = Workspace(cfg, Text())
+    with TestClient(create_app(ws, TOKEN), headers=AUTH) as browser:
+        video = browser.post('/api', json={'model':'grok-imagine-video-1.5', 'prompt':'movie'}).json()['id']
+        try:
+            assert started.wait(3)
+            text = browser.post('/api', json={'prompt':'hello'}).json()['id']
+            ws.wait(text, 3)
+            assert ws.chat(text).messages[-1]['content'] == 'text reply'
+            assert browser.get('/api?id='+video).json()['status'] == 'Generating video'
+            assert browser.post('/api', json={'id':video,'prompt':'again'}).status_code == 409
+        finally:
+            release.set()
+        ws.wait(video, 3)
+        assert ws.chat(video).messages[-1]['media'].endswith('.mp4')
+
+
+def test_stop_video_during_polling(cfg, monkeypatch):
+    from threading import Event
+
+    started = Event()
+    def handler(request):
+        started.set()
+        return httpx.Response(200, json={'request_id':'job'})
+
+    mock_http(monkeypatch, handler)
+    ws = Workspace(cfg, None)
+    try:
+        key = ws.start('', 'movie', model='grok-imagine-video-1.5')['id']
+        assert started.wait(3)
+        ws.action(dict(op='stop', id=key, turn=ws.state(key, '')['turn']))
+        ws.wait(key, 2)
+        assert ws.errors[key] == 'Stopped by user'
+        assert not list(cfg.files_dir.iterdir())
+    finally:
+        ws.close()
