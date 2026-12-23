@@ -31,13 +31,14 @@ class Chat:
     revision: int = 0
     topic: str = ""
     topic_source: str = ""
+    project: str = ""
 
     def to_dict(self) -> dict:
         return {
             "id": self.id, "title": self.title, "created_at": self.created_at,
             "updated_at": self.updated_at, "model": self.model,
             "messages": self.messages, "revision": self.revision,
-            "topic": self.topic, "topic_source": self.topic_source,
+            "topic": self.topic, "topic_source": self.topic_source, "project": self.project,
         }
 
     @classmethod
@@ -51,7 +52,7 @@ class Chat:
             model=str(data.get("model") or ""),
             messages=list(data.get("messages") or []),
             topic=str(data.get("topic") or ""),
-            topic_source=str(data.get("topic_source") or ""),
+            topic_source=str(data.get("topic_source") or ""), project=str(data.get("project") or ""),
         )
 
 
@@ -83,17 +84,19 @@ class MemoryEntry:
     updated_at: str = field(default_factory=utc_now)
     active: bool = True
     tags: list[str] = field(default_factory=list)
+    project: str = ""
 
     def to_dict(self) -> dict:
         return {
             "id": self.id, "key": self.key, "content": self.content,
             "source": self.source, "source_chat_id": self.source_chat_id,
             "created_at": self.created_at, "updated_at": self.updated_at,
-            "active": self.active, "tags": self.tags,
+            "active": self.active, "tags": self.tags, "project": self.project,
         }
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, directory TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS chats (
  id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at REAL NOT NULL,
  updated_at REAL NOT NULL, model TEXT NOT NULL DEFAULT '', messages TEXT NOT NULL,
@@ -146,6 +149,12 @@ class Database:
         with self._schema_lock, file_lock(self.dir / "database.setup.lock"):
             with self._connection() as db:
                 db.executescript(SCHEMA)
+                for table in ("chats", "memory"):
+                    columns = db.execute(f"PRAGMA table_info({table})")
+                    if not any(row["name"] == "project" for row in columns):
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN project TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_chat_project ON chats(project,updated_at)")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_memory_project ON memory(project,key,active)")
             self._migrate_json()
 
     def _migration_marker(self, db: sqlite3.Connection):
@@ -204,6 +213,34 @@ class Database:
         with self._lock, self._connection() as db:
             return db.execute(query, args).fetchall()
 
+    def add_project(self, name: str, directory: str) -> str:
+        name = name.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", name) or name in {"add", "off", "list", "use"}:
+            raise ValueError("Use a short project name with letters, digits, dots, underscores or hyphens.")
+        path = Path(directory).expanduser().resolve()
+        if not path.is_dir():
+            raise ValueError(f"Not a directory: {path}")
+        with self.transaction() as db:
+            if not db.execute("INSERT OR IGNORE INTO projects VALUES (?,?)", (name, str(path))).rowcount:
+                raise ValueError(f"Project already exists: {name}")
+        return name
+
+    def projects(self) -> dict[str, str]:
+        return {row["name"]: row["directory"] for row in self.read("SELECT * FROM projects ORDER BY name")}
+
+    def project_directory(self, name: str) -> str:
+        rows = self.read("SELECT directory FROM projects WHERE name=?", (name,))
+        if not rows:
+            raise ValueError(f"Unknown project: {name}")
+        directory = rows[0]["directory"]
+        if not Path(directory).is_dir():
+            raise ValueError(f"Project directory unavailable: {directory}")
+        return directory
+
+    def latest_in_project(self, name: str) -> Chat | None:
+        rows = self.read("SELECT * FROM chats WHERE project=? ORDER BY updated_at DESC,id LIMIT 1", (name,))
+        return self._chat_from_row(rows[0]) if rows else None
+
     def get_global_context(self) -> str:
         rows = self.read("SELECT value FROM app_state WHERE key='global_context'")
         return rows[0]["value"] if rows else ""
@@ -246,7 +283,7 @@ class Database:
             id=row["id"], title=row["title"], created_at=row["created_at"],
             updated_at=row["updated_at"], model=row["model"],
             messages=json.loads(row["messages"]), revision=row["revision"],
-            topic=row["topic"], topic_source=row["topic_source"],
+            topic=row["topic"], topic_source=row["topic_source"], project=row["project"],
         )
 
     def get_chat(self, chat_id: str) -> Chat | None:
@@ -268,15 +305,15 @@ class Database:
             chat.updated_at = time.time()
             db.execute(
                 """INSERT INTO chats
-                   (id,title,created_at,updated_at,model,messages,revision,topic,topic_source)
-                   VALUES (?,?,?,?,?,?,?,?,?)
+                   (id,title,created_at,updated_at,model,messages,revision,topic,topic_source,project)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET title=excluded.title,
                    created_at=excluded.created_at,updated_at=excluded.updated_at,
                    model=excluded.model,messages=excluded.messages,revision=excluded.revision,
-                   topic=excluded.topic,topic_source=excluded.topic_source""",
+                   topic=excluded.topic,topic_source=excluded.topic_source,project=excluded.project""",
                 (chat.id, chat.title, chat.created_at, chat.updated_at, chat.model,
                  json.dumps(chat.messages, ensure_ascii=False), chat.revision,
-                 chat.topic, chat.topic_source),
+                 chat.topic, chat.topic_source, chat.project),
             )
             return chat.revision
 
@@ -313,7 +350,7 @@ class Database:
 
     def add_memory(self, key: str, content: str, source: str, source_chat_id: str = "",
                    tags: list[str] | None = None, active: bool = True,
-                   timestamp: str | None = None) -> MemoryEntry:
+                   timestamp: str | None = None, *, project: str = "") -> MemoryEntry:
         key = self.validate_memory_key(key)
         if source not in ("user", "chat", "tool"):
             raise ValueError("source must be user, chat or tool")
@@ -325,26 +362,26 @@ class Database:
         entry = MemoryEntry(
             id=uuid.uuid4().hex[:12], key=key, content=content.strip(), source=source,
             source_chat_id=source_chat_id, created_at=now, updated_at=now,
-            active=active, tags=tags or [],
+            active=active, tags=tags or [], project=project,
         )
         with self.transaction() as db:
             current = db.execute(
-                "SELECT id,updated_at FROM memory WHERE key=? AND active=1 "
-                "ORDER BY updated_at DESC,id DESC LIMIT 1", (key,)).fetchone()
+                "SELECT id,updated_at FROM memory WHERE project=? AND key=? AND active=1 "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1", (project, key)).fetchone()
             if not active:
                 entry.active = False
             elif current and (now, entry.id) <= (current["updated_at"], current["id"]):
                 entry.active = False
             else:
-                db.execute("UPDATE memory SET active=0 WHERE key=? AND active=1", (key,))
+                db.execute("UPDATE memory SET active=0 WHERE project=? AND key=? AND active=1", (project, key))
                 entry.active = True
             db.execute(
                 """INSERT INTO memory
-                   (id,key,content,source,source_chat_id,created_at,updated_at,active,tags)
-                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                   (id,key,content,source,source_chat_id,created_at,updated_at,active,tags,project)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (entry.id, entry.key, entry.content, entry.source, entry.source_chat_id,
                  entry.created_at, entry.updated_at, int(entry.active),
-                 json.dumps(entry.tags, ensure_ascii=False)),
+                 json.dumps(entry.tags, ensure_ascii=False), project),
             )
         return entry
 
@@ -358,40 +395,50 @@ class Database:
             item["tags"] = []
         return MemoryEntry(**item)
 
-    def get_memory_by_id(self, memory_id: str) -> MemoryEntry | None:
-        rows = self.read("SELECT * FROM memory WHERE id=?", (memory_id,))
+    def get_memory_by_id(self, memory_id: str, *, project: str = "") -> MemoryEntry | None:
+        rows = self.read("SELECT * FROM memory WHERE project=? AND id=?", (project, memory_id))
         return self._memory_from_row(rows[0]) if rows else None
 
-    def get_memory(self, ref: str, *, key: str | None = None) -> MemoryEntry | None:
+    def get_memory(self, ref: str, *, key: str | None = None, project: str = "") -> MemoryEntry | None:
         if key is not None:
             rows = self.read(
-                "SELECT * FROM memory WHERE key=? AND active=1 "
-                "ORDER BY updated_at DESC,id DESC LIMIT 1", (self.validate_memory_key(key),))
+                "SELECT * FROM memory WHERE project=? AND key=? AND active=1 "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1", (project, self.validate_memory_key(key)))
         else:
             rows = self.read(
-                "SELECT * FROM memory WHERE (id LIKE ? OR key=?) AND active=1 "
-                "ORDER BY updated_at DESC,id DESC LIMIT 1", (ref + "%", ref.lower()))
+                "SELECT * FROM memory WHERE project=? AND (id LIKE ? OR key=?) AND active=1 "
+                "ORDER BY updated_at DESC,id DESC LIMIT 1", (project, ref + "%", ref.lower()))
         return self._memory_from_row(rows[0]) if rows else None
 
-    def list_memory(self, query: str = "", *, include_inactive: bool = False) -> list[MemoryEntry]:
-        clauses, args = [], []
+    def project_memory_preview(self, project: str) -> str:
+        rows = self.read(
+            "SELECT key, substr(content,1,512) AS preview FROM memory "
+            "WHERE project=? AND active=1 ORDER BY updated_at DESC,id DESC LIMIT 20",
+            (project,),
+        )
+        return "\n".join(f"{row['key']}: {row['preview']}" for row in rows)[:4096]
+
+    def list_memory(self, query: str = "", *, include_inactive: bool = False,
+                    project: str = "") -> list[MemoryEntry]:
+        clauses, args = ["project=?"], [project]
         if not include_inactive:
             clauses.append("active=1")
         if query:
             clauses.append("(key LIKE ? OR content LIKE ?)")
-            args = [f"%{query}%", f"%{query}%"]
+            args += [f"%{query}%", f"%{query}%"]
         sql = "SELECT * FROM memory"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY updated_at DESC, id DESC"
         return [self._memory_from_row(row) for row in self.read(sql, tuple(args))]
 
-    def set_memory_active(self, memory_id: str, active: bool) -> MemoryEntry | None:
+    def set_memory_active(self, memory_id: str, active: bool, *, project: str = "") -> MemoryEntry | None:
         with self.transaction() as db:
-            row = db.execute("SELECT key FROM memory WHERE id=?", (memory_id,)).fetchone()
+            row = db.execute("SELECT key FROM memory WHERE project=? AND id=?", (project, memory_id)).fetchone()
             if row is None:
                 return None
             if active:
-                db.execute("UPDATE memory SET active=0 WHERE key=? AND id<>?", (row["key"], memory_id))
+                db.execute("UPDATE memory SET active=0 WHERE project=? AND key=? AND id<>?",
+                           (project, row["key"], memory_id))
             db.execute("UPDATE memory SET active=? WHERE id=?", (int(active), memory_id))
-        return self.get_memory_by_id(memory_id)
+        return self.get_memory_by_id(memory_id, project=project)

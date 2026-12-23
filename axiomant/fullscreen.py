@@ -249,6 +249,8 @@ class Screen:
 
     def header(self):
         title = self.owner.chat.title if self.owner.chat else "Axiomant"
+        if project := getattr(self.owner.chat, "project", ""):
+            title = f"{project} / {title}"
         stats = self.owner._last_stats
         suffix = "  |  " + status_line(stats).plain if stats and self.idle else ""
         return f" {self.owner.cfg.llm.model}  |  {title}{suffix}"

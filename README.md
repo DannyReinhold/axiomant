@@ -426,6 +426,41 @@ test-connects before saving - a server that fails the test never reaches the
 config file. `${VAR}` references in values are kept as-is, so secrets can
 stay in the environment.
 
+## Working on multiple projects
+
+Register an existing directory once. For example:
+
+```text
+/project add api D:\dev\api
+/memory add test.command python -m pytest -q
+/project add web "D:\dev\Web Client"
+/memory add test.command npm test
+/projects
+/project api
+/memory show test.command
+```
+
+`/projects` marks the active project with `*`. `/project` shows its directory
+and chat. `/project <name>` resumes that project's latest saved chat or starts
+an empty one. `/new` stays in the same project. `/chats` lists all chats with
+their projects; `/use <id>` restores the selected chat's project. `/project off`
+returns to unassigned chats and global memory. Each terminal can select a
+different project. Project names are case-insensitive and cannot contain spaces.
+
+The built-in shell starts each command in the project directory, overriding
+`shell.working_dir`. This is a starting directory, not a filesystem sandbox.
+Relative registration paths resolve from the application's launch directory.
+
+`/memory` and the agent's memory tools use only the current project's records,
+including when replacing or restoring a key. Agent edits follow the existing
+confirmation policy. With memory enabled, each project turn sends a preview of
+recent active facts to the model (up to 20 entries, 4096 characters total).
+The agent can retrieve additional facts with its memory tools. Do not store
+secrets. Global `/context` and topics still apply across projects.
+
+Projects and memory persist in the local SQLite database, not in the checkout.
+Existing chats and memories remain unassigned after the automatic upgrade.
+
 ## Interactive display
 
 Interactive terminals default to full screen. The prompt stays at the bottom;
@@ -489,6 +524,9 @@ Interactive commands:
 | `/models` | show the model catalog |
 | `/thinking [on\|off\|fold]` | show full, hidden, or compact reasoning |
 | `/tools` | list available tools |
+| `/projects` | list registered projects |
+| `/project [name or off]` | show, switch or leave a project |
+| `/project add <name> <directory>` | register and activate a project |
 | `/context [text]` | show or set global context included in every chat |
 | `/topic [name\|list\|add\|set\|instructions\|remove]` | show, change or manage chat topics |
 | `/memory [list\|add\|remove\|show]` | manage durable memories |
