@@ -63,7 +63,7 @@ from .rendering import TurnRenderer, _BottomCrop, _cap, status_line  # noqa: F40
 
 
 def print_chat_transcript(
-    console: Console, chat: Chat, cfg: AppConfig, last: int | None = None
+    console: Console, chat: Chat, cfg: AppConfig, last: int | None = None, *, full: bool = False
 ) -> None:
     """Print a chat's messages as styled panels (used by /history and `axiomant show`)."""
     messages = chat.messages
@@ -83,20 +83,20 @@ def print_chat_transcript(
         elif role == "assistant":
             thinking = msg.get("thinking")
             if thinking and cfg.ui.show_thinking:
-                if cfg.ui.fold_thinking:
-                    body = Text(
-                        f"{len(str(thinking)):,} characters folded; "
-                        "use /thinking on to expand",
-                        style="dim italic",
-                    )
-                    title = "\U0001f9e0 thinking [dim]folded[/]"
+                if not full and hasattr(console, "section"):
+                    console.section(f"Thinking: {len(str(thinking)):,} characters",
+                                    Panel(Text(str(thinking), style="dim italic")), cfg.ui.fold_thinking)
+                elif cfg.ui.fold_thinking and not full:
+                    console.print(Text(
+                        f"\U0001f9e0 thinking  {len(str(thinking)):,} characters folded  /history full",
+                        style="dim",
+                    ), no_wrap=True, overflow="ellipsis")
                 else:
-                    body = Text(_cap(str(thinking)), style="dim italic")
-                    title = "\U0001f9e0 thinking"
-                console.print(
-                    Panel(body, title=title, border_style="bright_black",
-                          title_align="left")
-                )
+                    body = str(thinking) if full else _cap(str(thinking))
+                    console.print(Panel(
+                        Text(body, style="dim italic"), title="\U0001f9e0 thinking",
+                        border_style="bright_black", title_align="left",
+                    ))
             content = msg.get("content")
             if content:
                 content = content_to_text(content)
@@ -109,6 +109,13 @@ def print_chat_transcript(
                 )
             for call in msg.get("tool_calls") or []:
                 fn = call.get("function") or {}
+                if not full and hasattr(console, "section"):
+                    console.section(f"Call: {fn.get('name', '?')}",
+                                    Panel(Text(str(fn.get('arguments', '')))), cfg.ui.fold_tools)
+                    continue
+                if cfg.ui.fold_tools and not full:
+                    console.print(Text(f"Tool: {fn.get('name', '?')}", style="cyan"), no_wrap=True, overflow="ellipsis")
+                    continue
                 console.print(
                     Panel(
                         Text(f"{fn.get('name', '?')}\n{fn.get('arguments', '')}"),
@@ -125,7 +132,14 @@ def print_chat_transcript(
                 )
         elif role == "tool":
             content = content_to_text(msg.get("content"))
-            if len(content) > 1200:
+            if not full and hasattr(console, "section"):
+                console.section(f"Result: {len(content):,} characters", Panel(Text(content)),
+                                cfg.ui.fold_tools and msg.get("tool_ok") is True)
+                continue
+            if cfg.ui.fold_tools and not full and msg.get("tool_ok") is True:
+                console.print(Text(f"OK  {len(content):,} chars folded  /history full", style="dim"))
+                continue
+            if not full and len(content) > 1200:
                 content = content[:1200] + "\n…"
             console.print(
                 Panel(Text(content), title="↩ tool result",
@@ -215,6 +229,7 @@ class InteractiveApp(ConfigUI):
     def __init__(self, cfg: AppConfig, args: Any = None):
         self.cfg = cfg
         self.args = args if args is not None else type("Args", (), {})()
+        self._screen = None
         self.console = Console()
         self.store = ChatStore(cfg.chat_dir)
         self.reminder_store = ReminderStore(cfg.reminders_dir)
@@ -298,6 +313,17 @@ class InteractiveApp(ConfigUI):
         try:
             if not ensure_model(self.client, self.cfg, self.console):
                 self.console.print("[yellow]no usable model - chat turns will fail until one is set.[/]")
+            if (self.cfg.ui.fullscreen and self._use_ptk and self.console.is_terminal
+                    and not self.console.is_dumb_terminal):
+                from .fullscreen import Screen
+                try:
+                    screen = Screen(self)
+                    screen.start()
+                except Exception as exc:
+                    self.console.print(Text(f"Fullscreen unavailable; using classic mode: {exc}"))
+                else:
+                    self._screen = screen
+                    self.console = screen.console
             self._print_banner()
             self._connect_mcp()
             self._resolve_chat(chat_ref, continue_last)
@@ -326,9 +352,15 @@ class InteractiveApp(ConfigUI):
                     if self._handle_command(line):
                         break
                     continue
+                if self._screen:
+                    self.console.print(Panel(Text(line), title="you", border_style="blue"))
                 self._run_turn(line)
             return 0
         finally:
+            if self._screen:
+                self._screen.stop()
+                self._screen = None
+                self.console = Console()
             self._cleanup()
 
     # -- pieces ------------------------------------------------------------------
@@ -425,6 +457,11 @@ class InteractiveApp(ConfigUI):
 
     def _read_line(self) -> str:
         """Read input while allowing due reminders to interrupt an idle prompt."""
+        if self._screen:
+            line = self._screen.read()
+            if line is None:
+                raise _ReminderWakeup
+            return line
         if self._use_ptk and self.session is not None:
             try:
                 return asyncio.run(self._read_line_async())
@@ -472,7 +509,10 @@ class InteractiveApp(ConfigUI):
 
     def _run_turn_locked(self, text: str, chat: Chat) -> None:
         self.agent.chat = chat
-        renderer = TurnRenderer(self.console, self.cfg)
+        if self._screen:
+            renderer = self._screen.renderer()
+        else:
+            renderer = TurnRenderer(self.console, self.cfg)
         self.agent.reminder_lease = self._active_reminder_lease
         self._renderer = renderer
         renderer.start()
@@ -512,6 +552,8 @@ class InteractiveApp(ConfigUI):
                 self.chat = self.agent.chat
             self._last_stats = dict(renderer.stats)
             self._renderer = None
+            if self._screen:
+                self._screen.console.preview = None
 
     def _confirm_command(self, command: str) -> str:
         renderer = self._renderer
@@ -529,7 +571,7 @@ class InteractiveApp(ConfigUI):
             )
         )
         try:
-            answer = input("execute? [y]es / [n]o / [a]lways / [q]uit (default n) › ").strip().lower()
+            answer = self._question("execute? [y]es / [n]o / [a]lways / [q]uit (default n) › ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             answer = "n"
         if renderer is not None:
@@ -908,12 +950,25 @@ class InteractiveApp(ConfigUI):
         self.console.print(f"[dim]chat renamed to[/] [bold]{self.chat.title}[/]")
 
     def _show_history(self, rest: str) -> None:
-        try:
-            n = max(1, int(rest)) if rest else 10
-        except ValueError:
+        if not self.chat:
+            return
+        args = rest.lower().split()
+        full = args[:1] == ["full"]
+        if full:
+            args.pop(0)
+        if args and (len(args) != 1 or not args[0].isdecimal() or len(args[0]) > 9):
+            self.console.print("[red]usage: /history [full] [n][/]")
+            return
+        if args:
+            n = max(1, int(args[0]))
+        elif full:
+            # Include every tool round since the last prompt, even for long turns.
+            messages = self.chat.messages
+            n = next((i for i, msg in enumerate(reversed(messages), 1)
+                      if msg.get("role") == "user" and not msg.get("image_path")), len(messages))
+        else:
             n = 10
-        if self.chat:
-            print_chat_transcript(self.console, self.chat, self.cfg, last=n)
+        print_chat_transcript(self.console, self.chat, self.cfg, last=n, full=full)
 
     def _system_command(self, rest: str) -> None:
         if rest:
@@ -951,6 +1006,7 @@ class InteractiveApp(ConfigUI):
             ("/rename <title>", "rename the current chat"),
             ("/delete [id]", "delete a chat (default: current)"),
             ("/history [n]", "print the last n messages (default 10)"),
+            ("/history full [n]", "expand saved output for the last turn or n messages"),
             ("/export [file]", "export the current chat (json, or .md)"),
             ("/system [text]", "show or replace the system prompt (session)"),
             ("/model <id|name|#>", "switch model (becomes the default)"),
@@ -1009,7 +1065,7 @@ class InteractiveApp(ConfigUI):
             self.console.print(f"[red]no chat matching {target!r}[/]")
             return
         try:
-            answer = input(f"delete chat '{chat.title}' ({chat.id})? [y/N] › ").strip().lower()
+            answer = self._question(f"delete chat '{chat.title}' ({chat.id})? [y/N] › ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             answer = "n"
         if answer in ("y", "yes"):

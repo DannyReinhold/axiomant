@@ -74,6 +74,7 @@ def test_compose_fits_terminal_with_long_thinking():
     """Live area (thinking panel + status strip) fits the terminal; stats visible."""
     console = Console(width=60, height=12)
     renderer = TurnRenderer(console, AppConfig(), live=False)
+    renderer.cfg.ui.fold_thinking = False
     renderer.thinking("\n".join(f"think {i}" for i in range(200)))
     renderer.set_stats({"tok_s": 12.3, "prompt_tokens": 1000})
     lines = console.render_lines(renderer._compose(), console.options)
@@ -89,6 +90,7 @@ def test_live_render_path_keeps_status_visible():
     buf = io.StringIO()
     console = Console(file=buf, width=60, height=8, force_terminal=True)
     renderer = TurnRenderer(console, AppConfig())
+    renderer.cfg.ui.fold_thinking = False
     renderer.thinking("\n".join(f"think {i}" for i in range(200)))
     renderer.set_stats({"tok_s": 5.0})
     live = _BottomCrop(renderer._compose())
@@ -107,6 +109,7 @@ def test_renderer_smoke_live_stream():
     console = Console(file=buf, width=60, height=12, force_terminal=True)
     renderer = TurnRenderer(console, AppConfig(), live=True)
     renderer.start()
+    renderer.cfg.ui.fold_thinking = False
     renderer.thinking("\n".join(f"think {i}" for i in range(100)))
     renderer.content("hello world")
     renderer.flush()
@@ -222,7 +225,7 @@ def test_short_live_answer_is_not_padded_to_preview_height():
 def test_renderer_restores_unicode_icons_instead_of_literal_question_marks():
     renderer = TurnRenderer(Console(width=60, height=20), AppConfig(), live=False)
     assert renderer._thinking_panel("think").title == "\U0001f9e0 thinking"
-    assert renderer._thinking_folded_panel("think").title == "\U0001f9e0 thinking [dim]folded[/]"
+    assert renderer._thinking_folded_line("think").plain.startswith("\U0001f9e0 thinking")
     assert renderer._answer_panel("answer", streaming=False).title == "\U0001f916 assistant"
 
     renderer.thinking("think")
@@ -233,7 +236,7 @@ def test_renderer_restores_unicode_icons_instead_of_literal_question_marks():
     )
     assert "??" not in composed
     assert "\U0001f9e0" in composed
-    assert "\u23f3" in composed
+    assert composed.count("powershell") == 1
     assert "\u2699" in composed
 
 
@@ -279,3 +282,59 @@ def test_cli_startup_forces_utf8_before_rich_console_is_created():
     output = result.stdout.decode("utf-8")
     assert output.splitlines()[0].lower().replace("-", "") == "utf8"
     assert "\U0001f9e0 thinking" in output
+
+
+def test_compact_tool_checkpoint_and_failure():
+    from rich.panel import Panel
+    buf = io.StringIO()
+    console = Console(file=buf, width=48)
+    renderer = TurnRenderer(console, AppConfig(), live=False)
+    renderer.thinking("long reasoning" * 100)
+    renderer.checkpoint()
+    renderer.tool_start("powershell: git status\n" + "x" * 200)
+    renderer.tool_done(Panel(Text("verbose output" * 200)))
+    renderer.checkpoint()
+    assert len(buf.getvalue().splitlines()) == 2
+    assert "git status" in buf.getvalue()
+    assert "verbose output" not in buf.getvalue()
+    assert "folded tools: 1" in renderer._status_strip().renderable.plain
+    renderer.tool_done(Panel(Text("permission denied")), ok=False)
+    renderer.checkpoint()
+    renderer.content("final answer")
+    renderer.flush()
+    out = buf.getvalue()
+    assert out.index("permission denied") < out.index("1 tool folded") < out.index("final answer")
+    renderer.cfg.ui.fold_tools = False
+    renderer.tool_done(Panel(Text("expanded result")))
+    renderer.flush()
+    assert "expanded result" in buf.getvalue()
+
+
+def test_history_full_expands_last_turn_without_changing_config():
+    from types import SimpleNamespace
+    from axiomant.ui import InteractiveApp
+    chat = SimpleNamespace(title="demo", messages=[
+        {"role": "user", "content": "previous turn"},
+        {"role": "user", "content": "current request"},
+        {"role": "assistant", "thinking": "stored thinking", "tool_calls": [
+            {"function": {"name": "shell", "arguments": "saved args"}}]},
+        {"role": "tool", "tool_ok": True, "content": "x" * 1500 + "\nend of output"},
+        {"role": "user", "content": "image", "image_path": "demo.png"},
+        {"role": "assistant", "content": "done"},
+    ])
+    app = SimpleNamespace(chat=chat, cfg=AppConfig())
+
+    def show(args):
+        buf = io.StringIO()
+        app.console = Console(file=buf, width=80)
+        InteractiveApp._show_history(app, args)
+        return buf.getvalue()
+
+    expanded = show("full")
+    assert "previous turn" not in expanded
+    assert "current request" in expanded
+    for detail in ("end of output", "stored thinking", "saved args"):
+        assert detail in expanded and detail not in show("")
+    assert "current request" not in show("full 2")
+    app.cfg.ui.show_thinking = False
+    assert "stored thinking" not in show("full")

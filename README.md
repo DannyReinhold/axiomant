@@ -426,10 +426,36 @@ test-connects before saving - a server that fails the test never reaches the
 config file. `${VAR}` references in values are kept as-is, so secrets can
 stay in the environment.
 
+## Interactive display
+
+Interactive terminals default to full screen. The prompt stays at the bottom;
+you can draft the next message while the agent runs and send it when Ready.
+Approvals use a separate field and leave that draft untouched.
+
+| Key | Action |
+| --- | --- |
+| F6 / F7 | Select previous / next thinking or tool section |
+| F8 | Expand or collapse the selection (latest by default) |
+| Page Up / Page Down | Scroll the transcript without moving the input cursor |
+| Ctrl+End | Resume following new output |
+| Enter / Alt+Enter | Send / insert newline |
+
+Use `axiomant --classic` for normal terminal scrollback, including after exit.
+For a persistent change, run `/config set ui.fullscreen false` and restart;
+use `true` to switch back. Redirected I/O and one-shot commands do not use
+full screen. `/clear` clears the display, not the saved chat.
+
 ## Readable streaming output
 
 The transient live area is deliberately smaller than the final transcript:
 
+- Thinking and successful tool output now default to one line each during a
+  turn. Failed tools keep their panels. The classic live status tracks folded tools
+  across rounds. Use `/config set ui.fold_tools false` for full tool panels.
+- `/history full` reprints the last turn, expanding saved tool calls, results
+  and visible thinking without changing settings. `/history full 20` expands
+  the last 20 messages. This cannot recover output already clipped by a tool,
+  compacted away, or never stored. `/thinking off` stays respected.
 - Reasoning folds automatically as soon as answer text starts, so a long
   reasoning stream cannot push the actual answer off screen.
 - `/thinking fold` keeps reasoning compact throughout the turn and in
@@ -439,7 +465,7 @@ The transient live area is deliberately smaller than the final transcript:
 - The streaming answer shows a bounded live tail (10 lines by default). Set
   `/config set ui.live_answer_lines 20` to change it, or `0` for the old
   unbounded preview. This never truncates the completed answer: `flush()` and
-  tool checkpoints print the full answer into normal terminal scrollback.
+  tool checkpoints commit the full answer to the transcript.
 - Reasoning is still stored according to `options.store_thinking`; folding is
   only a display choice. With full display enabled, `/history` shows the stored
   reasoning (subject to the existing display cap).
@@ -456,6 +482,7 @@ Interactive commands:
 | `/rename <title>` | rename current chat |
 | `/delete [id]` | delete a chat (asks first) |
 | `/history [n]` | print the last n messages |
+| `/history full [n]` | expand the last turn or n messages |
 | `/export [file]` | export to JSON or Markdown |
 | `/system [text]` | show or replace the system prompt |
 | `/model <id\|name\|#>` | switch model (becomes the default) |

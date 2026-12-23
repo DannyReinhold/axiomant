@@ -50,7 +50,9 @@ max_output_chars = 8000
 [ui]
 markdown = true
 show_thinking = true
-# fold_thinking = false       # compact reasoning panels; /thinking fold toggles live
+# fullscreen = true          # false: classic scrollback (restart to switch)
+# fold_tools = true           # one line per successful tool
+# fold_thinking = true        # compact reasoning panels; /thinking fold toggles live
 # live_answer_lines = 10      # bounded streaming preview; 0 = unbounded (final answer is complete)
 store_thinking = true       # keep thinking text in chat history files
 

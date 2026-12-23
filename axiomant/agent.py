@@ -408,7 +408,8 @@ class Agent:
                 else:
                     interrupted = False
                 tool_message = {"role": "tool", "tool_call_id": call["id"], "content": result_text}
-                chat.messages.append(tool_message)
+                # Keep display metadata out of provider requests.
+                chat.messages.append({**tool_message, "tool_ok": ok})
                 api_messages.append(tool_message)
                 since_request.append(tool_message)
                 renderer.tool_done(panel, ok=ok)

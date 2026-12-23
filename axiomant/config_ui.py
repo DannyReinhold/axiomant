@@ -117,7 +117,9 @@ class ConfigUI:
 
         # keep state.toml in sync so the change survives the next session
         note = ""
-        if spec.key == "llm.model":
+        if spec.key == "ui.fullscreen":
+            note = "restart to switch interface"
+        elif spec.key == "llm.model":
             try:
                 sel = resolve_model(self.cfg.catalog, str(coerced))
                 save_selected_id(sel.id)
@@ -242,7 +244,7 @@ class ConfigUI:
         if server is None:
             return
         try:
-            answer = input(
+            answer = self._question(
                 f"remove mcp server '{server.name}' from the config and disconnect? [y/N] "
             ).strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -319,11 +321,15 @@ class ConfigUI:
 
     # -- MCP add wizard ---------------------------------------------------------------
 
+    def _question(self, prompt: str) -> str:
+        screen = getattr(self, "_screen", None)
+        return screen.ask(prompt) if screen else input(prompt)
+
     def _ask(self, prompt: str, default: str = "") -> str | None:
         """One interactive question. Returns None when the user cancels."""
         suffix = f" [{default}]" if default else ""
         try:
-            answer = input(f"{prompt}{suffix}: ").strip()
+            answer = self._question(f"{prompt}{suffix}: ").strip()
         except (EOFError, KeyboardInterrupt):
             self.console.print()
             return None
