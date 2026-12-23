@@ -94,6 +94,8 @@ PowerShellConfig = ShellConfig
 class UIConfig:
     show_thinking: bool = True
     markdown: bool = True
+    fold_thinking: bool = False  # compact reasoning instead of full panels
+    live_answer_lines: int = 10   # live preview height; 0 = unbounded
 
 
 @dataclass
@@ -346,6 +348,8 @@ def load_config(args: Any = None) -> AppConfig:
     ui_d = data.get("ui") or {}
     ui = UIConfig(
         show_thinking=bool(ui_d.get("show_thinking", True)),
+        fold_thinking=bool(ui_d.get("fold_thinking", False)),
+        live_answer_lines=int(ui_d.get("live_answer_lines", 10)),
         markdown=bool(ui_d.get("markdown", True)),
     )
 
@@ -503,6 +507,8 @@ max_output_chars = 8000           # per-stream cap for command output
 
 [ui]
 show_thinking = true              # display the model's thinking/reasoning
+# fold_thinking = false          # true = compact reasoning panels
+# live_answer_lines = 10         # bounded live answer preview; 0 = unbounded
 markdown = true                   # render assistant answers as Markdown
 
 [options]

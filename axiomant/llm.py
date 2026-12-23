@@ -17,6 +17,7 @@ translated into a small event stream:
                           the endpoint sends them (polystrata, llama.cpp)
     ("usage", dict)       token usage, when the endpoint reports it
     ("done", str)         finish reason
+    ("notice", str)       transparent request-compatibility retry
 """
 
 from __future__ import annotations
@@ -32,6 +33,51 @@ from .config import LLMConfig, describe_secret
 
 class LLMError(Exception):
     """Friendly error communicating with the LLM endpoint."""
+
+
+def is_reasoning_temperature_conflict(message: str) -> bool:
+    """Whether an endpoint asks us to omit temperature for reasoning/tools."""
+    text = message.lower()
+    return (
+        "temperature" in text
+        and "reasoning" in text
+        and any(marker in text for marker in (
+            "conflict", "omit 'temperature'", 'omit "temperature"',
+            "sampling default", "sampling defaults",
+        ))
+    )
+
+
+def is_tool_calling_rejection(message: str) -> bool:
+    """Conservatively recognize errors that justify retrying without tools.
+
+    An arbitrary HTTP 400 is not enough: sampling, context and authentication
+    errors must remain visible instead of silently disabling the agent tools.
+    """
+    text = message.lower()
+    if not ("tool" in text or "function" in text):
+        return False
+    if is_reasoning_temperature_conflict(text):
+        return False
+    markers = (
+        "tools are not supported", "tools not supported",
+        "tool calling is not supported", "tool calling not supported",
+        "tool calls are not supported", "does not support tools",
+        "doesn't support tools", "does not support function calling",
+        "function calling is not supported", "function calling not supported",
+        "functions are not supported", "tool support is disabled",
+        "tools are disabled",
+    )
+    if any(marker in text for marker in markers):
+        return True
+    bad_parameter = any(marker in text for marker in (
+        "unknown", "unsupported", "unrecognized", "invalid", "unexpected", "extra",
+    ))
+    names_parameter = (
+        ("tools" in text or "tool_calls" in text or "functions" in text)
+        and ("param" in text or "argument" in text)
+    )
+    return bad_parameter and names_parameter
 
 
 def _as_text(value: Any) -> str:
@@ -178,6 +224,7 @@ class LLMClient:
             "timeout": cfg.request_timeout,
         }
         self._client = openai.OpenAI(**kwargs)
+        self._omit_temperature = False
 
     def close(self) -> None:
         try:
@@ -202,12 +249,20 @@ class LLMClient:
                 f"and the model name (`axiomant models` lists what the endpoint offers)"
             )
         if isinstance(exc, o.APIStatusError):
-            body = ""
-            try:
-                body = str(exc.body)[:300]
-            except Exception:
-                pass
-            return LLMError(f"API error {exc.status_code}: {body or exc}")
+            body = getattr(exc, "body", None)
+            detail = ""
+            if isinstance(body, dict):
+                error = body.get("error", body)
+                if isinstance(error, dict):
+                    # Keep the provider's complete remediation message. The old
+                    # 300-character repr truncated exactly the useful part.
+                    detail = str(error.get("message") or "")
+                    param = error.get("param")
+                    if param:
+                        detail += f" (param: {param})"
+            if not detail:
+                detail = str(body or exc)[:2000]
+            return LLMError(f"API error {exc.status_code}: {detail}")
         return LLMError(f"{type(exc).__name__}: {exc}")
 
     # ------------------------------------------------------------------- models
@@ -220,9 +275,10 @@ class LLMClient:
 
     # ---------------------------------------------------------------- streaming
 
-    def stream_chat(
+    def _stream_chat_once(
         self, messages: list[dict], tools: list[dict] | None = None,
         model: str | None = None, max_tokens: int | None = None,
+        *, omit_temperature: bool = False,
     ) -> Iterator[tuple[str, Any]]:
         use_model = (model or self.cfg.model or "").strip()
         if not use_model:
@@ -232,7 +288,7 @@ class LLMClient:
             "messages": messages,
             "stream": True,
         }
-        if self.cfg.temperature is not None:
+        if self.cfg.temperature is not None and not omit_temperature:
             kwargs["temperature"] = self.cfg.temperature
         eff_max = max_tokens if max_tokens is not None else self.cfg.max_tokens
         if eff_max:
@@ -369,6 +425,43 @@ class LLMClient:
         if usage and any(usage.values()):
             yield ("usage", usage)
         yield ("done", finish)
+
+    def stream_chat(
+        self, messages: list[dict], tools: list[dict] | None = None,
+        model: str | None = None, max_tokens: int | None = None,
+    ) -> Iterator[tuple[str, Any]]:
+        """Stream with a narrow retry for reasoning/temperature conflicts.
+
+        Some OpenAI-compatible reasoning endpoints reject an explicit
+        ``temperature`` when function tools are present. Their error explicitly
+        recommends omitting it to use the endpoint's sampling defaults. Retry
+        only that case, keeping tools and ``reasoning_effort`` intact.
+        """
+        omit_temperature = getattr(self, "_omit_temperature", False)
+        while True:
+            emitted = False
+            try:
+                for event in self._stream_chat_once(
+                    messages, tools, model, max_tokens,
+                    omit_temperature=omit_temperature,
+                ):
+                    emitted = True
+                    yield event
+                return
+            except LLMError as exc:
+                # Never repeat a request after output: doing so could duplicate
+                # answer text or tool calls in the conversation.
+                if emitted or omit_temperature or self.cfg.temperature is None:
+                    raise
+                if not is_reasoning_temperature_conflict(str(exc)):
+                    raise
+                omit_temperature = True
+                self._omit_temperature = True
+                yield ("notice", (
+                    "[llm] endpoint rejected temperature with reasoning/tools - "
+                    "retrying with endpoint sampling defaults (tools kept)"
+                ))
+
 
 def probe_endpoint(base_url: str, api_key: str = "", timeout: float = 8.0) -> bool:
     """Cheap reachability check for an OpenAI-compatible endpoint.

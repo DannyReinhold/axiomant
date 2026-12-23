@@ -191,6 +191,24 @@ To customize, copy the catalog to `~/.axiomant/models.toml` (or point
 `supports_thinking`, `temperature`, `max_tokens`, `extra_body`, `tags`,
 `cost_in`/`cost_out`, `notes`.
 
+### Endpoint compatibility retries
+
+Axiomant distinguishes request-shape errors instead of treating every HTTP 400
+as a tool failure:
+
+- An explicit unsupported-tools/function-calling error retries once without
+  tools and shows a warning. This means the model cannot use local tools for
+  that conversation until the endpoint/model is changed.
+- If a reasoning model says that function tools conflict with
+  `reasoning_effort` and explicitly asks to omit `temperature`, Axiomant
+  retries **without `temperature` but with tools and reasoning settings
+  intact**. It remembers that compatible request shape for the client session.
+- Other API errors are shown unchanged rather than silently disabling tools.
+  Provider error messages are no longer cut off at 300 characters, since the
+  remediation is often at the end. The sampling compatibility retry is never
+  attempted after streamed output has begun, avoiding duplicated answers or
+  tool calls.
+
 ## Autocompaction
 
 Long conversations eventually fill the model's context window. Axiomant
@@ -402,6 +420,24 @@ test-connects before saving - a server that fails the test never reaches the
 config file. `${VAR}` references in values are kept as-is, so secrets can
 stay in the environment.
 
+## Readable streaming output
+
+The transient live area is deliberately smaller than the final transcript:
+
+- Reasoning folds automatically as soon as answer text starts, so a long
+  reasoning stream cannot push the actual answer off screen.
+- `/thinking fold` keeps reasoning compact throughout the turn and in
+  `/history`; `/thinking on` restores full reasoning and `/thinking off` hides
+  it. These commands affect the current session. For a persistent default use
+  `/config set ui.fold_thinking true`.
+- The streaming answer shows a bounded live tail (10 lines by default). Set
+  `/config set ui.live_answer_lines 20` to change it, or `0` for the old
+  unbounded preview. This never truncates the completed answer: `flush()` and
+  tool checkpoints print the full answer into normal terminal scrollback.
+- Reasoning is still stored according to `options.store_thinking`; folding is
+  only a display choice. With full display enabled, `/history` shows the stored
+  reasoning (subject to the existing display cap).
+
 ## Chat management
 
 Interactive commands:
@@ -418,7 +454,7 @@ Interactive commands:
 | `/system [text]` | show or replace the system prompt |
 | `/model <id\|name\|#>` | switch model (becomes the default) |
 | `/models` | show the model catalog |
-| `/thinking [on\|off]` | toggle thinking display |
+| `/thinking [on\|off\|fold]` | show full, hidden, or compact reasoning |
 | `/tools` | list available tools |
 | `/context [text]` | show or set global context included in every chat |
 | `/topic [name\|list\|add\|set\|instructions\|remove]` | show, change or manage chat topics |

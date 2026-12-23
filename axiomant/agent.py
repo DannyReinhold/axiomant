@@ -15,7 +15,7 @@ from rich.text import Text
 
 from .config import AppConfig
 from .compaction import compact_history, estimate_tokens, is_context_overflow, should_compact
-from .llm import LLMClient, LLMError
+from .llm import LLMClient, LLMError, is_tool_calling_rejection
 from . import reminders
 from . import shell_tool
 from . import screenshot_tool
@@ -265,6 +265,8 @@ class Agent:
                         think_chars += len(payload)
                         stats["think_tok"] = max(1, round(think_chars / cpt))
                         renderer.thinking("".join(thinking_parts))
+                    elif kind == "notice":
+                        renderer.notice(payload)
                     elif kind == "content":
                         text_parts.append(payload)
                         n_chars += len(payload)
@@ -310,9 +312,10 @@ class Agent:
                     tools
                     and not self._tools_unavailable
                     and not is_context_overflow(message)
-                    and ("tool" in message or "function" in message or "400" in message)
+                    and is_tool_calling_rejection(message)
                 ):
-                    # The endpoint may not accept tools — retry once without them.
+                    # Only an explicit tool/function rejection justifies this
+                    # fallback; arbitrary HTTP 400 errors need their own fix.
                     self._tools_unavailable = True
                     tools = []
                     renderer.notice("⚠ endpoint rejected tool calling — retrying without tools")
@@ -378,7 +381,9 @@ class Agent:
                 "role": "assistant", "content": assistant_message["content"],
                 "tool_calls": assistant_message["tool_calls"],
             })
-            renderer.commit()
+            # Put a completed answer into normal scrollback before tool
+            # output arrives; do not keep growing it inside the live area.
+            renderer.checkpoint()
             self.store.save(chat)
 
             # Everything appended since the request went out: this round's

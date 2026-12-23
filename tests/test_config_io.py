@@ -299,3 +299,24 @@ def test_serialize_value():
     assert config_io.toml_list(["x", "y"]) == '["x", "y"]'
     assert config_io.toml_inline_table({"K": "v"}) == '{K = "v"}'
 
+
+
+
+def test_readable_output_settings_apply_validate_and_save(tmp_path):
+    cfg = AppConfig()
+    assert config_io.apply_setting(cfg, "ui.fold_thinking", "true") is True
+    assert cfg.ui.fold_thinking is True
+    assert config_io.apply_setting(cfg, "ui.live_answer_lines", "20") == 20
+    assert cfg.ui.live_answer_lines == 20
+    assert config_io.apply_setting(cfg, "ui.live_answer_lines", "0") == 0
+    with pytest.raises(ValueError, match="live_answer_lines"):
+        config_io.apply_setting(cfg, "ui.live_answer_lines", "2")
+
+    path = tmp_path / "config.toml"
+    path.write_text("[ui]\nshow_thinking = true\n", encoding="utf-8")
+    config_io.save_setting(path, config_io.find_setting("ui.fold_thinking"), True)
+    config_io.save_setting(path, config_io.find_setting("ui.live_answer_lines"), 12)
+    text = path.read_text(encoding="utf-8")
+    assert "fold_thinking = true" in text
+    assert "live_answer_lines = 12" in text
+    assert "show_thinking = true" in text

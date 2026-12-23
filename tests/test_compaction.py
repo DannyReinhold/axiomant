@@ -647,3 +647,36 @@ def test_agent_compacts_within_tool_round_when_output_fills_context(tmp_path):
     assert agent.client.calls == 3  # tool round, summarize, final round
     assert chat.messages[-1]["role"] == "assistant"
     assert chat.messages[-1]["content"] == "done"
+
+
+
+def test_reasoning_temperature_error_is_not_mistaken_for_tool_rejection(tmp_path):
+    """The provider's sampling conflict must not disable the agent's tools."""
+    from axiomant.agent import Agent
+
+    class ReasoningConflictClient:
+        def __init__(self):
+            self.calls = 0
+
+        def stream_chat(self, messages, tools=None, model=None, max_tokens=None):
+            self.calls += 1
+            raise LLMError(
+                "API error 400: On this model, function tools conflict with the "
+                "default 'reasoning_effort' in Chat Completions. To use its "
+                "sampling defaults, omit 'temperature'."
+            )
+            yield  # pragma: no cover
+
+    cfg = AppConfig()
+    cfg.compaction.context_tokens = 100000
+    store = ChatStore(tmp_path / "chats")
+    agent = Agent(cfg, store, ReasoningConflictClient())
+    agent.chat = store.draft("m")
+    renderer = StubRenderer()
+
+    with pytest.raises(LLMError, match="omit 'temperature'"):
+        agent.run("q", renderer)
+
+    assert agent.client.calls == 1
+    assert not agent._tools_unavailable
+    assert not any("retrying without tools" in n for n in renderer.notices)

@@ -101,8 +101,8 @@ def test_live_render_path_keeps_status_visible():
 
 
 def test_renderer_smoke_live_stream():
-    """Full live turn with a long thinking block: no errors, and the complete
-    thinking + answer end up in scrollback when the turn is flushed."""
+    """A long reasoning stream folds when the answer starts; the answer and
+    a compact reasoning summary end up in scrollback when flushed."""
     buf = io.StringIO()
     console = Console(file=buf, width=60, height=12, force_terminal=True)
     renderer = TurnRenderer(console, AppConfig(), live=True)
@@ -112,7 +112,8 @@ def test_renderer_smoke_live_stream():
     renderer.flush()
     out = buf.getvalue()
     assert "hello world" in out
-    assert "think 99" in out  # full thinking committed to scrollback
+    assert "characters folded" in out  # reasoning cannot bury the final answer
+    assert "think 99" not in out
 
 
 # ------------------------------------------------------------ status strip
@@ -135,3 +136,84 @@ def test_status_line_marks_estimated_rate():
     from axiomant.ui import status_line
     assert "~" in status_line({"tok_s": 5.0, "tok_est": True}).plain
     assert "tok/s~" not in status_line({"tok_s": 5.0, "tok_est": False}).plain
+
+
+# ------------------------------------------------------- readable live output
+
+
+def test_reasoning_folds_when_answer_starts_and_answer_survives_flush():
+    buf = io.StringIO()
+    console = Console(file=buf, width=60, height=20, force_terminal=True)
+    renderer = TurnRenderer(console, AppConfig(), live=False)
+    renderer.thinking("private reasoning " * 100)
+    renderer.content("final answer")
+    live_text = "\n".join(
+        _line_text(line) for line in console.render_lines(renderer._compose())
+    )
+    assert "reasoning folded" in live_text
+    assert "private reasoning" not in live_text
+    assert "final answer" in live_text
+
+    renderer.flush()
+    output = buf.getvalue()
+    assert "characters folded" in output  # reasoning cannot bury the answer
+    assert "private reasoning" not in output
+    assert "final answer" in output
+
+
+def test_fold_mode_commits_compact_reasoning_summary():
+    buf = io.StringIO()
+    console = Console(file=buf, width=60, height=20)
+    cfg = AppConfig()
+    cfg.ui.fold_thinking = True
+    renderer = TurnRenderer(console, cfg, live=False)
+    renderer.thinking("reasoning that should stay folded")
+    renderer.flush()
+    output = buf.getvalue()
+    assert "characters folded" in output
+    assert "reasoning that should stay folded" not in output
+
+
+def test_live_answer_preview_is_bounded_but_flush_prints_complete_answer():
+    buf = io.StringIO()
+    console = Console(file=buf, width=50, height=30, force_terminal=True)
+    cfg = AppConfig()
+    cfg.ui.markdown = False
+    cfg.ui.live_answer_lines = 5
+    renderer = TurnRenderer(console, cfg, live=False)
+    answer = "\n".join(f"answer line {i}" for i in range(30))
+    renderer.content(answer)
+    panel = renderer._answer_panel(answer, streaming=True)
+    assert panel.height == 5
+    preview = "\n".join(
+        _line_text(line) for line in console.render_lines(renderer._compose())
+    )
+    assert "answer line 29" in preview
+    assert "answer line 0" not in preview
+    assert "assistant" in preview  # cropping must not remove the panel title
+    assert len(console.render_lines(renderer._compose())) <= 9  # panel + status
+
+    renderer.flush()
+    output = buf.getvalue()
+    assert "answer line 0" in output
+    assert "answer line 29" in output
+
+
+def test_zero_live_answer_lines_preserves_unbounded_preview():
+    console = Console(width=50, height=30)
+    cfg = AppConfig()
+    cfg.ui.live_answer_lines = 0
+    renderer = TurnRenderer(console, cfg, live=False)
+    panel = renderer._answer_panel("answer", streaming=True)
+    assert panel.height is None  # ordinary Panel: no preview height cap
+
+
+def test_short_live_answer_is_not_padded_to_preview_height():
+    console = Console(width=50, height=30)
+    cfg = AppConfig()
+    cfg.ui.markdown = False
+    cfg.ui.live_answer_lines = 10
+    renderer = TurnRenderer(console, cfg, live=False)
+    renderer.content("short answer")
+    lines = console.render_lines(renderer._compose())
+    assert len(lines) == 5  # 3-line answer panel + 2-line status content
