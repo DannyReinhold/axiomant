@@ -171,7 +171,7 @@ class SlashCompleter(Completer):
         "/help", "/new", "/chats", "/use", "/rename", "/delete", "/history",
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
         "/reminders", "/clear", "/quit", "/exit", "/config", "/compact",
-        "/context", "/topic", "/memory",
+        "/context", "/topic", "/memory", "/project", "/projects",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -295,11 +295,14 @@ class InteractiveApp(ConfigUI):
         title = self.chat.title if self.chat else "…"
         model = self.cfg.llm.model or "?"
         topic = f" topic: {self.chat.topic} " if self.chat and self.chat.topic else ""
+        if self._project:
+            title = f"{self._project} / {title}"
         row = [
             ("", f" {title}{topic} "),
             ("", f"🧭 model: {model} "),
-            ("", f"📁 {os.getcwd()} "),
         ]
+        if not self._project:
+            row.append(("", f"📁 {self.cfg.shell.working_dir or os.getcwd()} "))
         s = self._last_stats
         if s and (
             s.get("tok_s") or s.get("prompt_tokens") is not None
@@ -836,6 +839,57 @@ class InteractiveApp(ConfigUI):
             self.console.print(f"[dim]current chat topic:[/] {self.chat.topic or '(none)'} "
                                f"[dim]({self.chat.topic_source or 'automatic'})[/]")
 
+    @property
+    def _project(self) -> str:
+        return self.chat.project if self.chat else ""
+
+    def _project_command(self, rest: str) -> None:
+        db = self.store.db
+        parts = rest.split(maxsplit=1)
+        action = parts[0].lower() if parts else ""
+        value = parts[1] if len(parts) > 1 else ""
+        try:
+            if action == "list":
+                table = Table(title="projects")
+                table.add_column("name")
+                table.add_column("working directory")
+                for name, path in db.projects().items():
+                    table.add_row(name + (" *" if name == self._project else ""), Text(path))
+                self.console.print(table)
+                self.console.print("[dim]/project add <name> <directory> or /project <name>[/]")
+                return
+            if not action:
+                name = self._project
+            elif action == "add":
+                args = value.split(maxsplit=1)
+                if len(args) != 2:
+                    raise ValueError("usage: /project add <name> <directory>")
+                path = args[1]
+                if len(path) >= 2 and path[0] == path[-1] and path[0] in ('"', "'"):
+                    path = path[1:-1]
+                if not path.strip():
+                    raise ValueError("Directory required")
+                name = db.add_project(args[0], path)
+            elif action == "use" and value:
+                name = value.lower()
+            elif value or action == "use":
+                raise ValueError("usage: /project <name> or /project off")
+            else:
+                name = "" if action == "off" else action
+            directory = db.project_directory(name) if name else self.cfg.shell.working_dir or os.getcwd()
+            if name != self._project:
+                chat = db.latest_in_project(name) or self.store.draft(self.cfg.llm.model)
+                chat.project = name
+                self.chat = chat
+                if self.agent is not None:
+                    self.agent.chat = chat
+                    self.agent.reset_chat_state()
+                self._last_stats = {}
+            title = self.chat.title if self.chat else "untitled"
+            self.console.print(Text(f"Project: {name or '(none)'} | {directory} | chat: {title}"))
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.console.print(Text(str(exc), style="red"))
+
     def _memory_command(self, rest: str) -> None:
         """Manage durable facts; every entry retains source and timestamps."""
         parts = rest.split(maxsplit=1)
@@ -848,23 +902,23 @@ class InteractiveApp(ConfigUI):
                     self.console.print("[red]usage: /memory add <key> <content>[/]")
                     return
                 entry = self.store.db.add_memory(key, content, "user",
-                                                  source_chat_id=self.chat.id if self.chat else "")
+                                                  source_chat_id=self.chat.id if self.chat else "", project=self._project)
                 self.console.print(Panel(Text(format_memory(entry)), title="memory saved"))
             elif action in ("remove", "delete", "deactivate"):
-                entry = self.store.db.set_memory_active(value, False)
+                entry = self.store.db.set_memory_active(value, False, project=self._project)
                 self.console.print("[dim]memory deactivated[/]" if entry else "[red]memory id not found[/]")
             elif action in ("restore", "activate"):
-                entry = self.store.db.set_memory_active(value, True)
+                entry = self.store.db.set_memory_active(value, True, project=self._project)
                 self.console.print("[dim]memory activated[/]" if entry else "[red]memory id not found[/]")
             elif action in ("show", "get"):
-                entry = self.store.db.get_memory(value)
+                entry = self.store.db.get_memory(value, project=self._project)
                 self.console.print(Panel(Text(format_memory(entry) if entry else "not found"), title="memory"))
             elif action == "list":
-                entries = self.store.db.list_memory(value, include_inactive=True)
+                entries = self.store.db.list_memory(value, include_inactive=True, project=self._project)
                 if not entries:
                     self.console.print("[dim]no memories[/]")
                 else:
-                    table = Table(title="durable memory", header_style="bold")
+                    table = Table(title=f"durable memory: {self._project or 'global'}", header_style="bold")
                     for column in ("id", "key", "source", "created", "updated", "active", "content"):
                         table.add_column(column, overflow="fold")
                     for entry in entries:
@@ -901,6 +955,8 @@ class InteractiveApp(ConfigUI):
             "/reminders": lambda: self._reminders_command(rest),
             "/context": lambda: self._context_command(rest),
             "/topic": lambda: self._topic_command(rest),
+            "/projects": lambda: self._project_command("list"),
+            "/project": lambda: self._project_command(rest),
             "/memory": lambda: self._memory_command(rest),
             "/compact": self._compact_now,
             "/config": lambda: self._config_command(rest),
@@ -914,7 +970,9 @@ class InteractiveApp(ConfigUI):
         return False
 
     def _new_chat(self, rest: str) -> None:
+        project = self._project
         self.chat = self.store.draft(self.cfg.llm.model)
+        self.chat.project = project
         if rest:
             self.chat.title = rest[:60]
         if self.agent is not None:
@@ -975,7 +1033,12 @@ class InteractiveApp(ConfigUI):
             self.cfg.llm.system_prompt = rest
             self.console.print("[dim]system prompt updated for this session[/]")
         else:
-            self.console.print(Panel(Text(build_system_prompt(self.cfg)), title="system prompt"))
+            try:
+                prompt = build_system_prompt(self.cfg, self.chat, self.store)
+            except ValueError as exc:
+                self.console.print(Text(str(exc), style="red"))
+                return
+            self.console.print(Panel(Text(prompt), title="system prompt"))
 
     def _thinking_command(self, rest: str) -> None:
         mode = rest.strip().lower()
@@ -1016,6 +1079,9 @@ class InteractiveApp(ConfigUI):
             ("/reminders [cancel <id>]", "list scheduled reminders or cancel one"),
             ("/context [text]", "show or set global context included in every chat"),
             ("/topic [name|list|add|remove]", "show, change or manage chat topics"),
+            ("/projects", "list projects (* active)"),
+            ("/project [name|off]", "show or switch project and resume its latest chat"),
+            ("/project add <name> <directory>", "register and activate a project"),
             ("/memory [list|add|remove|show]", "manage durable memories"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
             ("/compact", "summarize old history to free up context"),
@@ -1042,13 +1108,14 @@ class InteractiveApp(ConfigUI):
             return
         table = Table(header_style="bold", title="chats")
         table.add_column("id", style="cyan", no_wrap=True)
+        table.add_column("project")
         table.add_column("title")
         table.add_column("msgs", justify="right")
         table.add_column("updated")
         for chat in chats:
             updated = _dt.datetime.fromtimestamp(chat.updated_at).strftime("%Y-%m-%d %H:%M")
             marker = " →" if self.chat and chat.id == self.chat.id else ""
-            table.add_row(chat.id, chat.title + marker, str(len(chat.messages)), updated)
+            table.add_row(chat.id, chat.project or "-", chat.title + marker, str(len(chat.messages)), updated)
         self.console.print(table)
 
     def _delete_chat(self, rest: str) -> None:
@@ -1072,7 +1139,7 @@ class InteractiveApp(ConfigUI):
             self.store.delete(chat.id)
             self.console.print("[dim]deleted[/]")
             if self.chat and self.chat.id == chat.id:
-                self.chat = self.store.draft(self.cfg.llm.model)
+                self._new_chat("")
         else:
             self.console.print("[dim]kept[/]")
 

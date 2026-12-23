@@ -54,27 +54,27 @@ def format_memory(entry: MemoryEntry) -> str:
 
 
 def execute_memory_tool(name: str, args: dict[str, Any], db: Database,
-                        chat_id: str = "") -> tuple[str, bool]:
+                        chat_id: str = "", *, project: str = "") -> tuple[str, bool]:
     try:
         if name == "list_memory":
             entries = db.list_memory(str(args.get("query") or ""),
-                                     include_inactive=bool(args.get("include_inactive", False)))
+                                     project=project, include_inactive=bool(args.get("include_inactive", False)))
             if not args.get("include_inactive"):
                 seen: set[str] = set()
                 entries = [e for e in entries if not (e.key in seen or seen.add(e.key))]
             return ("\n\n".join(format_memory(e) for e in entries) if entries else "No matching memories."), True
         if name == "get_memory":
-            entry = db.get_memory(str(args.get("key") or ""))
+            entry = db.get_memory(str(args.get("key") or ""), project=project)
             return (format_memory(entry) if entry else "No active memory with that key or id prefix."), entry is not None
         if name == "remember":
             tags = args.get("tags") or []
             if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
                 return "ERROR: tags must be a list of strings.", False
             entry = db.add_memory(str(args.get("key") or ""), str(args.get("content") or ""),
-                                  source="chat", source_chat_id=chat_id, tags=tags)
+                                  source="chat", source_chat_id=chat_id, tags=tags, project=project)
             return "Saved durable memory.\n" + format_memory(entry), True
         if name == "forget_memory":
-            entry = db.set_memory_active(str(args.get("id") or ""), False)
+            entry = db.set_memory_active(str(args.get("id") or ""), False, project=project)
             return ("Deactivated memory " + entry.id) if entry else "ERROR: memory id not found.", entry is not None
     except ValueError as exc:
         return f"ERROR: {exc}", False
