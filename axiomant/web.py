@@ -276,8 +276,21 @@ class Workspace:
             with self.lock:
                 if error:
                     self.errors[chat.id] = error
+                try:
+                    self.notify(turn, reminder, error)
+                except Exception:
+                    logging.exception("Failed to record web notification for %s", chat.id)
                 self.turn = None
                 self.dispatcher.wake.set()
+
+    def notify(self, turn, reminder, error):
+        # Track completed turns, not revisions (also changed by tools and renames).
+        with self.store.db.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO web_unread(chat_id,turn) VALUES (?,?)",
+                       (turn.chat_id, turn.prefix))
+            if reminder:
+                db.execute("INSERT INTO web_alerts(turn,chat_id,preview,failed) VALUES (?,?,?,?)",
+                           (turn.prefix, turn.chat_id, reminder.prompt[:240], bool(error)))
 
     def close(self):
         self.dispatcher.stop()
@@ -298,13 +311,15 @@ class Workspace:
 
     def state(self, key, known, *, include_models=False):
         with self.lock:
-            rows = self.store.db.read("SELECT id,title,revision,project,model FROM chats ORDER BY updated_at DESC,id")
+            rows = self.store.db.read("""SELECT id,title,revision,project,model,turn AS unread
+                FROM chats LEFT JOIN web_unread ON chat_id=id ORDER BY updated_at DESC,id""")
+            alerts = self.store.db.read("SELECT * FROM web_alerts ORDER BY rowid")
             turn = self.turn
             ui = self.cfg.ui
             saved = next((r['model'] for r in rows if r['id'] == key), '')
             data = dict(shell=self.policy('shell', key or ''), mcpPolicy=self.policy('mcp', key or ''),
                         model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
-                        projects=self.store.db.projects(),
+                        projects=self.store.db.projects(), alerts=[dict(a) for a in alerts],
                         foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=[dict(r) for r in rows],
                         active=turn.chat_id if turn else None, error=self.errors.get(key))
             if include_models:
@@ -336,6 +351,15 @@ class Workspace:
             raise HTTPException(400)
         if 'op' in body:
             with self.lock:
+                if body["op"] in ("read", "dismiss"):
+                    # A delayed acknowledgement must never clear a newer turn.
+                    query = ("DELETE FROM web_unread WHERE chat_id=? AND turn=?" if body["op"] == "read"
+                             else "DELETE FROM web_alerts WHERE chat_id=? AND turn=?")
+                    if not isinstance(body.get("turn"), str):
+                        raise HTTPException(400, "Missing turn")
+                    with self.store.db.transaction() as db:
+                        db.execute(query, (body.get("id"), body["turn"]))
+                    return {}
                 if body["op"] in ("shell_policy", "mcp_policy"):
                     kind = body["op"].split('_')[0]
                     if self.policy(kind)['locked']:

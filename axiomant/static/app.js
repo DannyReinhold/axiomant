@@ -27,14 +27,80 @@ function element(tag, text, cls = '') {
   return node;
 }
 
+let currentOnly = false, alerts = [];
 function sidebar() {
-  const filter = $('search').value.toLowerCase();
-  $('chats').replaceChildren(...chats.filter(c => c.project === project && c.title.toLowerCase().includes(filter)).map(c => {
-    const button = element('button', c.title, c.id === id ? 'selected' : '');
-    button.onclick = () => select(c.id);
-    return button;
-  }));
+  const filter = $('search').value.trim().toLowerCase();
+  const unread = chats.filter(c => c.unread).length;
+  $('allChats').textContent = unread ? `All projects (${unread})` : 'All projects';
+  $('allChats').setAttribute('aria-pressed', !currentOnly);
+  $('projectChats').setAttribute('aria-pressed', currentOnly);
+  $('menu').textContent = unread ? `☰ ${unread}` : '☰';
+  document.title = (alerts.length ? `🔔 ${alerts.length} · ` : '') + (unread ? `(${unread}) ` : '') + 'Axiomant';
+  const visible = chats.filter(c => (!currentOnly || c.project === project) &&
+    `${c.project || 'No project'} ${c.title}`.toLowerCase().includes(filter));
+  const list = $('chats');
+  list.replaceChildren();
+  for (const pending of [true, false]) {
+    const group = visible.filter(c => !!c.unread === pending);
+    if (!group.length) continue;
+    list.append(element('small', pending ? `UNREAD · ${group.length}` : 'RECENT CHATS'));
+    for (const c of group) {
+      const row = button('', () => select(c.id), c.id === id ? 'selected' : '');
+      row.classList.toggle('unread', pending);
+      row.title = c.title;
+      row.append(element('span', c.project || 'No project'), document.createTextNode(c.title));
+      list.append(row);
+    }
+  }
 }
+$('allChats').onclick = () => { currentOnly = false; sidebar(); };
+$('projectChats').onclick = () => { currentOnly = true; sidebar(); };
+
+function showAlerts(next) {
+  if (JSON.stringify(next) === JSON.stringify(alerts)) return;
+  alerts = next;
+  $('alerts').replaceChildren(...alerts.map(a => {
+    const toast = element('article', '', a.failed ? 'failed' : '');
+    const dismiss = async () => {
+      try {
+        await api('', {op:'dismiss', id:a.chat_id, turn:a.turn});
+        showAlerts(alerts.filter(item => item.turn !== a.turn));
+      } catch (err) { $('error').textContent = err.message; }
+    };
+    const close = button('×', dismiss);
+    close.setAttribute('aria-label', 'Dismiss reminder');
+    toast.append(close, element('strong', a.failed ? '⚠ Reminder failed' : '🔔 Reminder'),
+      element('div', a.preview), button('Open chat →', () => {
+        if (posting) return;
+        select(a.chat_id);
+        dismiss();
+      }));
+    return toast;
+  }));
+  sidebar();
+}
+
+const reading = new Set();
+async function markVisibleRead() {
+  const chat = chats.find(c => c.id === id), scroll = $('scroll');
+  if (!chat?.unread || !version || reading.has(chat.unread) || !document.hasFocus() || document.hidden ||
+      document.querySelector('dialog[open]') || document.body.classList.contains('drawer') ||
+      scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 100) return;
+  const turn = chat.unread;
+  reading.add(turn);
+  try {
+    await api('', {op:'read', id:chat.id, turn});
+    const latest = chats.find(c => c.id === chat.id);
+    if (latest?.unread === turn) {
+      latest.unread = null;
+      sidebar();
+    }
+  } catch (err) { $('error').textContent = err.message; }
+  finally { reading.delete(turn); }
+}
+$('scroll').addEventListener('scroll', markVisibleRead);
+window.addEventListener('focus', markVisibleRead);
+$('panel').addEventListener('close', markVisibleRead);
 
 const picker = $('promptModel');
 let catalog = null, pendingModel = '', defaultModel = '', chatModel = '';
@@ -263,11 +329,13 @@ async function refresh() {
     const data = await api('?' + query);
     if (generation !== current) return;
     render(data);
+    showAlerts(data.alerts);
     if ($('gate').open) {
       $('gate').close();
       $('token').value = '';
       if (data.active) return select(data.active);
     }
+    markVisibleRead();
     timer = setTimeout(refresh, data.active ? 500 : 5000);
   } catch (err) {
     if (generation !== current) return;

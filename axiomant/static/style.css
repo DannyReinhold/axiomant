@@ -106,3 +106,20 @@ button.cmd{display:grid;grid-template-columns:7rem 1fr;align-items:center;text-a
 .preset-controls button{flex:1;padding:8px 10px}
 
 #allowChat,#shellAuto,#mcpAuto{color:#ffce91;background:#392d21;margin:4px 0}
+#scope{display:flex;background:var(--card);border-radius:12px;padding:3px}
+#scope button{flex:1;font-size:.8rem;padding:4px;min-height:34px;color:var(--dim)}
+#scope button[aria-pressed=true]{background:#28443d;color:var(--mint)}
+nav small,nav button span{display:block;overflow:hidden;text-overflow:ellipsis}
+nav small{padding-bottom:5px}
+nav button span{font-size:.75rem;color:var(--dim)}
+nav button.unread{font-weight:700;background:#19312d;color:#fff;border-left:4px solid var(--mint);margin-bottom:4px}
+nav button.unread span{color:var(--mint)}
+nav button.unread span::before{content:'●  '}
+nav button.unread:hover,nav button.unread.selected{background:#285049}
+#alerts{position:fixed;z-index:3;right:12px;top:12px;width:min(370px,100% - 24px);max-height:45dvh;overflow:auto;border-radius:16px;box-shadow:0 8px 32px #0007}
+#alerts article{background:#ffda85;color:#302009;padding:14px 18px;border-radius:16px;overflow-wrap:anywhere}
+#alerts article+article{margin-top:6px}
+#alerts .failed{background:#ffab97}
+#alerts button:first-child{float:right;font-size:1.5rem;padding:0 12px}
+#alerts button:last-child{background:#302009;color:white;margin-top:8px}
+#alerts button:first-child:hover{background:#0002}

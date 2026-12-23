@@ -30,7 +30,10 @@
     <button id="new" class="accent">＋ &nbsp; New chat</button>
     <select id="project" aria-label="Current project"></select>
     <input type="search" placeholder="Find a chat" aria-label="Find a chat" id="search">
-    <small>RECENT CHATS</small>
+    <div id="scope" aria-label="Chat list filter" role="group">
+      <button id="allChats" aria-pressed="true">All projects</button>
+      <button id="projectChats" aria-pressed="false">Current only</button>
+    </div>
     <nav id="chats"></nav>
     <div id="actions">
       <button id="reminders">Reminders</button><button id="projects">Projects</button>
@@ -38,6 +41,7 @@
       <button id="settings">Settings</button><button id="lock">Lock</button>
     </div>
   </aside>
+  <section id="alerts" aria-live="assertive" aria-label="Reminder alerts"></section>
   <main>
     <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" title="Change the global default for new chats"></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
     <section id="scroll">

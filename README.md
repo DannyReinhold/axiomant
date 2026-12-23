@@ -133,6 +133,12 @@ URLs or local storage. Rotate it by restarting with a new token. Anyone with
 access and this token can read **all chats** and authorize tools as the server
 account. This is not a multi-user service or a sandbox.
 
+The sidebar defaults to **All projects**, with unread web replies first, then
+recent chats across projects. **Current only** filters the list. Opening a chat
+selects its project for new chats. Web reminders leave a persistent in-app
+alert until opened or dismissed. Read status and dismissals are shared across
+browsers. These aren't OS notifications; reconnect to see missed reminders.
+
 Search and resume chats, start a new one, or reconnect to a running answer
 from another device. One web turn runs at a time; closing the tab does not
 cancel it. Chats are shared with the terminal **using the same server account

@@ -109,6 +109,21 @@ def wait_until(predicate):
     pytest.fail('condition not met')
 
 
+def test_unread_tracks_completed_turns(workspace):
+    workspace.client = Answer()
+    key = workspace.start('', 'first')['id']
+    workspace.worker.join(3)
+    first = workspace.state(key, '')['chats'][0]['unread']
+    assert first
+    workspace.start(key, 'second')
+    workspace.worker.join(3)
+    workspace.action(dict(op='read', id=key, turn=first))
+    second = workspace.state('', '')['chats'][0]['unread']
+    assert second and second != first
+    workspace.action(dict(op='read', id=key, turn=second))
+    assert not workspace.state('', '')['chats'][0]['unread']
+
+
 def test_background_reminders(workspace):
     workspace.client = Answer()
     workspace.cfg.reminders.enabled = True
@@ -126,6 +141,17 @@ def test_background_reminders(workspace):
         messages = workspace.store.get(target.id).messages
         assert 'first' in messages[0]['content'] and messages[-1]['role'] == 'assistant'
     assert not workspace.dispatcher.thread.is_alive()
+    restarted = Workspace(workspace.cfg, Answer())
+    try:
+        state = restarted.state('', '')
+        assert all(chat['unread'] for chat in state['chats'])
+        first, second = state['alerts']
+        assert first['preview'] == 'first' and first['chat_id'] == target.id
+        restarted.action(dict(op='dismiss', id=target.id, turn=first['turn']))
+        assert restarted.state('', '')['alerts'] == [second]
+        assert restarted.state(target.id, '')['chats'][1]['unread']
+    finally:
+        restarted.close()
 
 
 def test_busy_and_failed_reminder(workspace):
