@@ -128,6 +128,7 @@ class Agent:
         self.reminder_lease: tuple[object, object] | None = None
         self._pending_images: list[dict] = []
         self.input_images = []
+        self.media_input = None
 
     # ------------------------------------------------------------------ tools
 
@@ -235,6 +236,9 @@ class Agent:
         spec = media.generator(self.cfg)
         system_prompt = "" if spec else build_system_prompt(self.cfg, chat=chat, store=self.store)
         chat.messages.append({"role": "user", "content": user_text})
+        inputs, self.media_input = self.media_input, None
+        if spec and inputs:
+            chat.messages[-1]["media_labels"] = inputs.labels
         if not chat.title or chat.title == "untitled":
             first = user_text.strip().splitlines()[0] if user_text.strip() else "untitled"
             chat.title = first[:48]
@@ -243,7 +247,8 @@ class Agent:
 
         if spec:
             renderer.notice(f"Generating {spec.output} with {spec.id}...")
-            name = media.generate(self.cfg, spec, user_text)
+            name = (media.generate(self.cfg, spec, user_text, inputs) if inputs else
+                    media.generate(self.cfg, spec, user_text))
             message = f"Generated {spec.output}: {name}"
             chat.messages.append({"role": "assistant", "content": message, "model": spec.id,
                                   "media": name})

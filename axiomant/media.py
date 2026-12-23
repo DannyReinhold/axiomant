@@ -127,7 +127,27 @@ def _router_video(client, base, body, auth, deadline):
     yield from fetch(status['unsigned_urls'][0])
 
 
-def _generate(client, spec, prompt, key, deadline):
+def _add_inputs(body, spec, inputs):
+    body['prompt'] = inputs.prompt(body['prompt'])
+    parts = []
+    for i, (mime, data) in enumerate(inputs.assets):
+        kind = mime.split('/')[0] + '_url'
+        url = f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
+        if spec.provider == 'xai' and inputs.mode == 'start':
+            body['image'] = {'url': url}
+            return
+        if spec.provider != 'openrouter':
+            raise MediaError('Unsupported media input provider')
+        part = {'type': kind, kind: {'url': url}}
+        if inputs.mode in ('start', 'frames'):
+            part['frame_type'] = ('first_frame', 'last_frame')[i]
+        parts.append(part)
+    body['frame_images' if inputs.mode in ('start', 'frames') else 'input_references'] = parts
+    if inputs.mode in ('edit', 'extend'):
+        body['task'] = inputs.mode
+
+
+def _generate(client, spec, prompt, key, deadline, inputs=None):
     base = spec.base_url.rstrip('/')
     if not base.startswith('https://'):
         raise MediaError('Media providers require an HTTPS base URL')
@@ -136,14 +156,23 @@ def _generate(client, spec, prompt, key, deadline):
     router = spec.provider == 'openrouter'
     if router and base != 'https://openrouter.ai/api/v1':
         raise MediaError('Unexpected OpenRouter media endpoint')
+    edits = inputs and spec.provider == 'openai' and spec.output == 'image'
+    if inputs and not edits:
+        _add_inputs(body, spec, inputs)
     if spec.output == 'image':
         if router:
             body.update(n=1, response_format='b64_json')
         else:
             body.update(n=1, output_format='png')
         url = base + ('/images' if router else '/images/generations')
-        data = json.loads(b''.join(_chunks(client, 'POST', url, deadline,
-                                         headers=auth, json=body)))
+        if edits:
+            body['prompt'] = inputs.prompt(prompt)
+            files = [('image[]', (f'input{i}.{mime.split("/")[1]}', data, mime))
+                     for i, (mime, data) in enumerate(inputs.assets)]
+            chunks = _chunks(client, 'POST', base + '/images/edits', deadline, headers=auth, data=body, files=files)
+        else:
+            chunks = _chunks(client, 'POST', url, deadline, headers=auth, json=body)
+        data = json.loads(b''.join(chunks))
         yield base64.b64decode(data['data'][0]['b64_json'], validate=True)
     elif spec.output == 'speech':
         body = {'voice': 'alloy', **spec.extra_body}
@@ -208,7 +237,7 @@ def preview_speech(spec, text: str) -> bytes:
     return bytes(audio)
 
 
-def generate(cfg, spec, prompt: str) -> str:
+def generate(cfg, spec, prompt: str, inputs=None) -> str:
     """Publish a complete file or nothing. Never retry a billable POST."""
     if not spec.enabled or spec.output not in FORMATS:
         raise MediaError('Unsupported media model')
@@ -224,7 +253,7 @@ def generate(cfg, spec, prompt: str) -> str:
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
             tmp = Path(f.name)
             with httpx.Client(follow_redirects=False) as client:
-                for chunk in _generate(client, spec, prompt, key, deadline):
+                for chunk in _generate(client, spec, prompt, key, deadline, inputs):
                     f.write(chunk)
             f.seek(0)
             header = f.read(16)
