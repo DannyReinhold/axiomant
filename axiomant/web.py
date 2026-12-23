@@ -21,7 +21,7 @@ from starlette.routing import Route
 
 from . import cancellation, uploads
 from .agent import Agent
-from . import media, media_options, media_presets
+from . import media, media_options, media_presets, references
 from .dispatcher import ReminderDispatcher
 from .web_controls import controls, manage, model_config, model_options
 from .web_commands import command
@@ -56,6 +56,8 @@ def transcript(chat, thinking):
             item = dict(role=role, text=text, model=msg.get("model", ""))
             if role == 'assistant' and media.valid_name(msg.get('media')):
                 item['media'] = msg['media']
+            if role == 'user' and msg.get('media_labels'):
+                item['mediaLabels'] = msg['media_labels']
             items.append(item)
         if msg.get('round_limit'):
             items.append(dict(role='notice', text=f"Tool round limit reached ({msg['round_limit']})."))
@@ -224,7 +226,7 @@ class Workspace:
         finally:
             self.preview_lock.release()
 
-    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None):
+    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None, media_input=None):
         if self.closing:
             raise HTTPException(503, "Workspace shutting down")
         if chat.id in self.turns:
@@ -244,12 +246,16 @@ class Workspace:
                 prompt += '\n\nTemporary server files (24h):\n' + '\n'.join(map(str, files))
             if images:
                 prompt += '\n\n' + '\n'.join('[Image: ' + path.name[36:] + ']' for path in images)
+        inputs = references.prepare(cfg, spec, media_input) if media_input is not None else None
         if not chat.revision:
             chat.model = cfg.llm.model
             self.store.save(chat)
         self.errors.pop(chat.id, None)
         turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
         turn.images = images
+        turn.media_input = inputs
+        if inputs:
+            turn.items[-1]['mediaLabels'] = inputs.labels
         if spec:
             turn.status = "Generating " + spec.output
         turn.worker = threading.Thread(target=self.run, args=(chat, prompt, turn, reminder, cfg))
@@ -261,7 +267,7 @@ class Workspace:
             raise
         return dict(id=chat.id)
 
-    def start(self, key, prompt, project='', model=None, options=None, attachments=None):
+    def start(self, key, prompt, project='', model=None, options=None, attachments=None, media_input=None):
         with self.lock:
             if key:
                 chat = self.chat(key)
@@ -272,7 +278,8 @@ class Workspace:
                     self.store.db.project_directory(project)
                 chat = self.store.draft(self.cfg.llm.model)
                 chat.title, chat.project = prompt[:48], project
-            return self.launch(chat, prompt, model=model, options=options, attachments=attachments)
+            return self.launch(chat, prompt, model=model, options=options, attachments=attachments,
+                               media_input=media_input)
 
     def run(self, chat, prompt, turn, reminder, cfg):
         error = None
@@ -287,6 +294,7 @@ class Workspace:
                 else:
                     agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
                 agent.input_images = turn.images
+                agent.media_input = turn.media_input
                 agent.chat = chat
                 agent.run(prompt, turn)
         except cancellation.Stopped:
@@ -401,6 +409,8 @@ class Workspace:
     def action(self, body):
         if not isinstance(body, dict) or not isinstance(body.get("id", ""), str):
             raise HTTPException(400)
+        if body.get('op') == 'references':
+            return references.manage(self.cfg, body)
         if 'op' in body:
             with self.lock:
                 if body['op'] in ('continue_rounds', 'finish_rounds'):
@@ -455,7 +465,8 @@ class Workspace:
                 return manage(self, body)
         if isinstance(body.get("prompt"), str) and body["prompt"].strip():
             return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""),
-                              model=body.get("model"), options=body.get("options"), attachments=body.get("attachments"))
+                              model=body.get("model"), options=body.get("options"), attachments=body.get("attachments"),
+                              media_input=body.get("mediaInput"))
         if isinstance(body.get("allow"), bool):
             with self.lock:
                 remember = body.get('scope', 'once')
@@ -479,6 +490,14 @@ def create_app(workspace, token):
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
                                       f"Bearer {token}".encode()):
             raise HTTPException(401, "Invalid access token")
+
+    async def photo(request):
+        authenticate(request)
+        thumb = await run_in_threadpool(references.thumbnail, workspace.cfg, request.path_params['key'])
+        if not thumb:
+            raise HTTPException(404)
+        return Response(thumb, media_type='image/jpeg', headers={
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
 
     async def generated(request):
         authenticate(request)
@@ -547,7 +566,7 @@ def create_app(workspace, token):
 
     async def asset(request):
         name = request.url.path[1:] or "index.html"
-        if name not in ("index.html", "app.js", "style.css"):
+        if name not in ("index.html", "app.js", "references.js", "style.css"):
             raise HTTPException(404)
         return FileResponse(STATIC / name, headers={
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -568,6 +587,7 @@ def create_app(workspace, token):
             await run_in_threadpool(workspace.close)
 
     return Starlette(lifespan=lifespan, routes=[Route("/api", api, methods=["GET", "POST"]),
+                             Route("/references/{key}", photo),
                              Route("/upload", upload, methods=["POST"]),
                              Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
 

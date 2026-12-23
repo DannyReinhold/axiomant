@@ -58,11 +58,12 @@ class ModelSpec:
     notes: str = ""
     enabled: bool = True
     output: str = "text"
+    media_inputs: dict[str, int] = field(default_factory=dict)
 
     @property
     def inputs(self) -> list[str]:
         # Modalities exposed by this adapter, not every native provider feature.
-        return ["text", "image"] if self.supports_vision else ["text"]
+        return (["text", "image"] if self.supports_vision else ["text"]) + (["video"] if "edit" in self.media_inputs else [])
 
     @property
     def capabilities(self) -> str:
@@ -108,6 +109,7 @@ class ModelSpec:
             cost_out=data.get("cost_out"),
             notes=str(data.get("notes", "")),
             enabled=bool(data.get("enabled", True)),
+            media_inputs=dict(data.get("media_inputs") or {}),
             output=str(data.get("output", "text")).strip().lower(),
         )
 

@@ -372,7 +372,8 @@ provider = "openai"
 name = "GPT Image 2"
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 5 }
 supports_tools = false
 supports_thinking = false
 tags = ["image", "media"]
@@ -400,7 +401,8 @@ provider = "openrouter"
 name = "GPT Image 2"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 5 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "openai", "image", "media"]
@@ -413,7 +415,8 @@ provider = "openrouter"
 name = "GPT Image 2.6 Flare"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 5 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "openai", "image", "media"]
@@ -426,7 +429,8 @@ provider = "openrouter"
 name = "Nano Banana 3"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 5 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "google", "image", "media"]
@@ -438,7 +442,8 @@ provider = "openrouter"
 name = "Muse Image 2"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 5 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "meta", "image", "media"]
@@ -451,7 +456,8 @@ provider = "openrouter"
 name = "Qwen Image 3 Pro"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 3 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "qwen", "image", "media"]
@@ -463,7 +469,8 @@ provider = "openrouter"
 name = "FLUX 3.1 Image"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 5 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "black-forest-labs", "image", "media"]
@@ -478,7 +485,8 @@ provider = "openrouter"
 name = "Grok Imagine Video 1.5"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { start = 1, frames = 2 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "x-ai", "video", "media"]
@@ -491,7 +499,8 @@ provider = "openrouter"
 name = "Muse Video 2"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { references = 5, edit = 1, extend = 1 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "meta", "video", "media"]
@@ -504,7 +513,8 @@ provider = "openrouter"
 name = "Seedance 2.6 Flash"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { start = 1, frames = 2 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "bytedance", "video", "media"]
@@ -517,7 +527,8 @@ provider = "openrouter"
 name = "Veo 3.1 Lite"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { start = 1, frames = 2 }
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "google", "video", "media"]
@@ -584,7 +595,8 @@ provider = "xai"
 name = "Grok Imagine Video 1.5"
 base_url = "https://api.grok.com/v1"
 api_key_env = "XAI_API_KEY"
-supports_vision = false
+supports_vision = true
+media_inputs = { start = 1 }
 supports_tools = false
 supports_thinking = false
 tags = ["video", "media"]

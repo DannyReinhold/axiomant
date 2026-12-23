@@ -7,6 +7,7 @@
   <title>Axiomant</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
+  <script defer src="/references.js"></script>
 </head>
 <body>
   <dialog id="gate">
@@ -69,15 +70,20 @@
       </label>
       <div class="media-actions">
         <button type="button" id="mediaOptions" hidden></button>
+        <button type="button" id="references" title="Reference library">References</button>
         <button type="button" id="presets" title="Shared media presets">Presets</button>
       </div>
       <small id="capabilities"></small>
       <div id="suggestions" aria-label="Slash commands" hidden></div>
       <input type="file" id="files" multiple hidden>
+      <div id="inputRow" hidden>
+        <select id="inputMode" aria-label="Generation mode"></select>
+        <button type="button" id="addInput">+ Photo</button>
+      </div>
       <div id="attachments"></div>
       <small id="fileStatus" role="status"></small>
       <form id="compose">
-        <button type="button" id="attach" aria-label="Attach files" title="Attach files · 5 files / 20 MiB · 24 h">📎</button>
+        <button type="button" id="attach" aria-label="Attach files" title="Attach files · 5 files / 20 MiB · 24 h"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11 11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"/></svg></button>
         <button type="button" id="slash" aria-label="Show commands" title="Commands">/</button>
         <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
         <button id="send" class="accent" aria-label="Send message">↑</button>

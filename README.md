@@ -387,8 +387,8 @@ catalog, not the current chat endpoint. These services require account access
 and can incur charges. Model selection does not test a paid generation.
 
 Choose the model in **Next reply** and describe the desired result. For speech,
-type the exact words to read aloud. The media request sends only this prompt,
-not the previous conversation, images, tools or system instructions. As with
+type the exact words to read aloud. The media request sends only this prompt and explicitly selected media inputs,
+not the previous conversation, tools or system instructions. As with
 text models, the selection sticks to this chat, so switch back to a text
 model when finished. Prior prompts and filenames are still part of chat history
 when you resume text chat. Web results have embedded viewers or players and
@@ -410,6 +410,44 @@ such as aspect ratio, quality, resolution and duration. Direct Eleven Music
 also offers duration and instrumental mode. Lyria uses prompt instructions.
 Settings are separate per chat and model in the current browser tab, and
 reset on reload. They do not change the global catalog or scheduled turns.
+
+### Reference library and media inputs (web)
+
+Choose **References → + New profile** to save a person, object or place.
+Give each subject a short, distinct name (aliases work). Add 1–12 still JPEG,
+PNG or WebP photos (up to 24 megapixels each; 5 photos / 20 MiB per save).
+Use **Edit** to rename the profile, add photos, click a photo to remove or
+restore it before saving, or delete the entire profile. Editing invalidates
+previous selections for that profile; reselect photos after changes.
+
+For a video with two people, choose **Muse Video 2** under **Next reply**.
+Open **References**, select one clear photo from each profile, and click
+**Apply**. Check the numbered thumbnails and refer to both names in your
+prompt. In **Reference photos** mode, the provider receives the selected
+images in order and the prompt includes an index-to-profile-name mapping.
+These are visual hints, not identity guarantees. Provider restrictions on
+people, input dimensions, duration and number of photos may still apply.
+
+- Use the paperclip, drag and drop or paste for one-off photos. Mixing those
+  with library photos is supported. A turn is capped at 5 inputs / 20 MiB
+  after processing; Qwen Image 3 Pro is limited to 3 references.
+- Image generators use the same picker. OpenRouter Grok Video, Seedance Flash
+  and Veo Lite instead use a start image or ordered start/end frames (use
+  **Swap** to reverse them). Direct Grok Video takes a start image only.
+- For Muse Video 2, **Edit video** and **Extend video** take one MP4 instead
+  of photos. Choose the mode before attaching the file. Select **Text only**
+  to remove all inputs. Draft selections are per chat and media model, not
+  part of presets, and cleared on successful submission or page reload.
+
+**Privacy:** Everyone with the workspace token can view and manage the same
+library. The server stores re-encoded pictures and thumbnails in a local,
+unencrypted SQLite file at `files_dir/.references/library.sqlite3`. Protect
+this directory and any backups. The normal temporary upload rules apply to
+original files. Saving a profile never contacts a generator. On **Send**, the
+selected inputs go to the provider. Chat history keeps labels (including
+profile names or upload filenames), not the input bytes; these labels are
+not replayed to chat models. Deleting a profile does not retract prior sends,
+remove history, or delete outputs or backups. Only use photos with permission.
 
 ### Shared media presets
 

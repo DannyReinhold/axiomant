@@ -388,3 +388,110 @@ def test_stop_video_during_polling(cfg, monkeypatch):
         assert not list(cfg.files_dir.iterdir())
     finally:
         ws.close()
+
+
+def sample_photo(color='blue'):
+    from io import BytesIO
+    from PIL import Image
+    buf = BytesIO()
+    Image.new('RGB', (64, 64), color).save(buf, 'PNG')
+    return buf.getvalue()
+
+
+def test_profile_pair_video_and_privacy(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
+    cfg.uploads_dir = tmp_path / 'uploads'
+    ws = Workspace(cfg, None)
+    sent = []
+
+    def provider(req):
+        if req.method == 'GET':
+            return httpx.Response(200, content=MP4)
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={'status':'completed', 'unsigned_urls':[str(req.url)+'/test/content']})
+
+    with TestClient(create_app(ws, TOKEN)) as browser:
+        assert browser.post('/api', json={'op':'references'}).status_code == 401
+        assert browser.get('/references/abc').status_code == 401
+        browser.headers.update(AUTH)
+        mock_http(monkeypatch, provider)
+        for name, color in [('Alice','red'), ('Bob','blue'), ('Other','green')]:
+            upload = browser.post('/upload?name=test.png', content=sample_photo(color)).json()['name']
+            create = dict(op='references', action='create', name=name, kind='Person', uploads=[upload])
+            result = browser.post('/api', json=create)
+            assert result.status_code == 200
+        profiles = browser.post('/api', json={'op':'references'}).json()['profiles']
+        assert not sent and len(profiles) == 3
+        items = [dict(photo=p['photos'][0]['id'], revision=p['revision']) for p in profiles[:2]]
+        url = '/references/' + items[0]['photo']
+        assert browser.get(url).headers['content-type'] == 'image/jpeg'
+        body = dict(model='meta/muse-video-2', prompt='Walk', mediaInput=dict(mode='references', items=items))
+        for model in ['google/veo-3.1-lite', 'music_v1', 'text-default']:
+            assert browser.post('/api', json=dict(body, model=model)).status_code == 400
+        key = browser.post('/api', json=body).json()['id']
+        ws.wait(key, 3)
+        assert sent[0]['prompt'].endswith('#1: Alice; #2: Bob')
+        parts = sent[0]['input_references']
+        assert len(parts) == 2 and parts[0] != parts[1] and 'Other' not in str(sent)
+        assert parts[0]['image_url']['url'].startswith('data:image/jpeg;base64,')
+        assert 'frame_images' not in sent[0]
+        assert browser.get('/api?id='+key).json()['items'][0]['mediaLabels'] == ['#1 · Alice', '#2 · Bob']
+        history = ws.chat(key).messages
+        assert 'base64' not in str(history) and 'Alice' not in str(messages_for_api(history))
+        update = dict(op='references', action='update', id=profiles[0]['id'], revision=1, name='New', kind='Person')
+        assert browser.post('/api', json=update).status_code == 200
+        assert browser.post('/api', json=update).status_code == 400
+        assert browser.post('/api', json=body).status_code == 400
+        assert browser.post('/api', json=dict(update, action='delete', revision=2)).status_code == 200
+        assert browser.get(url).status_code == 404
+        assert browser.post('/api', json=body).status_code == 400
+        assert len(sent) == 1
+
+
+@pytest.mark.parametrize('model,mode,count', [
+    ('google/veo-3.1-lite','frames',2), ('x-ai/grok-imagine-video-1.5','start',1),
+    ('grok-imagine-video-1.5','start',1), ('meta/muse-video-2','edit',1),
+    ('meta/muse-video-2','extend',1), ('meta/muse-image-2','references',2), ('gpt-image-2','references',2)])
+def test_input_payloads(cfg, tmp_path, monkeypatch, model, mode, count):
+    from axiomant import references, uploads
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
+    cfg.uploads_dir = tmp_path / 'uploads'
+    spec = resolve_model(cfg.catalog, model)
+    data = MP4 if mode in ('edit','extend') else sample_photo()
+    items = [dict(upload=uploads.save(cfg.uploads_dir, 'test', data)) for _ in range(count)]
+    inputs = references.prepare(cfg, spec, dict(mode=mode, items=items))
+    seen = []
+
+    def provider(req):
+        seen.append(req)
+        return httpx.Response(400)
+
+    mock_http(monkeypatch, provider)
+    with pytest.raises(media.MediaError, match='HTTP 400'):
+        media.generate(cfg, spec, 'test', inputs)
+    req, = seen
+    if model == 'gpt-image-2':
+        assert req.url.path.endswith('/images/edits') and req.content.count(b'name="image[]"') == 2
+        return
+    body = json.loads(req.content)
+    if spec.provider == 'xai':
+        assert body['image']['url'].startswith('data:image/jpeg;')
+    elif mode in ('edit','extend'):
+        assert body['task'] == mode and body['input_references'][0]['video_url']['url'].startswith('data:video/mp4;')
+    elif mode == 'references':
+        assert len(body['input_references']) == count
+    else:
+        assert [f['frame_type'] for f in body['frame_images']] == ['first_frame','last_frame'][:count]
+
+
+def test_reject_invalid_media_inputs(cfg, tmp_path):
+    from axiomant import references, uploads
+    cfg.uploads_dir = tmp_path / 'uploads'
+    spec = resolve_model(cfg.catalog, 'meta/muse-video-2')
+    bad = uploads.save(cfg.uploads_dir, 'broken.png', PNG)
+    for items in [[], [{'upload':bad}], [{'upload':'../bad'}], [{'photo':'bad'}], [{}]*6]:
+        with pytest.raises(ValueError):
+            references.prepare(cfg, spec, dict(mode='references', items=items))
+    with pytest.raises(ValueError):
+        references.manage(cfg, dict(action='create', name='Test', kind='Person', uploads=[bad]))
+    assert not references.manage(cfg, {})['profiles']
