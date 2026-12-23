@@ -25,6 +25,8 @@ model = ""                  # empty = use the first model the endpoint reports
 api_key = ""                # empty = no auth (local servers); falls back to OPENAI_API_KEY
 # Some reasoning models reject temperature together with function tools.
 # Axiomant retries that specific error without temperature (tools are kept).
+# If the provider explicitly recommends /v1/responses for reasoning/tools,
+# Axiomant uses that API instead, preserving tools and saved chat history.
 # The compatible request shape is remembered for the rest of the client session.
 temperature = 0.6
 max_tokens = 0              # 0 = server default

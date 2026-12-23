@@ -217,3 +217,65 @@ def test_short_live_answer_is_not_padded_to_preview_height():
     renderer.content("short answer")
     lines = console.render_lines(renderer._compose())
     assert len(lines) == 5  # 3-line answer panel + 2-line status content
+
+
+def test_renderer_restores_unicode_icons_instead_of_literal_question_marks():
+    renderer = TurnRenderer(Console(width=60, height=20), AppConfig(), live=False)
+    assert renderer._thinking_panel("think").title == "\U0001f9e0 thinking"
+    assert renderer._thinking_folded_panel("think").title == "\U0001f9e0 thinking [dim]folded[/]"
+    assert renderer._answer_panel("answer", streaming=False).title == "\U0001f916 assistant"
+
+    renderer.thinking("think")
+    renderer._running = "powershell"
+    composed = "\n".join(
+        _line_text(line)
+        for line in renderer.console.render_lines(renderer._compose())
+    )
+    assert "??" not in composed
+    assert "\U0001f9e0" in composed
+    assert "\u23f3" in composed
+    assert "\u2699" in composed
+
+
+def test_transcript_thinking_titles_are_not_literal_question_marks(tmp_path):
+    import io
+    from axiomant.storage import ChatStore
+    from axiomant.ui import print_chat_transcript
+
+    store = ChatStore(tmp_path / "chats")
+    chat = store.draft("m")
+    chat.messages.append({"role": "assistant", "content": "answer", "thinking": "think"})
+    cfg = AppConfig()
+    for folded in (False, True):
+        cfg.ui.fold_thinking = folded
+        buf = io.StringIO()
+        console = Console(file=buf, width=60, legacy_windows=False)
+        print_chat_transcript(console, chat, cfg)
+        output = buf.getvalue()
+        assert "\U0001f9e0 thinking" in output
+        assert "?? thinking" not in output
+
+
+def test_cli_startup_forces_utf8_before_rich_console_is_created():
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "from axiomant.cli import _force_utf8_stdio; "
+        "_force_utf8_stdio(); "
+        "from rich.console import Console; "
+        "c=Console(); "
+        "print(c.encoding); "
+        "c.print('\\U0001f9e0 thinking')"
+    )
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "cp1252"
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, env=env, check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    output = result.stdout.decode("utf-8")
+    assert output.splitlines()[0].lower().replace("-", "") == "utf8"
+    assert "\U0001f9e0 thinking" in output

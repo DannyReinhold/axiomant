@@ -562,6 +562,12 @@ def test_direct_openai_uses_max_completion_tokens():
 
 
 REASONING_TEMPERATURE_ERROR = (
+    "API error 400: This reasoning model conflicts with temperature when "
+    "function tools are present. To use its sampling defaults, omit "
+    "'temperature'."
+)
+
+RESPONSES_API_CONFLICT_ERROR = (
     "API error 400: On this model, function tools conflict with the default "
     "'reasoning_effort' in Chat Completions. For reasoning across tool turns, "
     "check whether /v1/responses supports your model and settings. To use its "
@@ -578,6 +584,8 @@ def _llm_client_with_completions(completions):
         extra_body={"reasoning_effort": "high"},
     )
     client._omit_temperature = False
+    client._compatibility_key = None
+    client._use_responses_api = False
     client._openai = SimpleNamespace(
         APIConnectionError=type("APIConnectionError", (Exception,), {}),
         AuthenticationError=type("AuthenticationError", (Exception,), {}),
@@ -660,6 +668,7 @@ def test_tool_rejection_classifier_does_not_treat_every_400_as_tools():
         "API error 400: unknown parameter 'tools'"
     )
     assert not is_tool_calling_rejection(REASONING_TEMPERATURE_ERROR)
+    assert not is_tool_calling_rejection(RESPONSES_API_CONFLICT_ERROR)
     assert not is_tool_calling_rejection("API error 400: invalid api key")
     assert not is_tool_calling_rejection("API error 400: bad request")
 

@@ -225,6 +225,8 @@ class LLMClient:
         }
         self._client = openai.OpenAI(**kwargs)
         self._omit_temperature = False
+        self._compatibility_key: tuple[str, str] | None = None
+        self._use_responses_api = False
 
     def close(self) -> None:
         try:
@@ -426,22 +428,64 @@ class LLMClient:
             yield ("usage", usage)
         yield ("done", finish)
 
+    def _stream_responses_once(
+        self, messages: list[dict], tools: list[dict] | None = None,
+        model: str | None = None, max_tokens: int | None = None,
+        *, omit_temperature: bool = False,
+    ) -> Iterator[tuple[str, Any]]:
+        """Request compatibility path for providers that recommend Responses."""
+        from .responses import responses_kwargs, stream_responses
+
+        kwargs = responses_kwargs(
+            self.cfg, messages, tools, model, max_tokens,
+            omit_temperature=omit_temperature,
+        )
+        try:
+            responses = getattr(self._client, "responses", None)
+            if responses is None:
+                raise LLMError(
+                    "this endpoint requires /v1/responses, but the installed "
+                    "openai package does not provide it - upgrade openai"
+                )
+            stream = responses.create(**kwargs)
+            yield from stream_responses(stream)
+        except LLMError:
+            raise
+        except Exception as exc:
+            raise self._wrap(exc) from exc
+
     def stream_chat(
         self, messages: list[dict], tools: list[dict] | None = None,
         model: str | None = None, max_tokens: int | None = None,
     ) -> Iterator[tuple[str, Any]]:
-        """Stream with a narrow retry for reasoning/temperature conflicts.
+        """Stream with narrow retries for explicit provider compatibility errors.
 
-        Some OpenAI-compatible reasoning endpoints reject an explicit
-        ``temperature`` when function tools are present. Their error explicitly
-        recommends omitting it to use the endpoint's sampling defaults. Retry
-        only that case, keeping tools and ``reasoning_effort`` intact.
+        Chat Completions remains the default. A provider that explicitly says
+        its reasoning/tools conflict requires /v1/responses is retried there,
+        with tools preserved. Other errors are never hidden by changing APIs.
         """
-        omit_temperature = getattr(self, "_omit_temperature", False)
+        from .responses import is_responses_api_conflict
+
+        request_key = (
+            self.cfg.base_url, (model or self.cfg.model or "").strip(),
+        )
+        # Compaction may override the model on the same client. Never leak a
+        # compatibility choice from one endpoint/model to another.
+        same_request_shape = getattr(self, "_compatibility_key", None) == request_key
+        omit_temperature = (
+            getattr(self, "_omit_temperature", False) and same_request_shape
+        )
+        use_responses = (
+            getattr(self, "_use_responses_api", False) and same_request_shape
+        )
         while True:
             emitted = False
             try:
-                for event in self._stream_chat_once(
+                once = (
+                    self._stream_responses_once
+                    if use_responses else self._stream_chat_once
+                )
+                for event in once(
                     messages, tools, model, max_tokens,
                     omit_temperature=omit_temperature,
                 ):
@@ -451,12 +495,35 @@ class LLMClient:
             except LLMError as exc:
                 # Never repeat a request after output: doing so could duplicate
                 # answer text or tool calls in the conversation.
-                if emitted or omit_temperature or self.cfg.temperature is None:
+                if emitted:
                     raise
-                if not is_reasoning_temperature_conflict(str(exc)):
+                message = str(exc)
+                if (
+                    not use_responses
+                    and tools
+                    and is_responses_api_conflict(message)
+                ):
+                    use_responses = True
+                    self._use_responses_api = True
+                    self._compatibility_key = request_key
+                    self._omit_temperature = False
+                    omit_temperature = False
+                    yield ("notice", (
+                        "[llm] Chat Completions rejected reasoning/tools - "
+                        "retrying with /v1/responses (tools kept)"
+                    ))
+                    continue
+                if (
+                    use_responses
+                    or omit_temperature
+                    or self.cfg.temperature is None
+                    or not is_reasoning_temperature_conflict(message)
+                ):
                     raise
                 omit_temperature = True
                 self._omit_temperature = True
+                self._compatibility_key = request_key
+                self._use_responses_api = False
                 yield ("notice", (
                     "[llm] endpoint rejected temperature with reasoning/tools - "
                     "retrying with endpoint sampling defaults (tools kept)"

@@ -224,8 +224,9 @@ notes = "Preview: 1M context. Sources list $0.042-$0.0525 in / $0.12-$0.15 out p
 # --- Direct OpenAI -------------------------------------------------------------
 # These use the bare model IDs returned by https://api.openai.com/v1/models and
 # authenticate with OPENAI_API_KEY. OpenRouter entries above use
-# OPENROUTER_API_KEY instead. Only models supporting v1/chat/completions are
-# included; Responses-API-only Pro/Codex models are intentionally excluded.
+# OPENROUTER_API_KEY instead. Reasoning/tool conflicts that require Responses
+# are handled by Axiomant's compatibility fallback; Responses-only Pro/Codex
+# models are intentionally excluded.
 # Context, output, modality and pricing metadata: OpenAI model documentation.
 
 [[models]]

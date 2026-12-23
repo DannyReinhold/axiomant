@@ -202,7 +202,13 @@ as a tool failure:
 - If a reasoning model says that function tools conflict with
   `reasoning_effort` and explicitly asks to omit `temperature`, Axiomant
   retries **without `temperature` but with tools and reasoning settings
-  intact**. It remembers that compatible request shape for the client session.
+  intact**.
+- If the provider explicitly recommends `/v1/responses` for its
+  reasoning/tools conflict (as direct OpenAI `gpt-6.3-astra` does), Axiomant
+  retries there instead. It translates function schemas, saved chat history,
+  images and streaming events, keeps tools enabled, and remembers the
+  compatible transport for the client session. Removing `temperature` alone
+  does not fix that model's Chat Completions conflict.
 - Other API errors are shown unchanged rather than silently disabling tools.
   Provider error messages are no longer cut off at 300 characters, since the
   remediation is often at the end. The sampling compatibility retry is never

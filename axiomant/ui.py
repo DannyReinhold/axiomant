@@ -89,10 +89,10 @@ def print_chat_transcript(
                         "use /thinking on to expand",
                         style="dim italic",
                     )
-                    title = "?? thinking [dim]folded[/]"
+                    title = "\U0001f9e0 thinking [dim]folded[/]"
                 else:
                     body = Text(_cap(str(thinking)), style="dim italic")
-                    title = "?? thinking"
+                    title = "\U0001f9e0 thinking"
                 console.print(
                     Panel(body, title=title, border_style="bright_black",
                           title_align="left")

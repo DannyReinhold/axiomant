@@ -224,7 +224,7 @@ class TurnRenderer:
                 f"{len(text):,} characters folded.{hint}",
                 style="dim italic",
             ),
-            title="?? thinking [dim]folded[/]",
+            title="\U0001f9e0 thinking [dim]folded[/]",
             border_style="bright_black",
             title_align="left",
             expand=True,
@@ -252,7 +252,7 @@ class TurnRenderer:
 
     def _answer_panel(self, text: str, streaming: bool) -> Any:
         body = Markdown(text) if self.cfg.ui.markdown else Text(text)
-        title = "?? assistant" + (" [dim]?streaming[/]" if streaming else "")
+        title = "\U0001f916 assistant" + (" [dim]\u2026streaming[/]" if streaming else "")
         if not streaming or not self.cfg.ui.live_answer_lines:
             return Panel(
                 body, title=title, border_style="cyan", title_align="left", expand=True,
@@ -263,7 +263,7 @@ class TurnRenderer:
         # answer; this limit only controls the transient preview.
         terminal_height = self.console.size.height or configured + 2
         height = max(3, min(configured, max(3, terminal_height // 2)))
-        title += " [dim]? live tail[/]"
+        title += " [dim]\u2026 live tail[/]"
         panel = Panel(
             body, title=title, border_style="cyan", title_align="left", expand=True,
         )
@@ -287,8 +287,8 @@ class TurnRenderer:
         if self._running:
             items.append(
                 Panel(
-                    Text(f"? {self._running}", style="yellow"),
-                    title="? working",
+                    Text(f"\u23f3 {self._running}", style="yellow"),
+                    title="\u2699 working",
                     border_style="yellow",
                     title_align="left",
                     expand=True,
@@ -306,13 +306,13 @@ class TurnRenderer:
 
     def _status_strip(self) -> Panel:
         if self._running:
-            state = f"? {self._running}"
+            state = f"\u2699 {self._running}"
         elif self._text_parts:
-            state = "? generating"
+            state = "\u270d generating"
         elif self._thinking and self.cfg.ui.show_thinking:
-            state = "?? thinking (folded)" if self.cfg.ui.fold_thinking else "?? thinking"
+            state = "\U0001f9e0 thinking (folded)" if self.cfg.ui.fold_thinking else "\U0001f9e0 thinking"
         else:
-            state = "? waiting"
+            state = "\u23f3 waiting"
         return Panel(
             status_line(self.stats, state=state),
             border_style="bright_black",
