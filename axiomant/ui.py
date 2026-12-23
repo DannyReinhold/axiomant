@@ -83,9 +83,19 @@ def print_chat_transcript(
         elif role == "assistant":
             thinking = msg.get("thinking")
             if thinking and cfg.ui.show_thinking:
+                if cfg.ui.fold_thinking:
+                    body = Text(
+                        f"{len(str(thinking)):,} characters folded; "
+                        "use /thinking on to expand",
+                        style="dim italic",
+                    )
+                    title = "\U0001f9e0 thinking [dim]folded[/]"
+                else:
+                    body = Text(_cap(str(thinking)), style="dim italic")
+                    title = "\U0001f9e0 thinking"
                 console.print(
-                    Panel(Text(_cap(str(thinking)), style="dim italic"), title="🧠 thinking",
-                          border_style="bright_black", title_align="left")
+                    Panel(body, title=title, border_style="bright_black",
+                          title_align="left")
                 )
             content = msg.get("content")
             if content:
@@ -913,11 +923,24 @@ class InteractiveApp(ConfigUI):
             self.console.print(Panel(Text(build_system_prompt(self.cfg)), title="system prompt"))
 
     def _thinking_command(self, rest: str) -> None:
-        if rest in ("on", "off"):
-            self.cfg.ui.show_thinking = rest == "on"
+        mode = rest.strip().lower()
+        if mode == "fold":
+            self.cfg.ui.show_thinking = True
+            self.cfg.ui.fold_thinking = True
+        elif mode in ("on", "off", ""):
+            if mode:
+                self.cfg.ui.show_thinking = mode == "on"
+            else:
+                self.cfg.ui.show_thinking = not self.cfg.ui.show_thinking
+            self.cfg.ui.fold_thinking = False
         else:
-            self.cfg.ui.show_thinking = not self.cfg.ui.show_thinking
-        self.console.print(f"[dim]thinking display {'on' if self.cfg.ui.show_thinking else 'off'}[/]")
+            self.console.print("[red]usage: /thinking [on|off|fold][/]")
+            return
+        if not self.cfg.ui.show_thinking:
+            state = "off"
+        else:
+            state = "folded" if self.cfg.ui.fold_thinking else "full"
+        self.console.print(f"[dim]thinking display {state}[/]")
 
     def _print_help(self) -> None:
         rows = [
@@ -932,7 +955,7 @@ class InteractiveApp(ConfigUI):
             ("/system [text]", "show or replace the system prompt (session)"),
             ("/model <id|name|#>", "switch model (becomes the default)"),
             ("/models", "show the model catalog"),
-            ("/thinking [on|off]", "toggle thinking display"),
+            ("/thinking [on|off|fold]", "full, hidden, or folded thinking display"),
             ("/tools", "list tools the model can call"),
             ("/reminders [cancel <id>]", "list scheduled reminders or cancel one"),
             ("/context [text]", "show or set global context included in every chat"),

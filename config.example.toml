@@ -23,6 +23,11 @@ model = ""                  # empty = use the first model the endpoint reports
 # ~/.axiomant/models.toml to customize), then pick a model with /model <id>
 # in chat or `axiomant model <id>`. A reachable choice becomes your default.
 api_key = ""                # empty = no auth (local servers); falls back to OPENAI_API_KEY
+# Some reasoning models reject temperature together with function tools.
+# Axiomant retries that specific error without temperature (tools are kept).
+# If the provider explicitly recommends /v1/responses for reasoning/tools,
+# Axiomant uses that API instead, preserving tools and saved chat history.
+# The compatible request shape is remembered for the rest of the client session.
 temperature = 0.6
 max_tokens = 0              # 0 = server default
 request_timeout = 300       # seconds for the whole streaming request
@@ -45,6 +50,8 @@ max_output_chars = 8000
 [ui]
 markdown = true
 show_thinking = true
+# fold_thinking = false       # compact reasoning panels; /thinking fold toggles live
+# live_answer_lines = 10      # bounded streaming preview; 0 = unbounded (final answer is complete)
 store_thinking = true       # keep thinking text in chat history files
 
 # Automatic context compaction: when the conversation approaches the model's

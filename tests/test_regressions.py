@@ -556,3 +556,137 @@ def test_direct_openai_uses_max_completion_tokens():
     assert list(client.stream_chat([{"role": "user", "content": "x"}])) == [("done", None)]
     assert completions.calls[1]["max_tokens"] == 123
     assert "max_completion_tokens" not in completions.calls[1]
+
+
+# ------------------------------------------------- request compatibility retries
+
+
+REASONING_TEMPERATURE_ERROR = (
+    "API error 400: This reasoning model conflicts with temperature when "
+    "function tools are present. To use its sampling defaults, omit "
+    "'temperature'."
+)
+
+RESPONSES_API_CONFLICT_ERROR = (
+    "API error 400: On this model, function tools conflict with the default "
+    "'reasoning_effort' in Chat Completions. For reasoning across tool turns, "
+    "check whether /v1/responses supports your model and settings. To use its "
+    "sampling defaults, omit 'temperature'."
+)
+
+
+def _llm_client_with_completions(completions):
+    from axiomant.llm import LLMClient
+
+    client = LLMClient.__new__(LLMClient)
+    client.cfg = LLMConfig(
+        model="reasoning-model", temperature=0.7,
+        extra_body={"reasoning_effort": "high"},
+    )
+    client._omit_temperature = False
+    client._compatibility_key = None
+    client._use_responses_api = False
+    client._openai = SimpleNamespace(
+        APIConnectionError=type("APIConnectionError", (Exception,), {}),
+        AuthenticationError=type("AuthenticationError", (Exception,), {}),
+        NotFoundError=type("NotFoundError", (Exception,), {}),
+        APIStatusError=type("APIStatusError", (Exception,), {}),
+    )
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=completions)
+    )
+    return client
+
+
+def test_reasoning_temperature_conflict_retries_without_temperature_but_with_tools():
+    class Completions:
+        def __init__(self):
+            self.calls = []
+            self.fail = True
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            if self.fail:
+                self.fail = False
+                raise RuntimeError(REASONING_TEMPERATURE_ERROR)
+            return iter(())
+
+    completions = Completions()
+    client = _llm_client_with_completions(completions)
+    tools = [{"type": "function", "function": {"name": "shell"}}]
+    events = list(client.stream_chat(
+        [{"role": "user", "content": "x"}], tools=tools,
+    ))
+
+    assert len(completions.calls) == 2
+    first, second = completions.calls
+    assert first["temperature"] == 0.7
+    assert "temperature" not in second
+    for request in (first, second):
+        assert request["tools"] == tools
+        assert request["extra_body"] == {"reasoning_effort": "high"}
+    assert events[0][0] == "notice"
+    assert "tools kept" in events[0][1]
+    assert events[-1] == ("done", None)
+
+    # The compatible shape is reused, avoiding the same failure next turn.
+    completions.calls.clear()
+    assert list(client.stream_chat([{"role": "user", "content": "next"}], tools)) == [
+        ("done", None)
+    ]
+    assert len(completions.calls) == 1
+    assert "temperature" not in completions.calls[0]
+    assert completions.calls[0]["tools"] == tools
+
+
+def test_reasoning_conflict_after_output_is_not_retried():
+    class Stream:
+        def __iter__(self):
+            yield ("content", "partial")
+            raise LLMError(REASONING_TEMPERATURE_ERROR)
+
+    client = _llm_client_with_completions(SimpleNamespace(create=lambda **kw: None))
+    attempts = []
+
+    def once(*args, **kwargs):
+        attempts.append(kwargs)
+        yield from Stream()
+
+    client._stream_chat_once = once
+    with pytest.raises(LLMError):
+        list(client.stream_chat([{"role": "user", "content": "x"}]))
+    assert len(attempts) == 1
+
+
+def test_tool_rejection_classifier_does_not_treat_every_400_as_tools():
+    from axiomant.llm import is_tool_calling_rejection
+
+    assert is_tool_calling_rejection(
+        "API error 400: tools are not supported by this endpoint"
+    )
+    assert is_tool_calling_rejection(
+        "API error 400: unknown parameter 'tools'"
+    )
+    assert not is_tool_calling_rejection(REASONING_TEMPERATURE_ERROR)
+    assert not is_tool_calling_rejection(RESPONSES_API_CONFLICT_ERROR)
+    assert not is_tool_calling_rejection("API error 400: invalid api key")
+    assert not is_tool_calling_rejection("API error 400: bad request")
+
+
+
+def test_api_error_preserves_provider_message_and_param():
+    class APIStatusError(Exception):
+        def __init__(self):
+            self.status_code = 400
+            self.body = {
+                "message": REASONING_TEMPERATURE_ERROR.removeprefix("API error 400: "),
+                "type": "invalid_request_error",
+                "param": "temperature",
+            }
+
+    client = _llm_client_with_completions(SimpleNamespace())
+    client._openai.APIStatusError = APIStatusError
+    message = str(client._wrap(APIStatusError()))
+    assert "sampling defaults, omit 'temperature'" in message
+    assert "(param: temperature)" in message
+    assert "invalid_request_error" not in message  # concise, but not truncated

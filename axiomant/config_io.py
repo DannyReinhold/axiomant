@@ -67,6 +67,10 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "max_output_chars", "int", "output cap per command"),
     SettingSpec("ui.show_thinking", "ui", "show_thinking", "show_thinking", "bool",
                 "display thinking panels"),
+    SettingSpec("ui.fold_thinking", "ui", "fold_thinking", "fold_thinking", "bool",
+                "show compact reasoning summaries instead of full panels"),
+    SettingSpec("ui.live_answer_lines", "ui", "live_answer_lines", "live_answer_lines", "int",
+                "streaming answer preview height (0 = unbounded)"),
     SettingSpec("ui.markdown", "ui", "markdown", "markdown", "bool",
                 "render answers as Markdown"),
     SettingSpec("compaction.enabled", "compaction", "enabled", "enabled", "bool",
@@ -184,6 +188,8 @@ def _validate(spec: SettingSpec, value: Any) -> None:
         raise ValueError(f"{spec.key} must be > 0")
     if spec.key == "shell.max_output_chars" and int(value) <= 0:
         raise ValueError("shell.max_output_chars must be > 0")
+    if spec.key == "ui.live_answer_lines" and (int(value) < 0 or 0 < int(value) < 3):
+        raise ValueError("ui.live_answer_lines must be 0 (unbounded) or >= 3")
     if spec.key == "compaction.threshold" and not 0 < float(value) <= 1:
         raise ValueError("compaction.threshold must be in (0, 1]")
     if spec.key == "compaction.keep_recent" and int(value) < 1:

@@ -78,26 +78,35 @@ def status_line(stats, *, state: str = "") -> Text:
 
 
 class _BottomCrop:
-    """Renderable that keeps only the last lines of its content.
+    """Render only the bottom lines, optionally with an explicit height cap.
 
-    ``rich.Live`` crops content taller than the terminal from the top
-    (``vertical_overflow="ellipsis"``), which hides the status strip - the
-    last item of the live group. This wrapper anchors the content to the
-    bottom instead: only the last ``height`` lines are emitted, so the
-    status strip stays visible at the bottom of the terminal even while a
-    long thinking block streams by.
+    Rich normally crops tall content from the top, which can hide the live
+    status strip or the newest answer text. Render without a height restriction
+    first, then keep the bottom lines ourselves. Short content is not padded.
     """
 
-    def __init__(self, renderable: Any) -> None:
+    def __init__(
+        self, renderable: Any, height: int | None = None, *, preserve_top: bool = False
+    ) -> None:
         self.renderable = renderable
+        self.height = height
+        self.preserve_top = preserve_top
 
     def __rich_console__(self, console: Console, options: Any):
-        # render with height=None so render_lines does not crop from the top;
-        # the bottom lines are kept instead.
-        lines = console.render_lines(self.renderable, options.update(height=None), pad=False)
-        height = options.size.height
-        if height > 0 and len(lines) > height:
-            lines = lines[-height:]
+        lines = console.render_lines(
+            self.renderable, options.update(height=None), pad=False
+        )
+        height = self.height
+        if height is None:
+            height = options.height if options.height is not None else options.size.height
+        if height is not None and height >= 0 and len(lines) > height:
+            if not height:
+                lines = []
+            elif self.preserve_top and height > 1:
+                # Keep the panel title/border as well as its newest lines.
+                lines = [lines[0], *lines[-(height - 1):]]
+            else:
+                lines = lines[-height:]
         last = len(lines) - 1
         for i, line in enumerate(lines):
             yield from line
@@ -108,9 +117,10 @@ class _BottomCrop:
 class TurnRenderer:
     """Live-streaming renderer for one assistant turn.
 
-    While a turn runs, a ``rich.Live`` area shows the thinking text, the
-    streaming answer and tool activity. ``checkpoint()`` / ``flush()`` move
-    everything into persistent scrollback.
+    While a turn runs, a ``rich.Live`` area shows reasoning, a bounded
+    streaming-answer preview and tool activity. Reasoning folds when answer
+    text starts. ``checkpoint()`` / ``flush()`` move complete content into
+    persistent scrollback; the live preview limit never truncates the answer.
     """
 
     def __init__(self, console: Console, cfg: AppConfig, live: bool | None = None):
@@ -163,7 +173,12 @@ class TurnRenderer:
     def commit(self) -> None:
         """Move the current thinking/text buffers into the done list."""
         if self._thinking and self.cfg.ui.show_thinking:
-            self._done.append(self._thinking_panel(self._thinking))
+            panel = (
+                self._thinking_folded_panel(self._thinking)
+                if self.cfg.ui.fold_thinking or "".join(self._text_parts).strip()
+                else self._thinking_panel(self._thinking)
+            )
+            self._done.append(panel)
         text = "".join(self._text_parts)
         if text.strip():
             self._done.append(self._answer_panel(text, streaming=False))
@@ -197,6 +212,24 @@ class TurnRenderer:
             expand=True,
         )
 
+    def _thinking_folded_panel(self, text: str) -> Panel:
+        """Compact persistent reasoning summary; full text stays in chat storage."""
+        hint = (
+            " Use /thinking on, then /history to inspect the full reasoning."
+            if self.cfg.store_thinking
+            else " Reasoning storage is disabled (options.store_thinking)."
+        )
+        return Panel(
+            Text(
+                f"{len(text):,} characters folded.{hint}",
+                style="dim italic",
+            ),
+            title="\U0001f9e0 thinking [dim]folded[/]",
+            border_style="bright_black",
+            title_align="left",
+            expand=True,
+        )
+
     def _live_thinking_tail(self, text: str) -> str:
         """Tail of the thinking text that fits the live area while streaming.
 
@@ -217,23 +250,45 @@ class TurnRenderer:
         marker = f"\u2026 ({dropped} more {word} above)"
         return marker + "\n" + "\n".join(lines[-budget:])
 
-    def _answer_panel(self, text: str, streaming: bool) -> Panel:
+    def _answer_panel(self, text: str, streaming: bool) -> Any:
         body = Markdown(text) if self.cfg.ui.markdown else Text(text)
-        title = "🤖 assistant" + (" [dim]…streaming[/]" if streaming else "")
-        return Panel(body, title=title, border_style="cyan", title_align="left", expand=True)
+        title = "\U0001f916 assistant" + (" [dim]\u2026streaming[/]" if streaming else "")
+        if not streaming or not self.cfg.ui.live_answer_lines:
+            return Panel(
+                body, title=title, border_style="cyan", title_align="left", expand=True,
+            )
+
+        configured = self.cfg.ui.live_answer_lines
+        # Stable, screen-sized live window. The final flush prints the full
+        # answer; this limit only controls the transient preview.
+        terminal_height = self.console.size.height or configured + 2
+        height = max(3, min(configured, max(3, terminal_height // 2)))
+        title += " [dim]\u2026 live tail[/]"
+        panel = Panel(
+            body, title=title, border_style="cyan", title_align="left", expand=True,
+        )
+        return _BottomCrop(panel, height=height, preserve_top=True)
 
     def _compose(self):
         items: list[Any] = list(self._done)
-        if self._thinking and self.cfg.ui.show_thinking:
-            items.append(self._thinking_panel(self._thinking, live=True))
         text = "".join(self._text_parts)
+        if self._thinking and self.cfg.ui.show_thinking:
+            if self.cfg.ui.fold_thinking or text:
+                # Once the real answer starts, reasoning must not push it off
+                # screen. The setting also folds during reasoning-only rounds.
+                items.append(Text(
+                    f"... reasoning folded ({len(self._thinking):,} chars)",
+                    style="dim italic",
+                ))
+            else:
+                items.append(self._thinking_panel(self._thinking, live=True))
         if text:
             items.append(self._answer_panel(text, streaming=True))
         if self._running:
             items.append(
                 Panel(
-                    Text(f"⏳ {self._running}", style="yellow"),
-                    title="⚙ working",
+                    Text(f"\u23f3 {self._running}", style="yellow"),
+                    title="\u2699 working",
                     border_style="yellow",
                     title_align="left",
                     expand=True,
@@ -252,10 +307,10 @@ class TurnRenderer:
     def _status_strip(self) -> Panel:
         if self._running:
             state = f"\u2699 {self._running}"
-        elif self._thinking and self.cfg.ui.show_thinking:
-            state = "\U0001f9e0 thinking"
         elif self._text_parts:
             state = "\u270d generating"
+        elif self._thinking and self.cfg.ui.show_thinking:
+            state = "\U0001f9e0 thinking (folded)" if self.cfg.ui.fold_thinking else "\U0001f9e0 thinking"
         else:
             state = "\u23f3 waiting"
         return Panel(
