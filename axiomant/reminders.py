@@ -414,7 +414,7 @@ class ReminderStore:
                 recovered.append(current)
         return recovered
 
-    def claim_due(self, now: float | None = None, *, limit: int | None = None) -> list[Reminder]:
+    def claim_due(self, now: float | None = None, *, limit: int | None = None, busy=()) -> list[Reminder]:
         """Claim due occurrences under an inter-process lock."""
         now = time.time() if now is None else now
         due: list[Reminder] = []
@@ -426,7 +426,7 @@ class ReminderStore:
             path = self._path(candidate.id)
             with self._lock, file_lock(self._lock_path(candidate.id)):
                 r = self._read(path)
-                if r is None or r.status != STATUS_PENDING:
+                if r is None or r.status != STATUS_PENDING or r.target_session_id in busy:
                     continue
                 try:
                     trig = r.trigger_epoch()

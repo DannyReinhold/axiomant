@@ -155,7 +155,8 @@ class Workspace:
         self.mcp = mcp
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()
-        self.turn = self.worker = None
+        self.turns: dict[str, LiveTurn] = {}
+        self.closing = False
         self.errors = {}
 
     def policy(self, kind, key=''):
@@ -177,8 +178,8 @@ class Workspace:
 
     def dispatch(self):
         with self.lock:
-            if not self.turn and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
-                self.dispatcher.dispatch_one(self.store, self.cfg.llm.model, self.launch)
+            if not self.closing and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
+                self.dispatcher.dispatch_one(self.store, self.cfg.llm.model, self.launch, busy=set(self.turns))
 
     def turn_config(self, chat, model=None):
         # An empty draft has no previously used model. Never change the global
@@ -214,6 +215,10 @@ class Workspace:
             self.preview_lock.release()
 
     def launch(self, chat, prompt, reminder=None, *, model=None, options=None):
+        if self.closing:
+            raise HTTPException(503, "Workspace shutting down")
+        if chat.id in self.turns:
+            raise HTTPException(409, "This chat is already running")
         cfg = self.turn_config(chat, model)
         spec = media.generator(cfg)
         if options is not None:
@@ -224,21 +229,20 @@ class Workspace:
             chat.model = cfg.llm.model
             self.store.save(chat)
         self.errors.pop(chat.id, None)
-        self.turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
+        turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
         if spec:
-            self.turn.status = "Generating " + spec.output
-        self.worker = threading.Thread(target=self.run, args=(chat, prompt, self.turn, reminder, cfg))
+            turn.status = "Generating " + spec.output
+        turn.worker = threading.Thread(target=self.run, args=(chat, prompt, turn, reminder, cfg))
+        self.turns[chat.id] = turn
         try:
-            self.worker.start()
+            turn.worker.start()
         except Exception:
-            self.turn = self.worker = None
+            del self.turns[chat.id]
             raise
         return dict(id=chat.id)
 
     def start(self, key, prompt, project='', model=None, options=None):
         with self.lock:
-            if self.turn:
-                raise HTTPException(409, "Another turn is running")
             if key:
                 chat = self.chat(key)
             else:
@@ -280,7 +284,7 @@ class Workspace:
                     self.notify(turn, reminder, error)
                 except Exception:
                     logging.exception("Failed to record web notification for %s", chat.id)
-                self.turn = None
+                del self.turns[chat.id]
                 self.dispatcher.wake.set()
 
     def notify(self, turn, reminder, error):
@@ -292,16 +296,25 @@ class Workspace:
                 db.execute("INSERT INTO web_alerts(turn,chat_id,preview,failed) VALUES (?,?,?,?)",
                            (turn.prefix, turn.chat_id, reminder.prompt[:240], bool(error)))
 
+    def wait(self, key, timeout=None):
+        with self.lock:
+            turn = self.turns.get(key)
+        if turn:
+            turn.worker.join(timeout)
+            if turn.worker.is_alive():
+                raise TimeoutError(f"Chat {key} still running")
+
     def close(self):
         self.dispatcher.stop()
         with self.lock:
-            turn = self.turn
-            if turn:
+            self.closing = True
+            turns = list(self.turns.values())
+            for turn in turns:
                 with turn.condition:
                     turn.stopping = True
                     turn.condition.notify_all()
-        if self.worker:
-            self.worker.join()
+        for turn in turns:
+            turn.worker.join()
         if self.mcp:
             self.mcp.stop()
 
@@ -314,17 +327,23 @@ class Workspace:
             rows = self.store.db.read("""SELECT id,title,revision,project,model,turn AS unread
                 FROM chats LEFT JOIN web_unread ON chat_id=id ORDER BY updated_at DESC,id""")
             alerts = self.store.db.read("SELECT * FROM web_alerts ORDER BY rowid")
-            turn = self.turn
+            turn = self.turns.get(key)
+            chats = [dict(r) for r in rows]
+            for chat in chats:
+                running = self.turns.get(chat['id'])
+                if running:
+                    with running.condition:
+                        chat['running'] = 'Approval needed' if running.pending else 'Running'
             ui = self.cfg.ui
             saved = next((r['model'] for r in rows if r['id'] == key), '')
             data = dict(shell=self.policy('shell', key or ''), mcpPolicy=self.policy('mcp', key or ''),
                         model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
                         projects=self.store.db.projects(), alerts=[dict(a) for a in alerts],
-                        foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=[dict(r) for r in rows],
-                        active=turn.chat_id if turn else None, error=self.errors.get(key))
+                        foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=chats,
+                        active=key if turn else next(iter(self.turns), None), error=self.errors.get(key))
             if include_models:
                 data['models'] = model_options(self.cfg)
-            if turn and key == turn.chat_id:
+            if turn:
                 with turn.condition:
                     version = turn.prefix + str(turn.version)
                     data.update(version=version, status=turn.status, approval=turn.pending, chatModel=turn.model)
@@ -383,14 +402,16 @@ class Workspace:
                               model=body.get("model"), options=body.get("options"))
         if isinstance(body.get("allow"), bool):
             with self.lock:
-                if not self.turn:
-                    raise HTTPException(409, "No active turn")
                 remember = body.get('scope', 'once')
                 if remember not in ('once', 'chat'):
                     raise HTTPException(400)
-                self.turn.decide(body.get("id"), body["allow"],
-                                 remember_db=self.store.db if remember == 'chat' else None)
-            return {}
+                for turn in self.turns.values():
+                    with turn.condition:
+                        if turn.pending and turn.pending['id'] == body.get('id'):
+                            turn.decide(body['id'], body['allow'],
+                                        remember_db=self.store.db if remember == 'chat' else None)
+                            return {}
+                raise HTTPException(409, "Approval expired or already answered")
         raise HTTPException(400)
 
 

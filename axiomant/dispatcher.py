@@ -1,4 +1,4 @@
-"""Background dispatch for hosts with a single turn slot and no input loop."""
+"""Background dispatch for hosts without an input loop."""
 import logging
 import threading
 
@@ -6,7 +6,7 @@ from .reminders import ReminderStore, reminder_trigger_message
 
 
 class ReminderDispatcher:
-    """Claim only when the host is idle. Never hold queued, unrenewed claims.
+    """Skip busy target chats. Never hold queued, unrenewed claims.
 
     The host calls dispatch_one under its turn admission lock and wakes the
     dispatcher after every turn. The agent renews the running lease.
@@ -37,9 +37,9 @@ class ReminderDispatcher:
                 logging.exception("Reminder polling failed; will retry")
             self.wake.wait(max(1, min(self.interval, 86400)))
 
-    def dispatch_one(self, chats, model, launch):
+    def dispatch_one(self, chats, model, launch, *, busy=()):
         self.store.recover_interrupted()
-        for claim in self.store.claim_due(limit=1):
+        for claim in self.store.claim_due(limit=1, busy=busy):
             reminder = self.store.mark_running(claim)
             if not reminder:
                 return
@@ -50,6 +50,7 @@ class ReminderDispatcher:
                     title = "reminder: " + " ".join(reminder.prompt.split())[:56]
                     chat = chats.create(title, model)
                 launch(chat, reminder_trigger_message(reminder), reminder)
+                self.wake.set()
             except Exception as exc:
                 self.store.complete(reminder, error=f"Dispatch failed: {type(exc).__name__}")
                 raise

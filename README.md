@@ -140,8 +140,9 @@ alert until opened or dismissed. Read status and dismissals are shared across
 browsers. These aren't OS notifications; reconnect to see missed reminders.
 
 Search and resume chats, start a new one, or reconnect to a running answer
-from another device. One web turn runs at a time; closing the tab does not
-cancel it. Chats are shared with the terminal **using the same server account
+from another device. Different web chats run concurrently, with one turn at a
+time per chat. Closing the tab does not cancel a turn. Provider limits and
+server resources still apply; concurrent tools may edit the same files. Chats are shared with the terminal **using the same server account
 and chat directory**, not synced across separate installations. Run without
 `--no-shell` or `--no-mcp` to enable those configured tools. Web mode asks before each shell command and MCP tool call by default, even
 with `--yes`. **Settings > Shell commands** and **Settings > MCP tools** set

@@ -76,12 +76,12 @@ def test_resume_and_decide(workspace, monkeypatch, allow):
         assert state['active'] == key
         assert state['items'][-1]['text'] == 'checking'
         assert state['approval']['label'].endswith('pwd')
-        assert phone.post('/api', json={'prompt': 'another'}).status_code == 409
+        assert phone.post('/api', json={'id':key, 'prompt': 'another'}).status_code == 409
         assert phone.post('/api', json={'id': 'wrong', 'allow': True}).status_code == 409
         decision = {'id': state['approval']['id'], 'allow': allow}
         assert phone.post('/api', json=decision).status_code == 200
         assert phone.post('/api', json=decision).status_code == 409
-        workspace.worker.join(3)
+        workspace.wait(key, 3)
         assert calls == (['pwd'] if allow else [])
         state = phone.get(url).json()
         assert not state['active'] and not state['error']
@@ -112,11 +112,11 @@ def wait_until(predicate):
 def test_unread_tracks_completed_turns(workspace):
     workspace.client = Answer()
     key = workspace.start('', 'first')['id']
-    workspace.worker.join(3)
+    workspace.wait(key, 3)
     first = workspace.state(key, '')['chats'][0]['unread']
     assert first
     workspace.start(key, 'second')
-    workspace.worker.join(3)
+    workspace.wait(key, 3)
     workspace.action(dict(op='read', id=key, turn=first))
     second = workspace.state('', '')['chats'][0]['unread']
     assert second and second != first
@@ -145,11 +145,11 @@ def test_background_reminders(workspace):
     try:
         state = restarted.state('', '')
         assert all(chat['unread'] for chat in state['chats'])
-        first, second = state['alerts']
+        first, second = sorted(state['alerts'], key=lambda a: a['preview'])
         assert first['preview'] == 'first' and first['chat_id'] == target.id
         restarted.action(dict(op='dismiss', id=target.id, turn=first['turn']))
         assert restarted.state('', '')['alerts'] == [second]
-        assert restarted.state(target.id, '')['chats'][1]['unread']
+        assert all(c['unread'] for c in restarted.state(target.id, '')['chats'])
     finally:
         restarted.close()
 
@@ -163,7 +163,7 @@ def test_busy_and_failed_reminder(workspace):
     with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
         chat = browser.post('/api', json={'prompt':'wait for approval'}).json()['id']
         wait_until(lambda: workspace.state(chat, '')['approval'])
-        reminder = workspace.dispatcher.store.add('event', time.time()-5)
+        reminder = workspace.dispatcher.store.add('event', time.time()-5, target_session_id=chat)
         workspace.dispatch()
         assert workspace.dispatcher.store.get(reminder.id).status == 'PENDING'
         workspace.client = Broken()
@@ -194,7 +194,7 @@ def test_controls(workspace, tmp_path, monkeypatch):
         assert workspace.cfg.llm.model == 'other'
         assert action('project', id='myproject', value=str(tmp_path)).status_code == 200
         key = browser.post('/api', json={'prompt':'hey','project':'myproject'}).json()['id']
-        workspace.worker.join(3)
+        workspace.wait(key, 3)
         assert workspace.store.get(key).project == 'myproject'
         result = browser.get('/api?id='+key).json()['items'][-1]['nodes']
         tags = [node[0] for node in result]
@@ -248,7 +248,7 @@ def test_web_commands_do_not_go_to_model(workspace, tmp_path):
         assert 'blue' in cmd('/memory show color', key).json()['text']
         assert cmd('/export md', key).json()['filename'].endswith('.md')
         assert cmd('/delete', key).json()['delete']  # confirmation only
-        assert not workspace.chat(key).messages and not workspace.worker
+        assert not workspace.chat(key).messages and not workspace.turns
 
 
 def test_mcp_permissions(workspace):
@@ -315,11 +315,11 @@ def test_mcp_live_registry_and_agent(workspace, monkeypatch):
         approval = workspace.state(key, '')['approval']
         assert approval['canTrustChat'] and approval['kind'] == 'mcp'
         assert browser.post('/api', json=dict(id=approval['id'], allow=True, scope='chat')).status_code == 200
-        workspace.worker.join(5)
+        workspace.wait(key, 5)
         assert calls == ['find'] and workspace.chat(key).messages[-1]['content'] == 'result'
         assert workspace.policy('mcp', key)['automatic'] and not workspace.policy('mcp')['automatic']
         assert browser.post('/api', json={'id':key, 'prompt':'again'}).status_code == 200
-        workspace.worker.join(5)
+        workspace.wait(key, 5)
         assert calls == ['find', 'find']
         assert change('disable').status_code == 200 and not workspace.mcp.tool_map
         args = SimpleNamespace(config=workspace.cfg.config_path)
@@ -360,7 +360,7 @@ def test_prompt_model_sticks_to_chat_not_workspace(workspace, monkeypatch):
         def send(**opts):
             result = browser.post('/api', json=dict(prompt='hello', **opts))
             assert result.status_code == 200, result.text
-            workspace.worker.join(3)
+            workspace.wait(result.json()['id'], 3)
             assert not workspace.errors
             return result.json()['id']
 
@@ -396,7 +396,7 @@ def test_prompt_model_sticks_to_chat_not_workspace(workspace, monkeypatch):
         assert client.get('/api?id='+a).json()['chatModel'] == 'alt'
         assert client.get('/api').json()['chatModel'] == 'test'
         assert client.post('/api', json={'id': a, 'prompt':'continue'}).status_code == 200
-        restarted.worker.join(3)
+        restarted.wait(a, 3)
         assert seen[-1][0] == 'alt'
 
 
@@ -449,9 +449,9 @@ def test_shell_policy_scope_and_persistence(workspace, monkeypatch):
         assert browser.post('/api', json=dict(id='stale', allow=True, scope='chat')).status_code == 409
         assert not workspace.policy('shell', a)['automatic']
         assert browser.post('/api', json=dict(id=approval['id'], allow=True, scope='chat')).status_code == 200
-        workspace.worker.join(3)
+        workspace.wait(a, 3)
         send(a)
-        workspace.worker.join(3)
+        workspace.wait(a, 3)
         assert calls == ['pwd', 'pwd']
         b = workspace.store.create().id
         assert not workspace.policy('shell', b)['automatic']
@@ -462,7 +462,7 @@ def test_shell_policy_scope_and_persistence(workspace, monkeypatch):
         assert policy('auto', '').status_code == 400
         assert policy('bad').status_code == 400
         send(b)
-        workspace.worker.join(3)
+        workspace.wait(b, 3)
         assert len(calls) == 3
         assert policy('ask').status_code == 200
     restarted = Workspace(workspace.cfg, Model())
@@ -483,7 +483,7 @@ def test_shell_auto_approval_server_locks_and_reminders(workspace):
         request = workspace.state(chat.id, '')['approval']
         assert not request['canTrustChat']
         assert browser.post('/api', json=dict(id=request['id'], allow=False)).status_code == 200
-        workspace.worker.join(3)
+        workspace.wait(chat.id, 3)
     for enabled in (True, False):
         workspace.cfg.shell.enabled = enabled
         workspace.cfg.reminders.enabled = False
@@ -518,3 +518,15 @@ def test_mcp_policy_scope_and_locks(workspace):
     restarted.store.delete(key)
     assert not restarted.policy('mcp', key)['automatic']
     restarted.close()
+
+
+def test_independent_parallel_approvals(workspace):
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        keys = [browser.post('/api', json={'prompt':str(i)}).json()['id'] for i in range(5)]
+        wait_until(lambda: all(workspace.state(key, '').get('approval') for key in keys))
+        for key in reversed(keys):
+            state = workspace.state(key, '')
+            assert state['active'] == key
+            assert browser.post('/api', json={'id':state['approval']['id'], 'allow':False}).is_success
+            workspace.wait(key, 3)
+            assert workspace.chat(key).messages[-1]['content'] == 'finished'

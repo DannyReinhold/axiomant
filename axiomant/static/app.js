@@ -48,7 +48,8 @@ function sidebar() {
       const row = button('', () => select(c.id), c.id === id ? 'selected' : '');
       row.classList.toggle('unread', pending);
       row.title = c.title;
-      row.append(element('span', c.project || 'No project'), document.createTextNode(c.title));
+      const label = c.project || 'No project';
+      row.append(element('span', c.running ? `${c.running} · ${label}` : label), document.createTextNode(c.title));
       list.append(row);
     }
   }
@@ -284,12 +285,12 @@ function render(data) {
     sidebar();
     $('title').textContent = chats.find(c => c.id === id)?.title || 'New chat';
   }
-  activeTurn = !!data.active;
+  activeTurn = !!id && data.active === id;
   updateSend();
   $('error').textContent = data.error || '';
   $('activity').hidden = !data.active;
   $('activity').textContent = data.active === id ? '●  ' + data.status + '…' : '●  View running chat →';
-  $('activity').onclick = () => select(data.active);
+  $('activity').onclick = () => { if (!activeTurn) select(data.active); };
   $('shellAuto').hidden = !data.shell.automatic;
   $('mcpAuto').hidden = !data.mcpPolicy.automatic;
   $('review').hidden = !data.approval;
