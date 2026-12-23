@@ -338,8 +338,35 @@ class Database:
             )
             return chat.revision
 
+    def web_tool_policy(self, kind: str, chat_id: str = "") -> dict:
+        if kind not in ("shell", "mcp"):
+            raise ValueError("Invalid approval category")
+        key, global_key = f"web.{kind}.chat:{chat_id}", f"web.{kind}.default"
+        rows = self.read("SELECT key,value FROM app_state WHERE key IN (?,?)", (global_key, key))
+        values = {row["key"]: row["value"] for row in rows}
+        default = values.get(global_key, "ask")
+        override = values.get(key, "inherit")
+        return dict(default=default, override=override,
+                    automatic=(default if override == "inherit" else override) == "auto")
+
+    def set_web_tool_policy(self, kind: str, chat_id: str, mode: str) -> None:
+        if kind not in ("shell", "mcp"):
+            raise ValueError("Invalid approval category")
+        if mode not in ("ask", "auto") and not (chat_id and mode == "inherit"):
+            raise ValueError("Invalid tool approval policy")
+        key = f"web.{kind}.chat:{chat_id}" if chat_id else f"web.{kind}.default"
+        with self.transaction() as db:
+            if chat_id and not db.execute("SELECT 1 FROM chats WHERE id=?", (chat_id,)).fetchone():
+                raise ValueError("Chat not found")
+            if mode == "inherit":
+                db.execute("DELETE FROM app_state WHERE key=?", (key,))
+            else:
+                db.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES(?,?)", (key, mode))
+
     def delete_chat(self, chat_id: str) -> bool:
         with self.transaction() as db:
+            db.execute("DELETE FROM app_state WHERE key IN (?,?)",
+                       ("web.shell.chat:" + chat_id, "web.mcp.chat:" + chat_id))
             return db.execute("DELETE FROM chats WHERE id=?", (chat_id,)).rowcount > 0
 
     def set_chat_topic(self, chat_id: str, topic: str, source: str = "user") -> Chat | None:

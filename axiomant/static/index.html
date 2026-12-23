@@ -45,12 +45,15 @@
       <div id="messages"></div>
     </section>
     <footer>
+      <button id="shellAuto" hidden>Shell: auto-approve - Change</button>
+      <button id="mcpAuto" hidden>MCP: auto-approve - Change</button>
       <div id="error" role="alert"></div>
       <button id="activity" hidden></button>
       <section id="review" hidden>
         <strong>Allow this action on the server?</strong>
         <pre id="command"></pre>
         <button id="deny">Decline</button> <button id="allow" class="accent">Allow once</button>
+        <button id="allowChat" hidden>Allow for this chat</button>
       </section>
       <label class="model-row">Next reply
         <select id="promptModel" aria-label="Model for next reply" disabled></select>

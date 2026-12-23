@@ -29,7 +29,7 @@ def _common_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--confirm", action="store_true", default=S,
-        help="require approval before shell commands",
+        help="require approval before shell commands and MCP tool calls",
     )
     parser.add_argument(
         "--no-shell", "--no-powershell", dest="no_shell", action="store_true", default=S,
@@ -136,7 +136,7 @@ def _cmd_web(cfg: AppConfig, args) -> int:
         from .web import serve
     except ImportError as exc:
         raise RuntimeError("install the web extra: pip install 'axiomant[web]'") from exc
-    return serve(cfg, args.port, allow_stdio=args.allow_stdio_mcp)
+    return serve(cfg, args.port, allow_stdio=args.allow_stdio_mcp, force_confirm=getattr(args, "confirm", False))
 
 
 def _cmd_interactive(cfg: AppConfig, args) -> int:

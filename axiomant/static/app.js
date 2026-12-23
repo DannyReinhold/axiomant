@@ -88,6 +88,7 @@ function select(next, scope = project) {
   project = chats.find(c => c.id === next)?.project ?? scope;
   $('project').value = project;
   $('edit').hidden = !next;
+  $('shellAuto').hidden = $('mcpAuto').hidden = true;
   id = next;
   pendingModel = chatModel = '';
   picker.disabled = true;
@@ -223,10 +224,16 @@ function render(data) {
   $('activity').hidden = !data.active;
   $('activity').textContent = data.active === id ? '●  ' + data.status + '…' : '●  View running chat →';
   $('activity').onclick = () => select(data.active);
+  $('shellAuto').hidden = !data.shell.automatic;
+  $('mcpAuto').hidden = !data.mcpPolicy.automatic;
   $('review').hidden = !data.approval;
   if (data.approval) {
     $('command').textContent = data.approval.label.replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,
       c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    $('allowChat').hidden = !data.approval.canTrustChat;
+    $('allowChat').onclick = () => {
+      if (confirmAuto(data.approval.kind, 'this chat')) post({id:data.approval.id, allow:true, scope:'chat'});
+    };
     $('allow').onclick = () => post({id: data.approval.id, allow: true});
     $('deny').onclick = () => post({id: data.approval.id, allow: false});
   }
@@ -392,7 +399,7 @@ async function openPanel(title, draw) {
   fields.replaceChildren();
   if (!panel.open) panel.showModal();
   try {
-    const info = await api('?controls');
+    const info = await api('?' + new URLSearchParams({controls:'1', id}));
     if (gen !== panelGeneration) return;
     $('feedback').textContent = '';
     draw(info);
@@ -404,7 +411,34 @@ panel.onclose = () => {
   panelGeneration++;
   fields.replaceChildren();
 };
-$('edit').onclick = () => openPanel('Manage chat', () => {
+function confirmAuto(kind, scope) {
+  const warning = kind === 'mcp'
+    ? 'ALL MCP tools on current and future connectors can run without asking, including tools that modify data or send information to other services.'
+    : 'The model can run arbitrary shell commands as the server account, including deleting files or reading secrets.';
+  return confirm(`Enable auto-approval for ${scope} across devices and restarts? ${warning} Only enable this for trusted work.`);
+}
+function approvalSettings(info, chatId) {
+  for (const [kind, label, policy] of [['shell','Shell commands',info.shell], ['mcp','MCP tools',info.mcpPolicy]]) {
+    if (policy.locked) {
+      fields.append(element('small', `${label}: ${policy.enabled ? 'approval required' : 'disabled'} by server.`));
+      continue;
+    }
+    const choices = [['Ask every time','ask'], ['Auto-approve','auto']];
+    if (chatId) choices.unshift([`Use global default (${policy.default === 'auto' ? 'auto-approve' : 'ask'})`, 'inherit']);
+    const mode = choose(choices);
+    mode.value = chatId ? policy.override : policy.default;
+    form(`Save ${kind === 'mcp' ? 'MCP' : 'shell'} policy`, () => {
+      if ((mode.value === 'auto' || (mode.value === 'inherit' && policy.default === 'auto')) &&
+          !confirmAuto(kind, chatId ? 'this chat' : 'all web chats using the global default')) return;
+      const target = chatId ? {scope:'chat', id:chatId} : {scope:'global'};
+      manage({op:kind + '_policy', ...target, mode:mode.value}, () => panel.close());
+    }, field(label + (chatId ? ' in this chat' : ' - global web default'), mode));
+  }
+  fields.append(element('small','Interactive web turns only. Pending requests still need an answer.'));
+}
+$('mcpAuto').onclick = $('shellAuto').onclick = () => $(id ? 'edit' : 'settings').click();
+$('edit').onclick = () => openPanel('Manage chat', info => {
+  approvalSettings(info, id);
   const key = id, chat = chats.find(c => c.id === key);
   const title = input('text', 'Chat title', chat.title);
   title.maxLength = 200;
@@ -455,6 +489,7 @@ $('model').onclick = () => openPanel('Global default model', info => {
     field('Custom model ID · this server session', custom));
 });
 $('settings').onclick = () => openPanel('Settings', info => {
+  approvalSettings(info);
   const keys = choose(info.settings.map(s => [s.key, s.key]));
   const description = element('small', ''), editor = element('div', '');
   let control;

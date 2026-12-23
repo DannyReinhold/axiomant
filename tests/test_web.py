@@ -267,6 +267,7 @@ def test_mcp_live_registry_and_agent(workspace, monkeypatch):
                 yield 'content', messages[-1]['content']
             yield 'done', 'stop'
 
+    workspace.store.db.set_web_tool_policy('shell', '', 'auto')
     workspace.client = ToolModel()
     monkeypatch.setattr(MCPManager, '_make_client', lambda self, cfg: Client())
     monkeypatch.setenv('AXIOMANT_MCP_TEST', 'private-token')
@@ -286,9 +287,14 @@ def test_mcp_live_registry_and_agent(workspace, monkeypatch):
         assert 'mcp_docs_find' in seen and not calls
         assert change('disable').status_code == 409
         approval = workspace.state(key, '')['approval']
-        assert browser.post('/api', json={'id':approval['id'], 'allow':True}).status_code == 200
+        assert approval['canTrustChat'] and approval['kind'] == 'mcp'
+        assert browser.post('/api', json=dict(id=approval['id'], allow=True, scope='chat')).status_code == 200
         workspace.worker.join(5)
         assert calls == ['find'] and workspace.chat(key).messages[-1]['content'] == 'result'
+        assert workspace.policy('mcp', key)['automatic'] and not workspace.policy('mcp')['automatic']
+        assert browser.post('/api', json={'id':key, 'prompt':'again'}).status_code == 200
+        workspace.worker.join(5)
+        assert calls == ['find', 'find']
         assert change('disable').status_code == 200 and not workspace.mcp.tool_map
         args = SimpleNamespace(config=workspace.cfg.config_path)
         assert not load_config(args).mcp_servers[0].enabled
@@ -394,3 +400,95 @@ def test_mcp_token_references_and_conflicts(monkeypatch):
         _new_server('docs', dict(body, pairs='authorization=Basic other'))
     with pytest.raises(ValueError, match='Only'):
         _new_server('docs', dict(body, token='${OPENAI_API_KEY}'))
+
+
+def test_shell_policy_scope_and_persistence(workspace, monkeypatch):
+    calls = []
+    def shell(command, **kwargs):
+        calls.append(command)
+        return dict(ok=True, command=command, returncode=0, duration=1, stdout='output')
+    monkeypatch.setattr(shell_tool, 'run_shell', shell)
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        def send(key=''):
+            return browser.post('/api', json=dict(id=key, prompt='run')).json()['id']
+        def policy(mode, key=None):
+            body = dict(op='shell_policy', scope='global', mode=mode)
+            if key is not None:
+                body.update(scope='chat', id=key)
+            return browser.post('/api', json=body)
+        a = send()
+        wait_until(lambda: workspace.state(a, '').get('approval'))
+        approval = workspace.state(a, '')['approval']
+        assert approval['canTrustChat'] and not calls
+        assert browser.post('/api', json=dict(id='stale', allow=True, scope='chat')).status_code == 409
+        assert not workspace.policy('shell', a)['automatic']
+        assert browser.post('/api', json=dict(id=approval['id'], allow=True, scope='chat')).status_code == 200
+        workspace.worker.join(3)
+        send(a)
+        workspace.worker.join(3)
+        assert calls == ['pwd', 'pwd']
+        b = workspace.store.create().id
+        assert not workspace.policy('shell', b)['automatic']
+        assert policy('auto').status_code == 200
+        assert policy('ask', b).status_code == 200
+        assert not browser.get('/api?controls&id='+b).json()['shell']['automatic']
+        assert policy('inherit', b).json()['automatic']
+        assert policy('auto', '').status_code == 400
+        assert policy('bad').status_code == 400
+        send(b)
+        workspace.worker.join(3)
+        assert len(calls) == 3
+        assert policy('ask').status_code == 200
+    restarted = Workspace(workspace.cfg, Model())
+    assert restarted.policy('shell', a)['automatic'] and not restarted.policy('shell', b)['automatic']
+    restarted.store.delete(a)
+    assert not restarted.policy('shell', a)['automatic']
+    restarted.close()
+
+
+def test_shell_auto_approval_server_locks_and_reminders(workspace):
+    workspace.store.db.set_web_tool_policy('shell', '', 'auto')
+    workspace.cfg.reminders.enabled = True
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        chat = workspace.store.create()
+        workspace.dispatcher.store.add('check', time.time()-1, target_session_id=chat.id)
+        workspace.dispatcher.wake.set()
+        wait_until(lambda: workspace.state(chat.id, '').get('approval'))
+        request = workspace.state(chat.id, '')['approval']
+        assert not request['canTrustChat']
+        assert browser.post('/api', json=dict(id=request['id'], allow=False)).status_code == 200
+        workspace.worker.join(3)
+    for enabled in (True, False):
+        workspace.cfg.shell.enabled = enabled
+        workspace.cfg.reminders.enabled = False
+        locked = Workspace(workspace.cfg, Model(), force_confirm=enabled)
+        with TestClient(create_app(locked, TOKEN), headers=AUTH) as browser:
+            assert not browser.get('/api').json()['shell']['automatic']
+            assert browser.post('/api', json=dict(op='shell_policy', scope='global', mode='auto')).status_code == 403
+
+
+def test_mcp_policy_scope_and_locks(workspace):
+    key = workspace.store.create().id
+    default = dict(op='mcp_policy', scope='global', mode='auto')
+    override = dict(op='mcp_policy', scope='chat', id=key, mode='ask')
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        assert browser.post('/api', json=default).json()['automatic']
+        assert not browser.get('/api').json()['shell']['automatic']
+        assert not browser.post('/api', json=override).json()['automatic']
+        assert browser.get('/api?controls&id=' + key).json()['mcpPolicy']['override'] == 'ask'
+        assert browser.post('/api', json=dict(override, mode='inherit')).json()['automatic']
+        assert browser.post('/api', json=dict(override, mode='auto')).status_code == 200
+        assert not browser.post('/api', json=dict(default, mode='ask')).json()['automatic']
+    restarted = Workspace(workspace.cfg, Model())
+    assert restarted.policy('mcp', key)['automatic']
+    assert not restarted.policy('shell', key)['automatic']
+    for force in (True, False):
+        workspace.cfg.mcp_disabled = not force
+        locked = Workspace(workspace.cfg, Model(), force_confirm=force)
+        with TestClient(create_app(locked, TOKEN), headers=AUTH) as browser:
+            policy = browser.get('/api?id=' + key).json()['mcpPolicy']
+            assert policy['locked'] and not policy['automatic']
+            assert browser.post('/api', json=default).status_code == 403
+    restarted.store.delete(key)
+    assert not restarted.policy('mcp', key)['automatic']
+    restarted.close()
