@@ -1,14 +1,13 @@
 """Single-owner web adapter. The worker outlives individual HTTP connections."""
 from __future__ import annotations
 
-from . import cancellation
-
+import asyncio
 import json
 import logging
 import os
 import secrets
 import threading
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -20,6 +19,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from . import cancellation, uploads
 from .agent import Agent
 from . import media, media_options, media_presets
 from .dispatcher import ReminderDispatcher
@@ -222,7 +222,7 @@ class Workspace:
         finally:
             self.preview_lock.release()
 
-    def launch(self, chat, prompt, reminder=None, *, model=None, options=None):
+    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None):
         if self.closing:
             raise HTTPException(503, "Workspace shutting down")
         if chat.id in self.turns:
@@ -233,11 +233,21 @@ class Workspace:
             custom = media_options.with_options(spec, options)
             if custom is not spec:
                 cfg = replace(cfg, selected=custom, catalog=[custom if m is spec else m for m in cfg.catalog])
+        images = []
+        if attachments is not None:
+            if spec:
+                raise ValueError('Attachments require a chat model')
+            files, images = uploads.resolve(cfg.uploads_dir, attachments, cfg.llm.supports_vision)
+            if files:
+                prompt += '\n\nTemporary server files (24h):\n' + '\n'.join(map(str, files))
+            if images:
+                prompt += '\n\n' + '\n'.join('[Image: ' + path.name[36:] + ']' for path in images)
         if not chat.revision:
             chat.model = cfg.llm.model
             self.store.save(chat)
         self.errors.pop(chat.id, None)
         turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
+        turn.images = images
         if spec:
             turn.status = "Generating " + spec.output
         turn.worker = threading.Thread(target=self.run, args=(chat, prompt, turn, reminder, cfg))
@@ -249,7 +259,7 @@ class Workspace:
             raise
         return dict(id=chat.id)
 
-    def start(self, key, prompt, project='', model=None, options=None):
+    def start(self, key, prompt, project='', model=None, options=None, attachments=None):
         with self.lock:
             if key:
                 chat = self.chat(key)
@@ -260,7 +270,7 @@ class Workspace:
                     self.store.db.project_directory(project)
                 chat = self.store.draft(self.cfg.llm.model)
                 chat.title, chat.project = prompt[:48], project
-            return self.launch(chat, prompt, model=model, options=options)
+            return self.launch(chat, prompt, model=model, options=options, attachments=attachments)
 
     def run(self, chat, prompt, turn, reminder, cfg):
         error = None
@@ -274,6 +284,7 @@ class Workspace:
                     agent.reminder_lease = (reminder, self.dispatcher.store)
                 else:
                     agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
+                agent.input_images = turn.images
                 agent.chat = chat
                 agent.run(prompt, turn)
         except cancellation.Stopped:
@@ -349,7 +360,7 @@ class Workspace:
             ui = self.cfg.ui
             saved = next((r['model'] for r in rows if r['id'] == key), '')
             data = dict(shell=self.policy('shell', key or ''), mcpPolicy=self.policy('mcp', key or ''),
-                        model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
+                        vision=bool(self.cfg.llm.supports_vision), model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
                         projects=self.store.db.projects(), alerts=[dict(a) for a in alerts],
                         foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=chats,
                         active=key if turn else next(iter(self.turns), None), error=self.errors.get(key))
@@ -420,7 +431,7 @@ class Workspace:
                 return manage(self, body)
         if isinstance(body.get("prompt"), str) and body["prompt"].strip():
             return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""),
-                              model=body.get("model"), options=body.get("options"))
+                              model=body.get("model"), options=body.get("options"), attachments=body.get("attachments"))
         if isinstance(body.get("allow"), bool):
             with self.lock:
                 remember = body.get('scope', 'once')
@@ -455,6 +466,30 @@ def create_app(workspace, token):
         return FileResponse(path, media_type=media.MIME[path.suffix[1:]], headers={
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'"})
+
+    async def upload(request):
+        authenticate(request)
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > uploads.MAX_BYTES:
+                raise HTTPException(413, 'File exceeds 20 MiB')
+            data.extend(chunk)
+        if not data:
+            raise HTTPException(400, 'Empty file')
+        try:
+            name = await run_in_threadpool(uploads.save, workspace.cfg.uploads_dir,
+                                           request.query_params.get('name', 'file'), data)
+        except (OSError, ValueError):
+            raise HTTPException(500, 'Cannot store attachment') from None
+        return JSONResponse({'name': name}, headers={'Cache-Control': 'no-store'})
+
+    async def cleanup_uploads():
+        while True:
+            try:
+                await run_in_threadpool(uploads.cleanup, workspace.cfg.uploads_dir)
+            except OSError:
+                logging.exception('Upload cleanup failed')
+            await asyncio.sleep(3600)
 
     async def api(request):
         authenticate(request)
@@ -499,12 +534,17 @@ def create_app(workspace, token):
         # Browser reconnects don't affect the lifetime of this server task.
         if workspace.cfg.reminders.enabled:
             workspace.dispatcher.start()
+        cleanup = asyncio.create_task(cleanup_uploads())
         try:
             yield
         finally:
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
             await run_in_threadpool(workspace.close)
 
     return Starlette(lifespan=lifespan, routes=[Route("/api", api, methods=["GET", "POST"]),
+                             Route("/upload", upload, methods=["POST"]),
                              Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
 
 

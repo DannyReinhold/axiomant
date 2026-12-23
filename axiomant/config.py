@@ -169,6 +169,7 @@ class AppConfig:
     topics_enabled: bool = True
     memory_enabled: bool = True
     mcp_disabled: bool = False
+    uploads_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "tmp" / "uploads")
     files_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "files")
     projects_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "projects")
 

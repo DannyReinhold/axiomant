@@ -562,3 +562,49 @@ def test_stop_preserves_partial_answer(workspace):
     last = workspace.chat(key).messages[-1]
     assert last['interrupted'] and last['content'].startswith('partial')
     assert workspace.errors[key] == 'Stopped by user'
+
+
+def test_web_attachments(workspace, tmp_path, monkeypatch):
+    from axiomant import uploads
+    workspace.cfg.uploads_dir = tmp_path / 'uploads'
+    seen = []
+
+    class Vision:
+        def stream_chat(self, messages, tools):
+            seen.append(messages[-1]['content'])
+            yield 'content', 'ok'
+            yield 'done', 'stop'
+
+    workspace.client = Vision()
+    with TestClient(create_app(workspace, TOKEN)) as browser:
+        assert browser.post('/upload', content=b'file').status_code == 401
+        browser.headers.update(AUTH)
+        image = browser.post('/upload?name=clipboard.png', content=b'\x89PNG\r\n\x1a\nexample').json()['name']
+        file = browser.post('/upload?name=../../log.txt', content=b'notes').json()['name']
+        path = workspace.cfg.uploads_dir / file
+        assert path.parent == workspace.cfg.uploads_dir and path.read_bytes() == b'notes'
+        body = dict(prompt='check', attachments=[image, file])
+        assert browser.post('/api', json=body).status_code == 400
+        workspace.cfg.llm.supports_vision = True
+        assert browser.post('/api', json=dict(body, attachments=['../secret'])).status_code == 400
+        key = browser.post('/api', json=body).json()['id']
+        workspace.wait(key, 3)
+        assert str(path) in seen[0][0]['text']
+        assert seen[0][1]['image_url']['url'].startswith('data:image/png;base64,')
+        assert 'base64' not in str(workspace.chat(key).messages)
+        monkeypatch.setattr(uploads, 'MAX_BYTES', 3)
+        assert browser.post('/upload', content=b'1234').status_code == 413
+        assert browser.post('/api', json=body).status_code == 400
+
+
+def test_upload_cleanup(tmp_path):
+    import os
+    from axiomant import uploads
+    expired = tmp_path / uploads.save(tmp_path, 'old.txt', b'x')
+    fresh = tmp_path / uploads.save(tmp_path, 'new.txt', b'y')
+    other = tmp_path / 'other.txt'
+    other.write_text('keep')
+    for path in (expired, other):
+        os.utime(path, (1, 1))
+    uploads.cleanup(tmp_path)
+    assert not expired.exists() and fresh.exists() and other.exists()

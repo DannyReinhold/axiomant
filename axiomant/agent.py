@@ -127,6 +127,7 @@ class Agent:
         self._reminder_lease_stop: threading.Event | None = None
         self.reminder_lease: tuple[object, object] | None = None
         self._pending_images: list[dict] = []
+        self.input_images = []
 
     # ------------------------------------------------------------------ tools
 
@@ -256,8 +257,20 @@ class Agent:
             system_prompt=system_prompt,
         )
 
-        api_messages: list[dict] = [{"role": "system", "content": system_prompt}]
-        api_messages.extend(messages_for_api(chat.messages))
+        # Only send uploaded image bytes for this turn, never persist them in SQLite.
+        images = [screenshot_tool.load_screenshot(str(path))['content'][1] for path in self.input_images]
+        self.input_images = []
+
+        def request_history():
+            history = messages_for_api(chat.messages)
+            if images:
+                for msg in reversed(history):
+                    if msg['role'] == 'user' and msg['content'] == user_text:
+                        msg['content'] = [dict(type='text', text=user_text), *images]
+                        break
+            return [{"role": "system", "content": system_prompt}, *history]
+
+        api_messages = request_history()
         tools = self.tools()
         max_rounds = max(1, self.cfg.llm.max_tool_rounds)
 
@@ -336,8 +349,7 @@ class Agent:
                     if compact_history(self.cfg, chat, self.client):
                         self.store.save(chat)
                         self._last_prompt_tokens = None
-                        api_messages = [{"role": "system", "content": system_prompt}]
-                        api_messages.extend(messages_for_api(chat.messages))
+                        api_messages = request_history()
                         renderer.notice("[compaction] history compacted - retrying")
                         continue
                     renderer.notice("[compaction] compaction could not shrink the history")
@@ -488,8 +500,7 @@ class Agent:
                 chat, renderer, last_prompt_tokens=last_prompt,
                 system_prompt=system_prompt,
             ):
-                api_messages = [{"role": "system", "content": system_prompt}]
-                api_messages.extend(messages_for_api(chat.messages))
+                api_messages = request_history()
         else:
             renderer.notice(f"⚠ stopped after {max_rounds} tool rounds")
 

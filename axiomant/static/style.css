@@ -123,3 +123,10 @@ nav button.unread:hover,nav button.unread.selected{background:#285049}
 #alerts button:first-child{float:right;font-size:1.5rem;padding:0 12px}
 #alerts button:last-child{background:#302009;color:white;margin-top:8px}
 #alerts button:first-child:hover{background:#0002}
+#attach{padding:6px;font-size:1.2rem;min-width:38px}
+#attachments{display:flex;gap:6px;overflow-x:auto}
+#attachments button{display:flex;align-items:center;gap:8px;background:var(--card);padding:5px 10px;flex:none}
+#attachments img{width:54px;height:54px;object-fit:contain;border-radius:6px}
+#attachments span{max-width:min(38vw,210px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#fileStatus:not(:empty){display:block;margin:4px;color:var(--mint)}
+#fileStatus:empty,#attachments:empty{display:none}

@@ -133,6 +133,14 @@ URLs or local storage. Rotate it by restarting with a new token. Anyone with
 access and this token can read **all chats** and authorize tools as the server
 account. This is not a multi-user service or a sandbox.
 
+Paste images into the composer or use the paperclip to attach up to five
+files (20 MiB total). Upload starts on Send. PNG, JPEG, GIF, WebP and BMP
+images are sent to the selected vision chat model for that turn only. Other
+files are referenced by server path; inspecting them requires suitable tools.
+The web server checks `~/axiomant/tmp/uploads` on startup and hourly and
+removes its own uploads older than 24 hours. This does not erase chat text,
+tool output or any copies already sent to providers.
+
 The sidebar defaults to **All projects**, with unread web replies first, then
 recent chats across projects. **Current only** filters the list. Opening a chat
 selects its project for new chats. Web reminders leave a persistent in-app

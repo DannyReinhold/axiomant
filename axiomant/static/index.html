@@ -68,7 +68,11 @@
       </div>
       <small id="capabilities"></small>
       <div id="suggestions" aria-label="Slash commands" hidden></div>
+      <input type="file" id="files" multiple hidden>
+      <div id="attachments"></div>
+      <small id="fileStatus" role="status"></small>
       <form id="compose">
+        <button type="button" id="attach" aria-label="Attach files" title="Attach files · 5 files / 20 MiB · 24 h">📎</button>
         <button type="button" id="slash" aria-label="Show commands" title="Commands">/</button>
         <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
         <button id="send" class="accent" aria-label="Send message">↑</button>

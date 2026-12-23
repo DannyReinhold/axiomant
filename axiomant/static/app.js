@@ -106,7 +106,80 @@ $('panel').addEventListener('close', markVisibleRead);
 const picker = $('promptModel');
 let catalog = null, pendingModel = '', defaultModel = '', chatModel = '';
 
+const fileDrafts = new Map();
+const attachments = () => fileDrafts.get(draftKey()) || [];
+let defaultVision = false;
+function attachmentIssue(files) {
+  if (!files.length) return '';
+  if (files.length > 5 || files.reduce((sum, f) => sum + f.size, 0) > 20 * 1024 * 1024)
+    return 'Up to 5 files, 20 MiB total.';
+  if (files.some(f => !f.size)) return 'Cannot attach empty files.';
+  const model = catalog?.find(m => m.id === picker.value);
+  if (model && model.output !== 'text') return 'Choose a chat model for attachments.';
+  const vision = picker.value === defaultModel ? defaultVision : model?.inputs.includes('image');
+  if (files.some(f => /^image\/(png|jpeg|gif|webp|bmp)$/.test(f.type)) && !vision) return 'Choose a model with image input.';
+  return '';
+}
+function showAttachments() {
+  const files = attachments();
+  $('prompt').required = !files.length;
+  const tray = $('attachments');
+  tray.querySelectorAll('img').forEach(img => URL.revokeObjectURL(img.src));
+  tray.replaceChildren(...files.map((file, index) => {
+    const chip = button('', () => {
+      if (posting) return;
+      files.splice(index, 1);
+      showAttachments();
+    });
+    chip.title = 'Remove ' + file.name;
+    chip.setAttribute('aria-label', chip.title);
+    if (file.type.startsWith('image/')) {
+      const img = element('img', '');
+      img.alt = '';
+      img.src = URL.createObjectURL(file);
+      chip.append(img);
+    }
+    chip.append(element('span', file.name), ' ×');
+    return chip;
+  }));
+  $('fileStatus').textContent = attachmentIssue(files) || (files.length ? 'Temporary upload · 24 h' : '');
+}
+function attach(files) {
+  if (posting || !files.length) return;
+  const next = [...attachments(), ...files];
+  if (next.length > 5 || next.reduce((sum, f) => sum + f.size, 0) > 20 * 1024 * 1024 || files.some(f => !f.size)) {
+    $('fileStatus').textContent = attachmentIssue(next);
+    return;
+  }
+  fileDrafts.set(draftKey(), next);
+  showAttachments();
+  $('prompt').focus();
+}
+$('attach').onclick = () => { if (!posting) $('files').click(); };
+$('files').onchange = e => { attach([...e.target.files]); e.target.value = ''; };
+$('prompt').onpaste = e => {
+  const files = [...e.clipboardData.files];
+  if (!files.length) return;
+  e.preventDefault();
+  attach(files);
+};
+async function uploadAttachments(files) {
+  const names = [];
+  for (const file of files) {
+    $('fileStatus').textContent = `Uploading ${names.length + 1}/${files.length}…`;
+    const response = await fetch('/upload?' + new URLSearchParams({name:file.name}), {
+      method:'POST', headers:{Authorization:'Bearer ' + token}, body:file,
+      redirect:'error', signal:AbortSignal.timeout(120000)
+    });
+    if (!response.ok) throw new Error(await response.text());
+    names.push((await response.json()).name);
+  }
+  $('fileStatus').textContent = 'Sending…';
+  return names;
+}
+
 function modelHint() {
+  showAttachments();
   const spec = catalog?.find(m => m.id === picker.value);
   const kind = spec?.output || 'text';
   updateMediaButton(spec);
@@ -157,6 +230,7 @@ function select(next, scope = project) {
   $('edit').hidden = !next;
   $('shellAuto').hidden = $('mcpAuto').hidden = true;
   id = next;
+  showAttachments();
   activeTurn = null;
   stopping = false;
   updateSend();
@@ -276,6 +350,7 @@ function render(data) {
   $('project').value = project;
   $('project').title = projects[project] || 'Default working directory';
 
+  defaultVision = data.vision;
   $('model').textContent = `Default: ${data.model}`;
   if (data.models || defaultModel !== data.model || chatModel !== data.chatModel || picker.disabled) {
     if (data.models) catalog = data.models;
@@ -360,9 +435,11 @@ async function post(body) {
   generation++;
   $('prompt').readOnly = picker.disabled = $('mediaOptions').disabled = true;
   try {
+    if (body.prompt && attachments().length) body.attachments = await uploadAttachments(attachments());
     const result = await api('', body);
     posting = false;
     if (body.prompt) {
+      fileDrafts.delete(draftKey());
       if (!id) {
         if (body.options) settingsByChat.set(settingsKey(body.model, result.id), body.options);
         settingsByChat.delete(settingsKey(body.model));
@@ -375,6 +452,7 @@ async function post(body) {
     }
   } catch (err) {
     posting = picker.disabled = $('send').disabled = false;
+    showAttachments();
     $('error').textContent = err.message;
     timer = setTimeout(refresh, 4000);
   } finally {
@@ -391,10 +469,12 @@ $('login').onsubmit = e => {
 };
 $('compose').onsubmit = e => {
   e.preventDefault();
-  const prompt = $('prompt').value.trim();
+  const prompt = $('prompt').value.trim() || (attachments().length ? 'Please examine the attachments.' : '');
   if (!prompt || posting) return;
   if (prompt.startsWith('/') && !prompt.startsWith('//')) return runCommand(prompt);
   if (!activeTurn && !$('send').disabled && !picker.disabled) {
+    const issue = attachmentIssue(attachments());
+    if (issue) { $('fileStatus').textContent = issue; return; }
     post({id, prompt:prompt.startsWith('//') ? prompt.slice(1) : prompt, project, model:picker.value,
           options:settingsByChat.get(settingsKey(picker.value))});
   }
