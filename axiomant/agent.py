@@ -103,12 +103,14 @@ class Agent:
         confirm_fn: Callable[[str], str] | None = None,
         reminder_store=None,
         detailed_review: bool = False,
+        confirm_interactive: Callable[[str, str], str] | None = None,
     ):
         self.cfg = cfg
         self.store = store
         self.client = client
         self.mcp = mcp
         self.confirm_fn = confirm_fn
+        self.confirm_interactive = confirm_interactive
         self.detailed_review = detailed_review
         self.reminder_store = reminder_store
         self.db = getattr(store, "db", None)
@@ -518,8 +520,10 @@ class Agent:
         chat.messages.append(message)
         self.store.save(chat)
 
-    def _approve_tool(self, label: str) -> bool:
-        """Apply the confirmation policy to shell, reminders and MCP alike."""
+    def _approve_tool(self, label: str, *, kind: str = "") -> bool:
+        """Only explicitly classified tools can use a category-specific policy."""
+        if kind and self.confirm_interactive:
+            return self.confirm_interactive(kind, label) == "yes"
         if not self.cfg.shell.confirm or self._always_approve:
             return True
         decision = self.confirm_fn(label) if self.confirm_fn else "no"
@@ -577,7 +581,8 @@ class Agent:
                 cwd = self.db.project_directory(project) if project else self.cfg.shell.working_dir or None
             except ValueError as exc:
                 return self._argument_error(name, exc)
-            if not self._approve_tool(f"{shell_name}: {command}"):
+            label = f"{shell_name}: {command}"
+            if not self._approve_tool(label, kind="shell"):
                 return self._declined_tool(name, command)
             renderer.tool_start(f"{shell_name}: {command[:70]}")
             effective_timeout = min(max(0.001, timeout), max(0.001, self.cfg.shell.timeout))
@@ -694,7 +699,7 @@ class Agent:
             label = f"{server_name}.{tool_name}"
             if self.detailed_review:
                 label += ": " + raw_args
-            if not self._approve_tool(label):
+            if not self._approve_tool(label, kind="mcp"):
                 return self._declined_tool(name, raw_args)
             renderer.tool_start(f"mcp: {server_name}.{tool_name}")
             output = self.mcp.call(name, args)

@@ -73,11 +73,13 @@ class LiveTurn:
         self.status = "Working"
         self.version = 0
 
-    def confirm(self, label):
+    def confirm(self, label, *, kind=None, db=None):
         with self.condition:
             if self.stopping:
                 return "no"
-            self.pending = dict(id=secrets.token_hex(16), label=label)
+            if db and db.web_tool_policy(kind, self.chat_id)['automatic']:
+                return "yes"
+            self.pending = dict(id=secrets.token_hex(16), label=label, kind=kind, canTrustChat=db is not None)
             self.answer = None
             self.version += 1
             self.condition.wait_for(lambda: self.answer or self.stopping, timeout=120)
@@ -85,10 +87,14 @@ class LiveTurn:
             self.version += 1
             return self.answer or "no"
 
-    def decide(self, key, allow):
+    def decide(self, key, allow, *, remember_db=None):
         with self.condition:
             if not self.pending or self.pending["id"] != key or self.answer:
                 raise HTTPException(409, "Approval expired or already answered")
+            if remember_db is not None:
+                if not allow or not self.pending['canTrustChat']:
+                    raise HTTPException(400, 'Only interactive shell or MCP calls can be approved for a chat')
+                remember_db.set_web_tool_policy(self.pending['kind'], self.chat_id, 'auto')
             self.answer = "yes" if allow else "no"
             self.condition.notify_all()
 
@@ -132,7 +138,8 @@ class LiveTurn:
 
 
 class Workspace:
-    def __init__(self, cfg, client, mcp=None, *, allow_stdio=False):
+    def __init__(self, cfg, client, mcp=None, *, allow_stdio=False, force_confirm=False):
+        self.force_confirm = force_confirm
         self.allow_stdio = allow_stdio
         self.cfg = deepcopy(cfg)
         self.cfg.shell.confirm = True
@@ -150,6 +157,17 @@ class Workspace:
         self.preview_lock = threading.Lock()
         self.turn = self.worker = None
         self.errors = {}
+
+    def policy(self, kind, key=''):
+        enabled = self.cfg.shell.enabled if kind == 'shell' else not self.cfg.mcp_disabled
+        if not enabled or self.force_confirm:
+            return dict(locked=True, automatic=False, enabled=enabled)
+        return dict(locked=False, enabled=True, **self.store.db.web_tool_policy(kind, key))
+
+    def confirm_interactive(self, turn, kind, label):
+        if self.force_confirm or (kind == 'mcp' and self.cfg.mcp_disabled):
+            return turn.confirm(label)
+        return turn.confirm(label, kind=kind, db=self.store.db)
 
     def chat(self, key):
         chat = self.store.db.get_chat(key)
@@ -240,6 +258,8 @@ class Workspace:
                               detailed_review=True, reminder_store=self.dispatcher.store)
                 if reminder:
                     agent.reminder_lease = (reminder, self.dispatcher.store)
+                else:
+                    agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
                 agent.chat = chat
                 agent.run(prompt, turn)
         except media.MediaError as exc:
@@ -272,9 +292,9 @@ class Workspace:
         if self.mcp:
             self.mcp.stop()
 
-    def controls(self):
+    def controls(self, key=''):
         with self.lock:
-            return controls(self)
+            return dict(controls(self), shell=self.policy('shell', key), mcpPolicy=self.policy('mcp', key))
 
     def state(self, key, known, *, include_models=False):
         with self.lock:
@@ -282,7 +302,8 @@ class Workspace:
             turn = self.turn
             ui = self.cfg.ui
             saved = next((r['model'] for r in rows if r['id'] == key), '')
-            data = dict(model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
+            data = dict(shell=self.policy('shell', key or ''), mcpPolicy=self.policy('mcp', key or ''),
+                        model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
                         projects=self.store.db.projects(),
                         foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=[dict(r) for r in rows],
                         active=turn.chat_id if turn else None, error=self.errors.get(key))
@@ -315,6 +336,17 @@ class Workspace:
             raise HTTPException(400)
         if 'op' in body:
             with self.lock:
+                if body["op"] in ("shell_policy", "mcp_policy"):
+                    kind = body["op"].split('_')[0]
+                    if self.policy(kind)['locked']:
+                        raise HTTPException(403, 'Tool policy locked by server')
+                    key = body.get('id')
+                    if body.get('scope') == 'global' and key is None:
+                        key = ''
+                    elif body.get('scope') != 'chat' or not key:
+                        raise HTTPException(400, 'Specify a chat or the global policy')
+                    self.store.db.set_web_tool_policy(kind, key, body.get('mode'))
+                    return self.policy(kind, key)
                 if body["op"] == "presets":
                     return media_presets.manage(self.store.db, self.cfg.catalog, body)
                 if body["op"] == "command":
@@ -329,7 +361,11 @@ class Workspace:
             with self.lock:
                 if not self.turn:
                     raise HTTPException(409, "No active turn")
-                self.turn.decide(body.get("id"), body["allow"])
+                remember = body.get('scope', 'once')
+                if remember not in ('once', 'chat'):
+                    raise HTTPException(400)
+                self.turn.decide(body.get("id"), body["allow"],
+                                 remember_db=self.store.db if remember == 'chat' else None)
             return {}
         raise HTTPException(400)
 
@@ -359,7 +395,7 @@ def create_app(workspace, token):
         if request.method == "GET":
             q = request.query_params
             if 'controls' in q:
-                result = await run_in_threadpool(workspace.controls)
+                result = await run_in_threadpool(workspace.controls, q.get("id", ""))
             else:
                 result = await run_in_threadpool(workspace.state, q.get("id"), q.get("version"),
                                                  include_models='models' in q)
@@ -406,7 +442,7 @@ def create_app(workspace, token):
                              Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
 
 
-def serve(cfg, port, *, allow_stdio=False):
+def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
     token = os.environ.pop("AXIOMANT_WEB_TOKEN", "")
     client = LLMClient(cfg.llm)
     mcp = workspace = None
@@ -414,7 +450,7 @@ def serve(cfg, port, *, allow_stdio=False):
         servers = [s for s in cfg.mcp_servers if s.enabled]
         if servers:
             mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
-        workspace = Workspace(cfg, client, mcp, allow_stdio=allow_stdio)
+        workspace = Workspace(cfg, client, mcp, allow_stdio=allow_stdio, force_confirm=force_confirm)
         app = create_app(workspace, token)
         if not cfg.llm.model:
             models = client.models()

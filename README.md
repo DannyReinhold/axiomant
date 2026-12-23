@@ -137,11 +137,22 @@ Search and resume chats, start a new one, or reconnect to a running answer
 from another device. One web turn runs at a time; closing the tab does not
 cancel it. Chats are shared with the terminal **using the same server account
 and chat directory**, not synced across separate installations. Run without
-`--no-shell` or `--no-mcp` to enable those configured tools. Web mode requires
-one-time approval for shell, MCP, screenshot reads and memory changes, even
-with `--yes`. Unanswered requests are declined after two minutes. Paths and
-commands refer to the server. Model-requested reminder operations also need
-approval. The browser supports both panels and slash commands:
+`--no-shell` or `--no-mcp` to enable those configured tools. Web mode asks before each shell command and MCP tool call by default, even
+with `--yes`. **Settings > Shell commands** and **Settings > MCP tools** set
+independent global defaults. Override either in the chat's **...** menu, or
+choose **Allow for this chat** on a prompt to approve that category in this
+chat. These choices persist across devices and restarts. Select **Ask every
+time** to revoke, or **Use global default** to remove a chat override.
+
+MCP auto-approval covers **all tools on all current and future connectors**,
+including tools that can send or delete data. Shell auto-approval allows
+arbitrary commands as the server account. Use only for trusted work. Changes
+apply to future requests, not pending prompts. `axiomant web --confirm` forces
+approval regardless of saved choices. Web reminder turns, screenshot reads,
+memory changes and reminder operations still require individual approval.
+Unanswered requests expire after two minutes. Paths are on the server.
+
+The browser supports both panels and slash commands:
 
 - Type `/` or tap the **/** button for command completion. Use arrow keys and
   Tab or tap a command, add arguments and send. `/help` opens the command
@@ -167,8 +178,8 @@ approval. The browser supports both panels and slash commands:
   one argument per line (no shell quoting). Only do this on a trusted private
   instance: **anyone with the web token can then run programs as the server
   account**, even with `--no-shell`. Existing enabled connectors from the
-  server config still start normally. Individual model tool calls require
-  approval; starting a connector itself can already have side effects.
+  server config still start normally. Starting a connector itself can
+  have side effects regardless of the tool approval setting.
 
 - **Reminders** schedules one-off or repeating instructions, lists statuses,
   links to the latest web result and cancels pending reminders. Pick a time

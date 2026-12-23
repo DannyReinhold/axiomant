@@ -104,3 +104,5 @@ button.cmd{display:grid;grid-template-columns:7rem 1fr;align-items:center;text-a
 #presets,.preset-controls button:not(.danger):not(.accent){background:#26373a;color:var(--mint)}
 #presets:hover,.preset-controls button:not(.danger):not(.accent):hover{background:#345150}
 .preset-controls button{flex:1;padding:8px 10px}
+
+#allowChat,#shellAuto,#mcpAuto{color:#ffce91;background:#392d21;margin:4px 0}
