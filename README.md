@@ -152,9 +152,12 @@ approval. The browser supports both panels and slash commands:
   this tab. `/config get` and `/config set` use the web settings allowlist.
 - **MCP servers** (`/mcp` or `/config mcp`) adds, enables, disables, reconnects
   and removes connectors. Start without `--no-mcp`. Use a Streamable HTTP
-  URL (HTTPS, or HTTP on loopback). Optional headers go on separate lines,
-  e.g. `Authorization=Bearer ${AXIOMANT_MCP_TOKEN}`. Set that variable in the
-  server environment before startup. Browser-defined references must start
+  URL (HTTPS, or HTTP on loopback). Paste just the token in **API key** to
+  send `Authorization: Bearer <token>`. Leave it blank for public servers or
+  other authentication schemes. **Custom HTTP headers** accepts one `NAME=value`
+  per line, e.g. `X-Api-Key=${AXIOMANT_MCP_TOKEN}`. You can combine a bearer
+  token with extra headers, but not a second Authorization header. Both fields
+  support server environment references set before startup. References must start
   with `AXIOMANT_MCP_`; literal values are written to the server config.
   Save starts discovery asynchronously. Check **Available tools** or `/tools`
   after connection. A failed connection stays registered for retry. Changes
@@ -359,6 +362,40 @@ model when finished. Prior prompts and filenames are still part of chat history
 when you resume text chat. Web results have embedded viewers or players and
 a download link. The browser loads each visible file through the authenticated
 API before playback. The server limits individual provider responses to 128 MiB.
+
+### Web media controls
+
+Select a speech model under **Next reply**, then click **Voice & preview**.
+Search or browse the included voices, choose one and edit the sample text
+(up to 160 characters). OpenAI and Qwen also offer speed and delivery
+instructions. **Preview voice** sends the sample to the selected provider
+and may incur a charge. It never submits the chat draft, creates a chat or
+saves a file. The tab caches the last 12 samples for replay. Select **Apply to
+chat** to use those settings for the actual prompt.
+
+Image and video models expose a settings button for supported parameters
+such as aspect ratio, quality, resolution and duration. Direct Eleven Music
+also offers duration and instrumental mode. Lyria uses prompt instructions.
+Settings are separate per chat and model in the current browser tab, and
+reset on reload. They do not change the global catalog or scheduled turns.
+
+### Shared media presets
+
+Select **Presets** above the composer or type `/presets` in the browser.
+Choose **Use** to stage a model and its settings without submitting your draft.
+The starter library includes German narrator, Audiobook, Desktop wallpaper,
+Smartphone wallpaper, Short video and Cinematic video. **Customize** lets you
+preview a voice or adjust settings, then save a personal copy.
+
+To create your own, select a model in the library and choose **Create preset**,
+or enter a name in the model's settings dialog and choose **Save preset**.
+Use **Edit** to change settings or rename a preset, **Save as copy** to make a
+variant with a new name, and **Delete** to remove it on all devices. The server
+stores named presets in the workspace SQLite database, separately from chats.
+They contain the model ID and generation settings (including delivery instructions),
+not your chat draft, preview text, audio or API keys. Reopen the library to see
+changes from another device. Applying a preset copies its settings into this tab;
+it does not modify other chats, global defaults or scheduled turns.
 
 One-shot terminal examples (do not change your default):
 

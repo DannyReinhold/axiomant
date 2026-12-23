@@ -366,3 +366,31 @@ def test_prompt_model_sticks_to_chat_not_workspace(workspace, monkeypatch):
         assert client.post('/api', json={'id': a, 'prompt':'continue'}).status_code == 200
         restarted.worker.join(3)
         assert seen[-1][0] == 'alt'
+
+
+@pytest.mark.parametrize('token,headers,expected', [
+    ('', '', {}),
+    (' abc== ', '', {'Authorization': 'Bearer abc=='}),
+    ('Bearer abc', 'X-Team=demo', {'Authorization': 'Bearer abc', 'X-Team': 'demo'}),
+    ('Authorization=Bearer abc', '', {'Authorization': 'Bearer abc'}),
+    ('', 'X-Api-Key=abc==', {'X-Api-Key': 'abc=='}),
+    ('', 'Authorization=Basic abc==', {'Authorization': 'Basic abc=='}),
+])
+def test_mcp_optional_bearer(token, headers, expected):
+    from axiomant.web_mcp import _new_server
+    raw, live = _new_server('docs', dict(transport='http', value='https://example.invalid/mcp',
+                                         token=token, pairs=headers))
+    assert raw.headers == live.headers == expected
+
+
+def test_mcp_token_references_and_conflicts(monkeypatch):
+    from axiomant.web_mcp import _new_server
+    monkeypatch.setenv('AXIOMANT_MCP_TEST', 'private-token')
+    body = dict(transport='http', value='https://example.invalid/mcp', token='${AXIOMANT_MCP_TEST}')
+    raw, live = _new_server('docs', body)
+    assert raw.headers == {'Authorization': 'Bearer ${AXIOMANT_MCP_TEST}'}
+    assert live.headers == {'Authorization': 'Bearer private-token'}
+    with pytest.raises(ValueError, match='not both'):
+        _new_server('docs', dict(body, pairs='authorization=Basic other'))
+    with pytest.raises(ValueError, match='Only'):
+        _new_server('docs', dict(body, token='${OPENAI_API_KEY}'))

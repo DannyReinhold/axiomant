@@ -224,3 +224,113 @@ def test_router_rejects_foreign_video_url_and_truncated_music(cfg, monkeypatch):
     with pytest.raises(media.MediaError, match='Incomplete'):
         list(media._router_music([b'data: {"choices":[]}', b'\n\n']))
     assert not list(cfg.files_dir.iterdir())
+
+
+@pytest.mark.parametrize('model,voice,total', [
+    ('gpt-4o-mini-tts', 'marin', 13),
+    ('qwen/qwen-audio-3.1-tts-flash', 'Emily_v3.1', 153),
+    ('elevenlabs/eleven-v4', 'sarah', 21),
+])
+def test_voice_audition_and_send(cfg, monkeypatch, model, voice, total):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'router')
+    requests = []
+
+    def handle(req):
+        requests.append(json.loads(req.content))
+        return httpx.Response(200, content=MP3)
+
+    mock_http(monkeypatch, handle)
+    ws = Workspace(cfg, None)
+    with TestClient(create_app(ws, TOKEN)) as browser:
+        models = browser.get('/api?models=1', headers=AUTH).json()['models']
+        fields = next(m['options'] for m in models if m['id'] == model)
+        assert len(fields['voice']['values']) == total
+        options = {'voice': voice}
+        if model != 'elevenlabs/eleven-v4':
+            options.update(speed=0.9, instructions='Warm, friendly')
+        else:
+            assert 'speed' not in fields and 'instructions' not in fields
+        sample = dict(op='voice_preview', text='Sample', model=model, options=options)
+        assert browser.post('/api', json=sample).status_code == 401
+        preview = browser.post('/api', headers=AUTH, json=sample)
+        assert preview.content == MP3 and preview.headers['content-type'] == 'audio/mpeg'
+        assert not ws.store.list() and not cfg.files_dir.exists()
+        assert requests == [dict(options, model=model, input='Sample', response_format='mp3')]
+        response = browser.post('/api', headers=AUTH, json=dict(prompt='Real', model=model, options=options))
+        ws.worker.join(3)
+        assert requests[-1] == dict(requests[0], input='Real')
+        assert ws.chat(response.json()['id']).messages[-1]['media'].endswith('.mp3')
+        assert resolve_model(ws.cfg.catalog, model).extra_body['voice'] != voice
+        assert ws.cfg.llm.model == 'text-default'
+
+
+def test_preview_and_media_option_validation(cfg, monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'router')
+    mock_http(monkeypatch, lambda req: pytest.fail('Unexpected billable request'))
+    ws = Workspace(cfg, None)
+    with TestClient(create_app(ws, TOKEN), headers=AUTH) as browser:
+        preview = dict(op='voice_preview', text='Hi', model='gpt-4o-mini-tts')
+        for bad in [dict(text=' '), dict(text='x'*161), dict(model='gpt-image-2'),
+                    dict(options={'voice':'fake'}), dict(options={'speed':True}),
+                    dict(options={'instructions':'a'*401}), dict(options={'input':'other'})]:
+            assert browser.post('/api', json={**preview, **bad}).status_code == 400
+        for model, options in [('gpt-image-2', {'voice':'alloy'}), ('text-default', {'speed':1}),
+                               ('meta/muse-video-2', {'duration':999}), ('gpt-image-2', {'n':50}),
+                               ('elevenlabs/eleven-v4', {'speed':1.5}), ('music_v1', {'force_instrumental':1})]:
+            assert browser.post('/api', json=dict(prompt='test', model=model, options=options)).status_code == 400
+        assert not ws.store.list()
+
+
+def test_media_controls_per_model(cfg):
+    from axiomant.media_options import controls, with_options
+    for spec in cfg.catalog:
+        fields = controls(spec)
+        assert spec.output != 'text' or not fields
+        defaults = {k: f['default'] for k, f in fields.items() if f['default'] is not None}
+        with_options(spec, defaults)
+    video = resolve_model(cfg.catalog, 'meta/muse-video-2')
+    changed = with_options(video, {'aspect_ratio':'9:16', 'duration':8})
+    assert changed.extra_body == {'aspect_ratio':'9:16', 'duration':8, 'resolution':'720p'}
+    assert video.extra_body['duration'] == 4
+    image = resolve_model(cfg.catalog, 'gpt-image-2')
+    assert with_options(image, {'size':'1536x1024', 'quality':'high'}).extra_body['quality'] == 'high'
+
+
+def test_named_presets_shared_and_versioned(cfg):
+    def request(client, action='list', **data):
+        return client.post('/api', json=dict(op='presets', action=action, **data), headers=AUTH)
+
+    laptop = Workspace(cfg, None)
+    phone = Workspace(cfg, None)
+    with TestClient(create_app(laptop, TOKEN)) as a, TestClient(create_app(phone, TOKEN)) as b:
+        assert a.post('/api', json={'op':'presets'}).status_code == 401
+        starters = request(a).json()['presets']
+        assert {p['name'] for p in starters} == {
+            'German narrator', 'Audiobook', 'Desktop wallpaper', 'Smartphone wallpaper',
+            'Short video', 'Cinematic video'}
+        example = next(p for p in starters if p['name'] == 'Audiobook')
+        options = dict(example['options'], speed=1.1)
+        fields = dict(name='My reader', model=example['model'], options=options)
+        saved = request(a, 'create', **fields).json()['presets'][0]
+        assert saved['revision'] == 1 and saved['options'] == options
+        assert request(b).json()['presets'][0] == saved
+        assert request(b, 'create', **dict(fields, name=' MY READER ')).status_code == 409
+        update = dict(saved, name='Evening', options=dict(options, speed=0.75))
+        changed = request(b, 'update', **update).json()['presets'][0]
+        assert changed['name'] == 'Evening' and changed['revision'] == 2
+        assert request(a, 'update', **saved).status_code == 409
+        assert request(a, 'delete', **saved).status_code == 409
+        assert not laptop.store.list() and not cfg.files_dir.exists()
+    with TestClient(create_app(Workspace(cfg, None), TOKEN)) as restarted:
+        assert request(restarted).json()['presets'][0] == changed
+        assert request(restarted, 'delete', **changed).json()['presets'] == starters
+
+
+def test_presets_reject_invalid_data(cfg):
+    with TestClient(create_app(Workspace(cfg, None), TOKEN), headers=AUTH) as client:
+        body = dict(op='presets', action='create', name='Sample', model='gpt-4o-mini-tts', options={})
+        for invalid in (dict(name=' '), dict(name='a'*65), dict(options={'voice':'invalid'}),
+                        dict(options={'api_key':'secret'}), dict(model='missing'), dict(model='gpt-6-luna'),
+                        dict(action='update'), dict(action='delete'), dict(options=None)):
+            assert client.post('/api', json={**body, **invalid}).status_code == 400
+        assert all(p['starter'] for p in client.post('/api', json={'op':'presets'}).json()['presets'])

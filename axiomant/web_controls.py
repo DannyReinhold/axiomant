@@ -8,6 +8,7 @@ from starlette.exceptions import HTTPException
 from .catalog import apply_spec, missing_key_warning, save_selected_id
 from .config_io import SETTINGS, get_setting, apply_setting, save_setting
 from .llm import LLMClient
+from .media_options import controls as media_controls
 from .reminders import parse_trigger_at
 from .web_mcp import inventory, manage_mcp
 
@@ -21,7 +22,7 @@ EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context',
 
 def model_options(cfg):
     return [dict(id=m.id, name=m.name, provider=m.provider, context=m.context,
-                 inputs=m.inputs, output=m.output, capabilities=m.capabilities)
+                 inputs=m.inputs, output=m.output, capabilities=m.capabilities, options=media_controls(m))
             for m in cfg.catalog if m.enabled]
 
 

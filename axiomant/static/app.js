@@ -6,17 +6,18 @@ const draftKey = () => id || 'new:' + project;
 let token = '', id = '', version = '', chats = [], timer, generation = 0, posting = false;
 
 async function api(path, body) {
+  const preview = body?.op === 'voice_preview';
   const response = await fetch('/api' + path, {
     method: body ? 'POST' : 'GET',
     headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
     body: JSON.stringify(body), redirect: 'error', cache: 'no-store',
-    signal: AbortSignal.timeout(body?.op === 'command' ? 620000 : 15000)
+    signal: AbortSignal.timeout(preview ? 65000 : body?.op === 'command' ? 620000 : 15000)
   });
   if (!response.ok) {
     if (response.status === 401) $('gate').showModal();
     throw new Error(await response.text());
   }
-  return response.json();
+  return preview ? response.blob() : response.json();
 }
 
 function element(tag, text, cls = '') {
@@ -41,6 +42,7 @@ let catalog = null, pendingModel = '', defaultModel = '', chatModel = '';
 function modelHint() {
   const spec = catalog?.find(m => m.id === picker.value);
   const kind = spec?.output || 'text';
+  updateMediaButton(spec);
   const prompts = {speech:'Enter the words to speak', music:'Describe the music',
     image:'Describe an image', video:'Describe a video'};
   $('prompt').placeholder = prompts[kind] || (project ? `Message in ${project}...` : 'Message Axiomant...');
@@ -89,6 +91,7 @@ function select(next, scope = project) {
   id = next;
   pendingModel = chatModel = '';
   picker.disabled = true;
+  $('mediaOptions').hidden = true;
   $('prompt').value = drafts.get(draftKey()) || '';
   $('suggestions').hidden = true;
   document.body.classList.remove('drawer');
@@ -275,11 +278,15 @@ async function post(body) {
   posting = $('send').disabled = true;
   clearTimeout(timer);
   generation++;
-  $('prompt').readOnly = picker.disabled = true;
+  $('prompt').readOnly = picker.disabled = $('mediaOptions').disabled = true;
   try {
     const result = await api('', body);
     posting = false;
     if (body.prompt) {
+      if (!id) {
+        if (body.options) settingsByChat.set(settingsKey(body.model, result.id), body.options);
+        settingsByChat.delete(settingsKey(body.model));
+      }
       $('prompt').value = '';
       select(result.id);
     } else {
@@ -291,7 +298,7 @@ async function post(body) {
     $('error').textContent = err.message;
     timer = setTimeout(refresh, 4000);
   } finally {
-    $('prompt').readOnly = false;
+    $('prompt').readOnly = $('mediaOptions').disabled = false;
   }
 }
 
@@ -308,7 +315,8 @@ $('compose').onsubmit = e => {
   if (!prompt || posting) return;
   if (prompt.startsWith('/') && !prompt.startsWith('//')) return runCommand(prompt);
   if (!$('send').disabled && !picker.disabled) {
-    post({id, prompt:prompt.startsWith('//') ? prompt.slice(1) : prompt, project, model:picker.value});
+    post({id, prompt:prompt.startsWith('//') ? prompt.slice(1) : prompt, project, model:picker.value,
+          options:settingsByChat.get(settingsKey(picker.value))});
   }
 };
 $('prompt').onkeydown = e => {
@@ -502,7 +510,7 @@ const commands = {
   rename:'<title> · Rename chat', delete:'[id] · Confirm deletion', history:'[full] [count] · Show messages',
   export:'[json|md] · Download chat', compact:'Summarize older messages with the model',
   model:'[selector] · Select next reply', models:'Browse catalog', tools:'List tools available to the model',
-  mcp:'Manage MCP servers', config:'[get|set|mcp] · Server settings', reminders:'[cancel id] · Scheduled tasks',
+  presets:'Browse shared media presets', mcp:'Manage MCP servers', config:'[get|set|mcp] · Server settings', reminders:'[cancel id] · Scheduled tasks',
   projects:'Manage projects', project:'[name|off|add name [path]] · Project scope',
   memory:'[list|add key text|show key|remove id|restore id]', topic:'[list|add name description|set name|clear|remove name]',
   context:'[text] · Global context', system:'[text] · Server session prompt', thinking:'[on|off|fold] · Reasoning',
@@ -566,7 +574,7 @@ function commandKey(event) {
 }
 async function runCommand(line) {
   const cmd = line.toLowerCase().replace(/\s+/g, ' ');
-  const shortcuts = {'/models':'model', '/projects':'projects', '/project list':'projects',
+  const shortcuts = {'/presets':'presets', '/models':'model', '/projects':'projects', '/project list':'projects',
     '/reminders':'reminders', '/config':'settings', '/config show':'settings', '/config list':'settings',
     '/mcp':'mcp', '/mcp list':'mcp', '/mcp add':'mcp', '/config mcp':'mcp', '/config mcp list':'mcp', '/config mcp add':'mcp',
     '/quit':'lock', '/q':'lock', '/exit':'lock', '/help':'commands', '/':'commands'};
@@ -647,6 +655,10 @@ $('mcp').onclick = () => openPanel('MCP servers', info => {
   if (info.mcp.stdio) choices.push(['Local program (stdio)', 'stdio']);
   const transport = choose(choices), name = input('text','e.g. docs'), target = input('url','');
   name.pattern = '[A-Za-z0-9][A-Za-z0-9_\\-]{0,47}';
+  const apiKey = input('password', 'Paste token or ${AXIOMANT_MCP_TOKEN}');
+  apiKey.required = false;
+  apiKey.autocomplete = 'off';
+  const keyField = field('API key (optional, sent as Bearer)', apiKey);
   const args = element('textarea',''), pairs = element('textarea','');
   args.placeholder = 'One argument per line, without quotes';
   const argField = field('Arguments', args), targetField = field('Endpoint', target), pairField = field('Headers', pairs);
@@ -654,12 +666,13 @@ $('mcp').onclick = () => openPanel('MCP servers', info => {
   transport.onchange = () => {
     const http = transport.value === 'http';
     argField.hidden = http;
+    keyField.hidden = apiKey.disabled = !http;
     targetField.firstChild.textContent = http ? 'Endpoint URL' : 'Executable on this server';
     target.type = http ? 'url' : 'text';
     target.placeholder = http ? 'https://example.org/mcp' : '/usr/local/bin/my-mcp';
-    pairField.firstChild.textContent = http ? 'HTTP headers · one NAME=value per line' : 'Environment · one NAME=value per line';
-    pairs.placeholder = http ? 'Authorization=Bearer ${AXIOMANT_MCP_TOKEN}' : 'API_KEY=${AXIOMANT_MCP_TOKEN}';
-    target.value = pairs.value = args.value = '';
+    pairField.firstChild.textContent = http ? 'Custom HTTP headers (optional, one NAME=value per line)' : 'Environment · one NAME=value per line';
+    pairs.placeholder = http ? 'X-Api-Key=${AXIOMANT_MCP_TOKEN}' : 'API_KEY=${AXIOMANT_MCP_TOKEN}';
+    target.value = apiKey.value = pairs.value = args.value = '';
     hint.textContent = (http ? 'Only connect trusted servers. ' : 'This starts a program on the server immediately. ') +
       'Literal values are saved in config.toml. Prefer ${AXIOMANT_MCP_…} environment variables.';
   };
@@ -668,11 +681,11 @@ $('mcp').onclick = () => openPanel('MCP servers', info => {
     if (!confirm(transport.value === 'stdio' ? `Start this local program now and on future startups?\n${target.value}\n${args.value}` :
       `Connect to ${target.value} and make its tools available to the model?`)) return;
     manage({op:'mcp', action:'add', transport:transport.value, id:name.value.trim(), value:target.value,
-            args:args.value, pairs:pairs.value}, data => {
-      name.value = target.value = pairs.value = args.value = '';
+            token:apiKey.value, args:args.value, pairs:pairs.value}, data => {
+      name.value = target.value = apiKey.value = pairs.value = args.value = '';
       draw(data);
     });
-  }, field('Transport', transport), field('Server name', name), targetField, argField, pairField, hint);
+  }, field('Transport', transport), field('Server name', name), targetField, keyField, argField, pairField, hint);
   if (!info.mcp.stdio) fields.append(element('small', 'To add local programs, start web mode with --allow-stdio-mcp.'));
   fields.append(element('h3','Connectors'), cards);
   let last = '';
@@ -712,3 +725,222 @@ $('mcp').onclick = () => openPanel('MCP servers', info => {
   }
   setTimeout(pollServers, 1500);
 });
+
+// Media settings stay in this tab, scoped to the chat and model.
+const settingsByChat = new Map(), previewCache = new Map();
+const settingsKey = (model, chat = draftKey()) => JSON.stringify([chat, model]);
+function displaySetting(key, value) {
+  if (key === 'voice') return value.replace(/^qwen-audio-3\.1-tts-flash-/, '').replace(/_v3\.1$/, '');
+  if (key === 'speed') return `${value}×`;
+  if (key === 'music_length_ms') return `${value / 1000}s`;
+  if (key === 'duration') return `${value}s`;
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return String(value);
+}
+function updateMediaButton(spec) {
+  const b = $('mediaOptions');
+  b.hidden = !Object.keys(spec?.options || {}).length;
+  if (b.hidden) return;
+  const values = settingsByChat.get(settingsKey(spec.id)) || {};
+  const summary = Object.entries(spec.options).flatMap(([key, field]) => {
+    const value = values[key] ?? field.default;
+    return value == null || key === 'instructions' ? [] : [displaySetting(key, value)];
+  });
+  const title = {speech:'Voice & preview', image:'Image settings', video:'Video settings', music:'Music settings'};
+  b.textContent = [title[spec.output], ...summary].join(' · ') + '  ›';
+  b.onclick = () => mediaDialog(spec);
+}
+function mediaDialog(spec, preset = null) {
+  const saved = preset?.options ?? settingsByChat.get(settingsKey(spec.id)) ?? {};
+  const controls = {}, children = [];
+  let stopPreview = () => {};
+  const gen = ++panelGeneration;
+  $('panelTitle').textContent = spec.name || spec.id;
+  panel.scrollTop = 0;
+  $('feedback').textContent = '';
+  fields.replaceChildren();
+  function values() {
+    const result = {};
+    for (const [name, control] of Object.entries(controls)) {
+      if (!control.value) continue;
+      result[name] = spec.options[name].values ? JSON.parse(control.value) : control.value.trim();
+    }
+    return result;
+  }
+  for (const [name, fieldSpec] of Object.entries(spec.options)) {
+    const value = saved[name] ?? fieldSpec.default;
+    let control;
+    if (fieldSpec.values) {
+      const choices = fieldSpec.values.map(v => [displaySetting(name, v), JSON.stringify(v)]);
+      if (fieldSpec.default === null) choices.unshift(['Provider default', '']);
+      control = choose(choices);
+      control.value = value === null ? '' : JSON.stringify(value);
+      if (name === 'voice') {
+        const search = input('search', `Search ${choices.length} voices`);
+        search.required = false;
+        search.setAttribute('aria-label','Search voices');
+        search.oninput = () => {
+          const matches = choices.filter(([label]) => label.toLowerCase().includes(search.value.trim().toLowerCase()));
+          const previous = control.value;
+          control.replaceChildren(...matches.map(([text, v]) => new Option(text, v)));
+          if (matches.some(([, v]) => v === previous)) control.value = previous;
+          if (!matches.length) control.add(new Option('No matching voices', ''));
+          control.dispatchEvent(new Event('change', {bubbles:true}));
+        };
+        control.required = true;
+        children.push(search);
+      }
+    } else {
+      control = element('textarea', '');
+      control.rows = 2; control.maxLength = fieldSpec.maxLength;
+      control.placeholder = 'e.g. Warm and conversational, with a short pause after each sentence.';
+      control.value = value;
+    }
+    control.name = name;
+    controls[name] = control;
+    children.push(field(fieldSpec.label, control));
+  }
+  if (controls.voice) {
+    const sample = element('textarea', 'Hello! Here is a short example of how this voice sounds.');
+    sample.maxLength = 160; sample.rows = 2;
+    const player = element('audio', ''); player.controls = true;
+    const listen = button('Preview voice', preview);
+    const note = element('small', 'Each new sample uses the provider API and may incur a charge. Replays are free.');
+    const status = element('small', ''); status.setAttribute('role','status');
+    let url, busy = false;
+    function clearPlayer() {
+      player.pause(); player.hidden = true;
+      if (url) { URL.revokeObjectURL(url); url = null; }
+      status.textContent = '';
+    }
+    function request() {
+      return {op:'voice_preview', model:spec.id, options:values(), text:sample.value.trim()};
+    }
+    function changed() {
+      clearPlayer();
+      listen.disabled = busy || !controls.voice.value || !sample.value.trim();
+      listen.textContent = busy ? 'Generating sample…' : previewCache.has(JSON.stringify(request())) ? 'Replay sample' : 'Preview voice';
+    }
+    async function preview() {
+      const body = request(), cacheKey = JSON.stringify(body);
+      busy = true; changed();
+      try {
+        let blob = previewCache.get(cacheKey);
+        if (!blob) {
+          blob = await api('', body);
+          if (previewCache.size >= 12) previewCache.delete(previewCache.keys().next().value);
+          previewCache.set(cacheKey, blob);
+        }
+        if (!panel.open || gen !== panelGeneration || cacheKey !== JSON.stringify(request())) return;
+        url = URL.createObjectURL(blob);
+        player.src = url; player.hidden = false;
+        await player.play().catch(() => { status.textContent = 'Press play to hear the sample.'; });
+      } catch (err) { status.textContent = err.message; }
+      finally {
+        busy = false;
+        listen.disabled = !controls.voice.value || !sample.value.trim();
+        listen.textContent = previewCache.has(JSON.stringify(request())) ? 'Replay sample' : 'Preview voice';
+      }
+    }
+    sample.oninput = changed;
+    for (const control of Object.values(controls)) {
+      control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', changed);
+    }
+    stopPreview = clearPlayer;
+    panel.addEventListener('close', clearPlayer, {once:true});
+    changed();
+    children.push(field('Preview text · up to 160 characters', sample), note, listen, player, status);
+  } else children.push(element('small', 'Higher quality, resolution or duration may cost more.'));
+  children.push(button('Reset to defaults', () => {
+    for (const [name, control] of Object.entries(controls)) {
+      const fieldSpec = spec.options[name];
+      if (name === 'voice') {
+        const search = fields.querySelector('input[type=search]');
+        search.value = ''; search.oninput();
+      }
+      control.value = fieldSpec.values ? (fieldSpec.default === null ? '' : JSON.stringify(fieldSpec.default)) : fieldSpec.default;
+    }
+    controls.voice?.dispatchEvent(new Event('change'));
+  }));
+  const presetName = input('text', 'e.g. Evening narration', preset?.name || '');
+  presetName.required = false;
+  presetName.maxLength = 64;
+  function save(action) {
+    if (!presetName.value.trim()) return presetName.focus();
+    if (!fields.querySelector('form').reportValidity()) return;
+    const body = {op:'presets', action, name:presetName.value.trim(), model:spec.id, options:values()};
+    if (action === 'update') Object.assign(body, {id:preset.id, revision:preset.revision});
+    manage(body, data => {
+      stopPreview();
+      panelGeneration++;
+      $('panelTitle').textContent = 'Media presets';
+      drawLibrary(data);
+    });
+  }
+  const saveRow = element('div', '', 'preset-controls');
+  if (preset?.id) saveRow.append(button('Update preset', () => save('update')));
+  saveRow.append(button(preset?.id ? 'Save as copy' : 'Save preset', () => save('create')));
+  children.push(field('Preset name', presetName), saveRow,
+    element('small','Saved presets are shared across devices. Saving does not send or apply a prompt.'));
+  form('Apply to chat', () => applyPreset(spec.id, values()), ...children);
+  if (!panel.open) panel.showModal();
+}
+
+function applyPreset(model, options) {
+  if (posting) return;
+  settingsByChat.set(settingsKey(model), options);
+  pendingModel = model;
+  showModels();
+  panel.close();
+  composer.focus();
+}
+$('presets').onclick = async () => {
+  if (posting) return;
+  const gen = ++panelGeneration;
+  $('panelTitle').textContent = 'Media presets';
+  $('feedback').textContent = 'Loading…';
+  fields.replaceChildren();
+  if (!panel.open) panel.showModal();
+  try {
+    const data = await api('', {op:'presets'});
+    if (gen !== panelGeneration || !panel.open) return;
+    $('feedback').textContent = '';
+    drawLibrary(data);
+  } catch (err) {
+    if (gen === panelGeneration) $('feedback').textContent = err.message;
+  }
+};
+function drawLibrary({presets}) {
+  fields.replaceChildren(element('small','Use a preset to set the model and options for this chat. Nothing is sent until you press Send.'));
+  const models = (catalog || []).filter(m => Object.keys(m.options).length);
+  if (models.length) {
+    const model = choose(models.map(m => [`${m.output} / ${m.provider} / ${m.name || m.id}`, m.id]));
+    if (models.some(m => m.id === picker.value)) model.value = picker.value;
+    form('Create preset', () => mediaDialog(models.find(m => m.id === model.value)), field('Model', model));
+  }
+  for (const starter of [false, true]) {
+    const group = presets.filter(p => !!p.starter === starter);
+    if (!group.length) continue;
+    fields.append(element('h3', starter ? 'Starter presets' : 'Your presets'));
+    for (const p of group) {
+      const spec = models.find(m => m.id === p.model);
+      const card = element('section', '', 'reminder');
+      const details = Object.entries(p.options).map(([key, value]) =>
+        `${spec?.options[key]?.label || key}: ${displaySetting(key, value)}`);
+      card.append(element('strong', p.name), element('div', `${spec?.provider || ''} / ${p.model}`),
+        element('small', details.join(' · ') || 'Model defaults'));
+      const controls = element('div', '', 'preset-controls');
+      if (!spec || p.unavailable) card.append(element('p', 'Model or settings no longer available.'));
+      else controls.append(button('Use', () => applyPreset(p.model, p.options), 'accent'),
+        button(starter ? 'Customize' : 'Edit', () => mediaDialog(spec, p)));
+      if (!starter) controls.append(button('Delete', () => {
+        if (confirm(`Delete “${p.name}” from all devices?`)) {
+          manage({op:'presets', action:'delete', id:p.id, revision:p.revision}, drawLibrary);
+        }
+      }, 'danger'));
+      card.append(controls);
+      fields.append(card);
+    }
+  }
+  panel.scrollTop = 0;
+}
