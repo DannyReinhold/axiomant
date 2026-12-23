@@ -199,6 +199,7 @@ class Reminder:
     owner_id: str = ""
     lease_expires_at: float = 0.0
     next_trigger_at: str = ""
+    last_session_id: str = ""
 
     def trigger_epoch(self) -> float:
         return parse_trigger_at(self.trigger_at)
@@ -226,6 +227,7 @@ class Reminder:
             "owner_id": self.owner_id,
             "lease_expires_at": self.lease_expires_at,
             "next_trigger_at": self.next_trigger_at,
+            "last_session_id": self.last_session_id,
         }
 
     @classmethod
@@ -248,6 +250,7 @@ class Reminder:
             owner_id=str(data.get("owner_id") or ""),
             lease_expires_at=float(data.get("lease_expires_at") or 0.0),
             next_trigger_at=str(data.get("next_trigger_at") or ""),
+            last_session_id=str(data.get("last_session_id") or ""),
         )
 
 
@@ -411,11 +414,13 @@ class ReminderStore:
                 recovered.append(current)
         return recovered
 
-    def claim_due(self, now: float | None = None) -> list[Reminder]:
+    def claim_due(self, now: float | None = None, *, limit: int | None = None) -> list[Reminder]:
         """Claim due occurrences under an inter-process lock."""
         now = time.time() if now is None else now
         due: list[Reminder] = []
         for candidate in self.list():
+            if limit is not None and len(due) >= limit:
+                break
             if candidate.status != STATUS_PENDING:
                 continue
             path = self._path(candidate.id)
@@ -459,7 +464,7 @@ class ReminderStore:
     def mark_running(self, reminder: Reminder) -> Reminder | None:
         return self._transition(reminder, STATUS_CLAIMED, STATUS_RUNNING)
 
-    def complete(self, reminder: Reminder, error: str = "") -> Reminder | None:
+    def complete(self, reminder: Reminder, error: str = "", *, session_id: str = "") -> Reminder | None:
         path = self._path(reminder.id)
         with self._lock, file_lock(self._lock_path(reminder.id)):
             current = self._read(path)
@@ -469,6 +474,7 @@ class ReminderStore:
                 return None
             if current.status not in (STATUS_CLAIMED, STATUS_RUNNING):
                 return current
+            current.last_session_id = session_id
             if error:
                 current.status = STATUS_FAILED
                 current.last_error = error[:2000]

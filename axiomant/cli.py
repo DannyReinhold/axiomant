@@ -70,6 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
         target.add_argument("--classic", action="store_true", default=argparse.SUPPRESS,
                             help="use the scrollback interface for this session")
 
+    web = add("web", help="serve the private browser UI on loopback")
+    web.add_argument("--port", type=int, default=8765, help="local HTTP port (default 8765)")
+
     ask = add("ask", help="one-shot: ask a question, print the answer, exit")
     ask.add_argument("prompt", nargs="+", help="question text")
 
@@ -124,6 +127,14 @@ def build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 # command handlers
 # ---------------------------------------------------------------------------
+
+
+def _cmd_web(cfg: AppConfig, args) -> int:
+    try:
+        from .web import serve
+    except ImportError as exc:
+        raise RuntimeError("install the web extra: pip install 'axiomant[web]'") from exc
+    return serve(cfg, args.port)
 
 
 def _cmd_interactive(cfg: AppConfig, args) -> int:
@@ -692,6 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         None: _cmd_interactive,
         "chat": _cmd_interactive,
+        "web": _cmd_web,
         "ask": _cmd_ask,
         "list": _cmd_list,
         "ls": _cmd_list,

@@ -27,10 +27,11 @@ dependencies = [
 axiomant = "axiomant.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "ruff>=0.9", "build>=1"]
+web = ["starlette>=0.47.2", "uvicorn>=0.30", "markdown-it-py>=3"]
+dev = ["axiomant[web]", "pytest>=7", "ruff>=0.9", "build>=1"]
 
 [tool.setuptools.packages.find]
 include = ["axiomant*"]
 
 [tool.setuptools.package-data]
-axiomant = ["models.toml"]
+axiomant = ["models.toml", "static/*"]

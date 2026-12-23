@@ -1,6 +1,6 @@
 # ⬢ Axiomant
 
-**Axiomant is an agent harness that runs in your terminal** — not a chatbot
+**Axiomant is an agent harness with a terminal and an optional [web UI](#private-web-mode)** — not a chatbot
 with a shell bolted on. The model acts on your machine directly: shell
 commands (PowerShell on Windows, bash on macOS/Linux), any number of **MCP
 servers**, and self-scheduled **reminders** that fire as future chat turns.
@@ -99,6 +99,73 @@ axiomant
 # or one-shot from a script
 axiomant ask "summarise the last 10 git commits in this repo"
 ```
+
+## Private web mode
+
+`axiomant` still starts the terminal interface. To use a laptop and phone as
+clients of **one VPS**, install the web extra on the VPS from this checkout
+(in a virtual environment). Configure your model there as usual. The provider
+endpoint must be reachable **from the VPS**; `localhost` means the VPS.
+
+```bash
+python -m pip install -e '.[web]'
+# Generate once. Save the result in your password manager.
+python -c 'import secrets; print(secrets.token_urlsafe(32))'
+# Paste it at the hidden Bash prompt, not into your shell history.
+read -rs -p 'Web token: ' AXIOMANT_WEB_TOKEN; echo
+export AXIOMANT_WEB_TOKEN
+axiomant web --no-shell --no-mcp
+```
+
+The server listens on `127.0.0.1:8765` (`--port` changes the port). It refuses
+an empty or short token. Keep it on loopback, run as an unprivileged user,
+and **do not open port 8765 in your firewall**. Keep the process alive in a
+private tmux session or use a service manager with a protected environment file.
+
+- **Laptop:** run `ssh -N -L 8765:127.0.0.1:8765 user@your-vps` on the laptop,
+  then visit `http://127.0.0.1:8765` there.
+- **Phone and laptop:** with Tailscale configured on all three devices, run
+  `tailscale serve --bg http://127.0.0.1:8765` on the VPS. Open the private
+  HTTPS URL it reports. Restrict access to your devices; do not use Funnel.
+
+Enter the same token in each browser. The app keeps it in tab memory, not in
+URLs or local storage. Rotate it by restarting with a new token. Anyone with
+access and this token can read **all chats** and authorize tools as the server
+account. This is not a multi-user service or a sandbox.
+
+Search and resume chats, start a new one, or reconnect to a running answer
+from another device. One web turn runs at a time; closing the tab does not
+cancel it. Chats are shared with the terminal **using the same server account
+and chat directory**, not synced across separate installations. Run without
+`--no-shell` or `--no-mcp` to enable those configured tools. Web mode requires
+one-time approval for shell, MCP, screenshot reads and memory changes, even
+with `--yes`. Unanswered requests are declined after two minutes. Paths and
+commands refer to the server. Model-requested reminder operations also need
+approval. The browser uses controls instead of terminal slash commands:
+
+- **Reminders** schedules one-off or repeating instructions, lists statuses,
+  links to the latest web result and cancels pending reminders. Pick a time
+  in your device's time zone and choose an existing chat (including its
+  project) or a new, unscoped chat. Repeats are fixed intervals, not local
+  wall-clock schedules. The server runs turns while all browsers are closed,
+  catches up on startup and waits for the current turn to finish. Results
+  are saved in chats, not sent as push notifications. Tool requests still
+  time out if nobody approves them. Use `axiomant web --no-reminders` to
+  disable the web scheduler and its model tools. If a terminal is running
+  against the same store it can also claim reminders under its own tool
+  policy; use `axiomant chat --no-reminders` for web-only dispatch.
+- Select the **model name** to switch catalog providers (optionally save
+  the default) or enter a model ID on the current endpoint. The selection
+  affects subsequent web turns, including reminders, on all devices.
+- **Settings** edits display, generation, compaction, reminder interval and
+  other runtime options and saves them to the server config. Manage API
+  keys, endpoint URLs, MCP servers and tool permissions on the server.
+- **Projects** registers a directory on the server. The sidebar selector
+  filters chats by project and determines the scope of new chats. Choose
+  **No project** to return to unscoped chats. Use **...** in a chat header
+  to rename or delete it. Deleting a chat does not cancel its reminders.
+- Answers support Markdown with tables, lists, links, code and strikethrough.
+  HTML is displayed as text and external images are not fetched.
 
 ## Configuration
 
