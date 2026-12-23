@@ -9,6 +9,7 @@ from .catalog import apply_spec, missing_key_warning, save_selected_id
 from .config_io import SETTINGS, get_setting, apply_setting, save_setting
 from .llm import LLMClient
 from .reminders import parse_trigger_at
+from .web_mcp import inventory, manage_mcp
 
 
 EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'options') or s.key in {
@@ -18,14 +19,20 @@ EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context',
 }}
 
 
+def model_options(cfg):
+    return [dict(id=m.id, name=m.name, provider=m.provider, context=m.context,
+                 inputs=m.inputs, output=m.output, capabilities=m.capabilities)
+            for m in cfg.catalog if m.enabled]
+
+
 def controls(ws):
     cfg = ws.cfg
     return dict(
-        model=cfg.llm.model,
-        models=[dict(id=m.id, name=m.name, provider=m.provider, context=m.context) for m in cfg.catalog],
+        model=cfg.llm.model, mcp=inventory(ws),
+        models=model_options(cfg),
         settings=[dict(key=k, kind=s.kind, help=s.help, value=get_setting(cfg, k))
                   for k, s in EDITABLE.items()],
-        projects=ws.store.db.projects(),
+        projects=ws.store.db.projects(), projectBase=str(cfg.projects_dir),
         enabled=cfg.reminders.enabled,
         reminders=[dict(id=r.id, status=r.status, prompt=r.prompt, trigger=r.trigger_at,
                         recurrence=r.recurrence, target=r.target_session_id, last=r.last_trigger_at,
@@ -34,26 +41,35 @@ def controls(ws):
     )
 
 
+def model_config(base, model_id, *, endpoint=False):
+    """Resolve credentials and provider-specific options on an isolated copy."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise ValueError('Model ID required')
+    cfg = deepcopy(base)
+    if endpoint:
+        if any(m.id in (cfg.llm.model, model_id) and m.output != 'text' for m in cfg.catalog):
+            raise ValueError('Switch to or from a media provider using the catalog')
+        cfg.llm.model = model_id
+        cfg.selected = None
+    else:
+        model = next((m for m in cfg.catalog if m.id == model_id and m.enabled), None)
+        if model is None:
+            raise ValueError('Model unavailable. Choose a different model for this prompt.')
+        warning = missing_key_warning(model)
+        if warning:
+            raise ValueError(warning)
+        apply_spec(cfg.llm, model)
+        cfg.selected = model
+    return cfg
+
+
 def configure(ws, op, key, value, persist):
-    cfg = deepcopy(ws.cfg)
     if op == 'model':
-        if key == 'endpoint':
-            if not value:
-                raise ValueError('Model ID required')
-            cfg.llm.model = value
-            cfg.selected = None
-        else:
-            model = next((m for m in cfg.catalog if m.id == value), None)
-            if model is None:
-                raise ValueError('Unknown catalog model')
-            warning = missing_key_warning(model)
-            if warning:
-                raise ValueError(warning)
-            apply_spec(cfg.llm, model)
-            cfg.selected = model
+        cfg = model_config(ws.cfg, value, endpoint=key == 'endpoint')
     else:
         if key not in EDITABLE:
             raise ValueError('Setting not available')
+        cfg = deepcopy(ws.cfg)
         value = apply_setting(cfg, key, value)
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError('Enter a finite number')
@@ -83,6 +99,8 @@ def manage(ws, body):
     op = body['op']
     key = body.get('id', '')
     value = body.get('value', '').strip()
+    if op == 'mcp':
+        return manage_mcp(ws, body)
     if op == 'schedule':
         if not ws.cfg.reminders.enabled:
             raise ValueError('Reminders disabled on this server')
@@ -97,6 +115,10 @@ def manage(ws, body):
         cancelled = ws.dispatcher.store.cancel(key)
         if not cancelled or cancelled.status != 'CANCELLED':
             raise HTTPException(409, 'Reminder is no longer pending')
+    elif op == 'create_project':
+        if value:
+            raise ValueError('New projects use the configured base directory')
+        return dict(project=ws.store.db.add_project(key, create_under=ws.cfg.projects_dir))
     elif op == 'project':
         if not value:
             raise ValueError('Directory required')

@@ -52,13 +52,13 @@ def test_resolve_by_index_id_and_short_id():
     cat = load_catalog()
     assert resolve_model(cat, "1").id == cat[0].id
     assert resolve_model(cat, cat[0].id).id == cat[0].id
-    # the part after the provider slash works too: "gpt-4o" -> "openai/gpt-4o"
-    assert resolve_model(cat, "gpt-4o").id == "openai/gpt-4o"
+    # the part after the provider slash works too: "qwen4-max" -> "qwen/qwen4-max"
+    assert resolve_model(cat, "qwen4-max").id == "qwen/qwen4-max"
 
 
 def test_resolve_prefix_name_and_errors():
     cat = load_catalog()
-    assert resolve_model(cat, "claude-3.5").id == "anthropic/claude-3.5-sonnet"
+    assert resolve_model(cat, "claude-sonnet").id == "anthropic/claude-sonnet-5.6"
     with pytest.raises(ValueError):
         resolve_model(cat, "no-such-model-xyz")
     with pytest.raises(ValueError):
@@ -72,21 +72,21 @@ def test_resolve_prefix_name_and_errors():
 
 def test_state_roundtrip(clean_home):
     assert catalog.load_selected_id() == ""
-    catalog.save_selected_id("openai/gpt-4o")
-    assert catalog.load_selected_id() == "openai/gpt-4o"
+    catalog.save_selected_id("qwen/qwen4-max")
+    assert catalog.load_selected_id() == "qwen/qwen4-max"
 
 
 def test_selected_becomes_default(clean_home):
-    catalog.save_selected_id("google/gemini-2.0-flash-001")
+    catalog.save_selected_id("google/gemini-4-neon")
     cfg = load_config(type("A", (), {"config": None})())
     assert cfg.selected is not None
-    assert cfg.selected.id == "google/gemini-2.0-flash-001"
-    assert cfg.llm.model == "google/gemini-2.0-flash-001"
+    assert cfg.selected.id == "google/gemini-4-neon"
+    assert cfg.llm.model == "google/gemini-4-neon"
     assert cfg.llm.base_url == "https://openrouter.ai/api/v1"
 
 
 def test_cli_flag_wins_over_selection(clean_home):
-    catalog.save_selected_id("google/gemini-2.0-flash-001")
+    catalog.save_selected_id("google/gemini-4-neon")
     args = type("A", (), {
         "config": None, "base_url": "http://override/v1", "model": "override-model",
         "api_key": None, "system": None,
@@ -109,16 +109,16 @@ def test_user_catalog_overrides(clean_home, tmp_path):
     user = tmp_path / "models.toml"
     user.write_text(
         '[[models]]\n'
-        'id = "openai/gpt-4o"\n'
+        'id = "qwen/qwen4-max"\n'
         'provider = "openrouter"\n'
-        'name = "GPT-4o (custom)"\n'
+        'name = "Qwen4 (custom)"\n'
         'context = 999\n'
         'base_url = "https://openrouter.ai/api/v1"\n',
         encoding="utf-8",
     )
     cat = load_catalog(user=user)
-    gpt = next(m for m in cat if m.id == "openai/gpt-4o")
-    assert gpt.name == "GPT-4o (custom)"
+    gpt = next(m for m in cat if m.id == "qwen/qwen4-max")
+    assert gpt.name == "Qwen4 (custom)"
     assert gpt.context == 999
     # shipped entries are still present
     assert len(cat) >= 12
@@ -217,8 +217,8 @@ def test_direct_openai_and_openrouter_use_their_own_keys(clean_home, monkeypatch
     monkeypatch.setenv("OPENAI_API_KEY", "direct-openai-key")
     monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
 
-    direct = resolve_model(load_catalog(), "gpt-5.5")
-    assert direct.id == "gpt-5.5"
+    direct = resolve_model(load_catalog(), "gpt-6.3-astra")
+    assert direct.id == "gpt-6.3-astra"
     assert direct.provider == "openai"
     assert direct.base_url == "https://api.openai.com/v1"
     assert direct.api_key_env == "OPENAI_API_KEY"
@@ -226,7 +226,7 @@ def test_direct_openai_and_openrouter_use_their_own_keys(clean_home, monkeypatch
 
     catalog.save_selected_id(direct.id)
     cfg = load_config(None)
-    assert cfg.llm.model == "gpt-5.5"
+    assert cfg.llm.model == "gpt-6.3-astra"
     assert cfg.llm.base_url == "https://api.openai.com/v1"
     assert cfg.llm.api_key == "direct-openai-key"
 
@@ -245,13 +245,15 @@ def test_direct_openai_and_openrouter_use_their_own_keys(clean_home, monkeypatch
 def test_direct_openai_entries_have_no_id_collisions():
     models = load_catalog()
     direct = [m for m in models if m.provider == "openai"]
-    assert len(direct) == 17
+    chat = [m for m in direct if m.output == "text"]
+    assert {m.id for m in chat} >= {"gpt-6-luna", "gpt-6.3-astra"}
+    assert {m.output for m in direct} == {"text", "image", "speech"}
     assert len({m.id for m in models}) == len(models)
     assert all(m.base_url == "https://api.openai.com/v1" for m in direct)
     assert all(m.api_key_env == "OPENAI_API_KEY" for m in direct)
-    assert all(m.supports_tools and m.supports_vision for m in direct)
-    assert all(m.context > 0 and m.max_output > 0 for m in direct)
-    assert resolve_model(models, "gpt-4o").provider == "openrouter"
+    assert all(m.supports_tools and m.supports_vision for m in chat)
+    assert all(m.context > 0 and m.max_output > 0 for m in chat)
+    assert resolve_model(models, "qwen4-max").provider == "openrouter"
 
 
 def test_hosted_provider_fallback_does_not_use_other_providers_key(monkeypatch):
@@ -273,3 +275,20 @@ def test_explicit_vision_setting_survives_model_switch():
     apply_spec(llm, ModelSpec(id="vision-test", tags=["vision"]))
     assert llm.supports_vision is False
     assert llm.supports_vision_explicit is True
+
+
+def test_openrouter_selection_and_retired_defaults(clean_home, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv('OPENAI_API_KEY', 'direct')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'router')
+    catalog.save_selected_id('openai/gpt-4o')
+    assert load_config().selected is None
+    for key in ('qwen/qwen4-max', 'qwen/qwen4-35b-a3b', 'meta/muse-glimmer-1.5',
+                'meta/muse-glimmer-30b', 'deepseek/deepseek-v4.1-flash-1214'):
+        cfg = load_config(SimpleNamespace(model=key))
+        assert cfg.selected.id == key and cfg.selected.supports_tools and cfg.selected.supports_vision
+        assert cfg.llm.api_key == 'router' and cfg.llm.base_url == 'https://openrouter.ai/api/v1'
+    for key in ('gpt-6.3-astra', 'gpt-image-2'):
+        catalog.save_selected_id('openai/' + key)
+        assert load_config().llm.api_key == 'router'
+        assert load_config(SimpleNamespace(model=key)).llm.api_key == 'direct'

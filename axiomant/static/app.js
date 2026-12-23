@@ -10,7 +10,7 @@ async function api(path, body) {
     method: body ? 'POST' : 'GET',
     headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
     body: JSON.stringify(body), redirect: 'error', cache: 'no-store',
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(body?.op === 'command' ? 620000 : 15000)
   });
   if (!response.ok) {
     if (response.status === 401) $('gate').showModal();
@@ -35,6 +35,51 @@ function sidebar() {
   }));
 }
 
+const picker = $('promptModel');
+let catalog = null, pendingModel = '', defaultModel = '', chatModel = '';
+
+function modelHint() {
+  const spec = catalog?.find(m => m.id === picker.value);
+  const kind = spec?.output || 'text';
+  const prompts = {speech:'Enter the words to speak', music:'Describe the music',
+    image:'Describe an image', video:'Describe a video'};
+  $('prompt').placeholder = prompts[kind] || (project ? `Message in ${project}...` : 'Message Axiomant...');
+  $('capabilities').textContent = spec ? spec.capabilities +
+    (kind === 'text' ? '' : '  /  Current prompt only. Provider charges may apply.') : '';
+}
+
+function showModels() {
+  const selected = pendingModel || chatModel || defaultModel;
+  const defaultKind = catalog?.find(m => m.id === defaultModel)?.output || 'text';
+  const options = [new Option(`[${defaultKind}] ${defaultModel} (global default)`, defaultModel)];
+  const groups = new Map();
+  for (const m of catalog || []) {
+    if (m.id === defaultModel) continue;
+    if (!groups.has(m.output)) {
+      const group = document.createElement('optgroup');
+      group.label = m.output.toUpperCase();
+      groups.set(m.output, group);
+      options.push(group);
+    }
+    const label = [m.provider, m.name || m.id].filter(Boolean).join(' / ');
+    groups.get(m.output).append(new Option(label, m.id));
+  }
+  if (selected !== defaultModel && !catalog?.some(m => m.id === selected)) {
+    const missing = new Option(`${selected} (unavailable)`, selected);
+    missing.disabled = true;
+    options.push(missing);
+  }
+  picker.replaceChildren(...options);
+  picker.value = picker.title = selected;
+  picker.disabled = posting;
+  modelHint();
+}
+
+picker.onchange = () => {
+  pendingModel = picker.title = picker.value;
+  modelHint();
+};
+
 function select(next, scope = project) {
   if (posting) return;
   drafts.set(draftKey(), $('prompt').value);
@@ -42,7 +87,10 @@ function select(next, scope = project) {
   $('project').value = project;
   $('edit').hidden = !next;
   id = next;
+  pendingModel = chatModel = '';
+  picker.disabled = true;
   $('prompt').value = drafts.get(draftKey()) || '';
+  $('suggestions').hidden = true;
   document.body.classList.remove('drawer');
   $('welcome').hidden = !!id;
   $('review').hidden = $('activity').hidden = $('send').disabled = true;
@@ -52,6 +100,50 @@ function select(next, scope = project) {
   sidebar();
   refresh();
 }
+
+// Media requests need the same bearer authorization as the chat. Use local
+// blob URLs for native playback/seeking; don't put credentials in URLs.
+async function loadMedia(figure) {
+  const name = figure.dataset.file;
+  const controller = new AbortController();
+  figure.controller = controller;
+  try {
+    const response = await fetch('/files/' + encodeURIComponent(name), {
+      headers: {Authorization:'Bearer ' + token}, signal:controller.signal,
+      redirect:'error', cache:'no-store'
+    });
+    if (!response.ok) throw new Error('File unavailable');
+    const blob = await response.blob();
+    if (!figure.isConnected) return;
+    const tag = {'image/png':'img', 'image/jpeg':'img', 'image/webp':'img', 'audio/mpeg':'audio', 'video/mp4':'video'}[blob.type];
+    if (!tag) throw new Error('Unexpected file type');
+    const player = element(tag, '');
+    if (tag === 'img') player.alt = 'Generated image';
+    else { player.controls = true; player.playsInline = true; }
+    const link = element('a', 'Download ' + name.split('.').pop().toUpperCase());
+    figure.url = URL.createObjectURL(blob);
+    link.href = player.src = figure.url;
+    link.download = name;
+    figure.replaceChildren(player, link);
+  } catch (err) {
+    if (figure.isConnected) figure.replaceChildren(button('File unavailable. Retry', () => loadMedia(figure)));
+  }
+}
+const mediaObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) {
+    mediaObserver.unobserve(entry.target);
+    loadMedia(entry.target);
+  }
+}, {rootMargin:'250px'});
+new MutationObserver(records => {
+  for (const record of records) for (const node of record.removedNodes) {
+    for (const figure of node.querySelectorAll?.('figure.media') || []) {
+      mediaObserver.unobserve(figure);
+      figure.controller?.abort();
+      if (figure.url) URL.revokeObjectURL(figure.url);
+    }
+  }
+}).observe($('messages'), {childList:true});
 
 function message(item) {
   const {role, text, label, ok} = item;
@@ -63,8 +155,13 @@ function message(item) {
   }
   if (role !== 'assistant') return element('article', text, role);
   const node = element('article', '');
-  node.append(element('div', 'AXIOMANT', 'author'));
-  if (!item.nodes) node.append(text);
+  node.append(element('div', item.model ? `AXIOMANT / ${item.model}` : 'AXIOMANT', 'author'));
+  if (item.media) {
+    const figure = element('figure', 'Loading generated media...', 'media');
+    node.append(figure);
+    figure.dataset.file = item.media;
+    mediaObserver.observe(figure);
+  } else if (!item.nodes) node.append(text);
   else renderMarkdown(node, item.nodes);
   return node;
 }
@@ -104,14 +201,21 @@ function render(data) {
   }
   $('project').value = project;
   $('project').title = projects[project] || 'Default working directory';
-  $('prompt').placeholder = project ? `Message in ${project}...` : 'Message Axiomant...';
-  $('model').textContent = data.model;
+
+  $('model').textContent = `Default: ${data.model}`;
+  if (data.models || defaultModel !== data.model || chatModel !== data.chatModel || picker.disabled) {
+    if (data.models) catalog = data.models;
+    defaultModel = data.model;
+    chatModel = data.chatModel;
+    showModels();
+  }
   if (data.chats && (JSON.stringify(chats) !== JSON.stringify(data.chats) || !version)) {
     chats = data.chats;
     sidebar();
     $('title').textContent = chats.find(c => c.id === id)?.title || 'New chat';
   }
-  $('send').disabled = posting || !!data.active;
+  activeTurn = !!data.active;
+  updateSend();
   $('error').textContent = data.error || '';
   $('activity').hidden = !data.active;
   $('activity').textContent = data.active === id ? '●  ' + data.status + '…' : '●  View running chat →';
@@ -144,7 +248,9 @@ async function refresh() {
   clearTimeout(timer);
   const current = ++generation;
   try {
-    const data = await api('?' + new URLSearchParams({id, version}));
+    const query = new URLSearchParams({id, version});
+    if (!catalog || !chatModel) query.set('models', '1');
+    const data = await api('?' + query);
     if (generation !== current) return;
     render(data);
     if ($('gate').open) {
@@ -169,7 +275,7 @@ async function post(body) {
   posting = $('send').disabled = true;
   clearTimeout(timer);
   generation++;
-  $('prompt').readOnly = true;
+  $('prompt').readOnly = picker.disabled = true;
   try {
     const result = await api('', body);
     posting = false;
@@ -181,7 +287,7 @@ async function post(body) {
       refresh();
     }
   } catch (err) {
-    posting = $('send').disabled = false;
+    posting = picker.disabled = $('send').disabled = false;
     $('error').textContent = err.message;
     timer = setTimeout(refresh, 4000);
   } finally {
@@ -199,9 +305,14 @@ $('login').onsubmit = e => {
 $('compose').onsubmit = e => {
   e.preventDefault();
   const prompt = $('prompt').value.trim();
-  if (prompt && !$('send').disabled) post({id, prompt, project});
+  if (!prompt || posting) return;
+  if (prompt.startsWith('/') && !prompt.startsWith('//')) return runCommand(prompt);
+  if (!$('send').disabled && !picker.disabled) {
+    post({id, prompt:prompt.startsWith('//') ? prompt.slice(1) : prompt, project, model:picker.value});
+  }
 };
 $('prompt').onkeydown = e => {
+  if (commandKey(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
     e.preventDefault();
     $('compose').requestSubmit();
@@ -301,21 +412,35 @@ function switchProject(name) {
 $('project').onchange = e => switchProject(e.target.value);
 $('projects').onclick = () => openPanel('Projects', info => {
   const name = input('text', 'e.g. website'), path = input('text', '/srv/website');
-  form('Add and open', () => manage({op:'project', id:name.value, value:path.value}, result => {
+  const mode = choose([['Create new directory', 'create_project'], ['Use existing directory', 'project']]);
+  const existing = field('Existing directory on the server', path);
+  const preview = element('small', '');
+  name.maxLength = 64;
+  form('Create and open', () => manage({op:mode.value, id:name.value, value:path.disabled ? '' : path.value}, result => {
     panel.close(); switchProject(result.project);
-  }), field('Project name', name), field('Existing directory on the server', path));
+  }), field('Project directory', mode), field('Project name', name), preview, existing);
+  mode.onchange = name.oninput = () => {
+    const create = mode.value === 'create_project';
+    existing.hidden = path.disabled = create;
+    preview.hidden = !create;
+    const sep = info.projectBase.includes('\\') ? '\\' : '/';
+    const base = info.projectBase.endsWith(sep) ? info.projectBase : info.projectBase + sep;
+    preview.textContent = `New directory on server: ${base}${name.value.trim().toLowerCase() || '<project-name>'}`;
+    name.form.querySelector('button').textContent = create ? 'Create and open' : 'Link and open';
+  };
+  mode.onchange();
   for (const [key, directory] of Object.entries(info.projects)) {
     fields.append(button(`${key}  ·  ${directory}`, () => { panel.close(); switchProject(key); }, 'row'));
   }
 });
-$('model').onclick = () => openPanel('Switch model', info => {
-  fields.append(element('small', `Current: ${info.model}. Applies to all devices and scheduled turns.`));
+$('model').onclick = () => openPanel('Global default model', info => {
+  fields.append(element('small', `New chats start with ${info.model}. Use Next reply to change just this chat.`));
   if (info.models.length) {
-    const models = choose(info.models.map(m => [`${m.provider} · ${m.name || m.id} (${m.id})`, m.id]));
+    const models = choose(info.models.map(m => [`[${m.output}] ${m.provider} · ${m.name || m.id} (${m.id})`, m.id]));
     if (info.models.some(m => m.id === info.model)) models.value = info.model;
     const persist = input('checkbox', ''); persist.required = false;
-    form('Use catalog model', () => manage({op:'model', id:'catalog', value:models.value, persist:persist.checked}, () => panel.close()),
-      field('Catalog · changes provider and endpoint', models), field('Save as default', persist));
+    form('Set global model', () => manage({op:'model', id:'catalog', value:models.value, persist:persist.checked}, () => panel.close()),
+      field('Catalog · changes provider and endpoint', models), field('Remember after restart', persist));
   }
   const custom = input('text', 'Model ID', info.model);
   form('Use on current endpoint', () => manage({op:'model', id:'endpoint', value:custom.value}, () => panel.close()),
@@ -368,4 +493,222 @@ $('reminders').onclick = () => openPanel('Reminders', info => {
     if (r.status === 'PENDING') card.append(button('Cancel reminder', () => manage({op:'cancel', id:r.id}, reload), 'danger'));
     fields.append(card);
   }
+});
+
+// Composer commands are routed before chat submission. Never send an
+// unrecognized slash command (possibly containing credentials) to the LLM.
+const commands = {
+  help:'Show command guide', new:'[title] · New chat', chats:'Browse all chats', use:'<id or title> · Resume chat',
+  rename:'<title> · Rename chat', delete:'[id] · Confirm deletion', history:'[full] [count] · Show messages',
+  export:'[json|md] · Download chat', compact:'Summarize older messages with the model',
+  model:'[selector] · Select next reply', models:'Browse catalog', tools:'List tools available to the model',
+  mcp:'Manage MCP servers', config:'[get|set|mcp] · Server settings', reminders:'[cancel id] · Scheduled tasks',
+  projects:'Manage projects', project:'[name|off|add name [path]] · Project scope',
+  memory:'[list|add key text|show key|remove id|restore id]', topic:'[list|add name description|set name|clear|remove name]',
+  context:'[text] · Global context', system:'[text] · Server session prompt', thinking:'[on|off|fold] · Reasoning',
+  clear:'Clear view without deleting history', quit:'Lock this browser tab'
+};
+const suggestions = $('suggestions'), composer = $('prompt');
+let activeTurn = false, highlighted = -1;
+function updateSend() {
+  $('send').disabled = posting || (activeTurn && !/^\s*\/(?!\/)/.test(composer.value));
+}
+function fillCommand(name) {
+  composer.value = '/' + name + ' ';
+  suggestions.hidden = true;
+  updateSend();
+  composer.focus();
+}
+function commandRows(root, prefix = '') {
+  root.replaceChildren();
+  for (const [name, description] of Object.entries(commands)) {
+    if (!name.startsWith(prefix)) continue;
+    const b = button('', () => { if (panel.open) panel.close(); fillCommand(name); }, 'cmd');
+    b.append(element('strong', '/' + name), element('small', description));
+    root.append(b);
+  }
+}
+function showCommands() {
+  document.body.classList.remove('drawer');
+  suggestions.hidden = true;
+  $('panelTitle').textContent = 'Commands';
+  $('feedback').textContent = 'Choose a command, add arguments and send. Use // for a literal slash.';
+  commandRows(fields);
+  panel.showModal();
+}
+$('commands').onclick = showCommands;
+$('slash').onclick = () => {
+  if (composer.value && composer.value !== '/') return showCommands();
+  composer.value = '/'; composer.focus(); composer.oninput();
+};
+composer.oninput = () => {
+  updateSend();
+  highlighted = -1;
+  const match = composer.value.match(/^\/([a-z]*)$/i);
+  if (match) commandRows(suggestions, match[1].toLowerCase());
+  suggestions.hidden = !match || !suggestions.childElementCount;
+};
+function commandKey(event) {
+  if (suggestions.hidden || event.isComposing) return false;
+  const rows = suggestions.children;
+  if (event.key === 'Escape') suggestions.hidden = true;
+  else if (event.key === 'Tab' || (event.key === 'Enter' && highlighted >= 0)) {
+    rows[Math.max(0, highlighted)].click();
+  } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    rows[highlighted]?.classList.remove('selected');
+    highlighted = (Math.max(highlighted, event.key === 'ArrowUp' ? 0 : -1) +
+      (event.key === 'ArrowUp' ? -1 : 1) + rows.length) % rows.length;
+    rows[highlighted].classList.add('selected');
+    rows[highlighted].scrollIntoView({block:'nearest'});
+  } else return false;
+  event.preventDefault();
+  return true;
+}
+async function runCommand(line) {
+  const cmd = line.toLowerCase().replace(/\s+/g, ' ');
+  const shortcuts = {'/models':'model', '/projects':'projects', '/project list':'projects',
+    '/reminders':'reminders', '/config':'settings', '/config show':'settings', '/config list':'settings',
+    '/mcp':'mcp', '/mcp list':'mcp', '/mcp add':'mcp', '/config mcp':'mcp', '/config mcp list':'mcp', '/config mcp add':'mcp',
+    '/quit':'lock', '/q':'lock', '/exit':'lock', '/help':'commands', '/':'commands'};
+  suggestions.hidden = true;
+  if (cmd === '/model') {
+    composer.value = ''; updateSend(); picker.focus();
+    if (!picker.disabled && picker.showPicker) picker.showPicker();
+    return;
+  }
+  if (shortcuts[cmd] || cmd === '/clear' || cmd === '/new') {
+    composer.value = ''; updateSend();
+    if (cmd === '/new') return select('');
+    if (cmd === '/clear') return $('messages').replaceChildren();
+    return $(shortcuts[cmd]).click();
+  }
+  const connector = line.match(/^\/(?:config\s+)?mcp\s+(on|off|enable|disable|remove|reconnect)\s+(.+)$/i);
+  if (connector && !confirm(`Apply connector change?\n${line}`)) return;
+  if (cmd === '/compact' && !confirm('Summarize older chat messages using the current model?')) return;
+  posting = composer.readOnly = true;
+  clearTimeout(timer); generation++;
+  updateSend();
+  $('error').textContent = 'Running command…';
+  try {
+    if (connector) {
+      const verb = connector[1].toLowerCase();
+      await api('', {op:'mcp', action:({on:'enable', off:'disable'})[verb] || verb, id:connector[2].trim()});
+      composer.value = '';
+      $('mcp').click(); refresh(); return;
+    }
+    const result = await api('', {op:'command', id, project, value:line});
+    composer.value = '';
+    $('error').textContent = '';
+    if (result.promptModel) {
+      pendingModel = result.promptModel;
+      showModels();
+      composer.focus();
+    } else if (result.delete) {
+      if (confirm(`Permanently delete “${result.title}”?`)) {
+        await api('', {op:'delete', id:result.select});
+        drafts.delete(result.select);
+        if (result.select === id) { posting = false; select(''); }
+      }
+    } else if ('select' in result) {
+      posting = false; select(result.select, result.project);
+    } else if (result.filename) {
+      const link = element('a','');
+      link.href = URL.createObjectURL(new Blob([result.text], {type:'text/plain;charset=utf-8'}));
+      link.download = result.filename; link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } else {
+      $('panelTitle').textContent = line.split(/\s/)[0];
+      $('feedback').textContent = '';
+      fields.replaceChildren();
+      if (result.chats) {
+        for (const c of result.chats) fields.append(button(`${c.project || 'Global'} · ${c.title} · ${c.id}`,
+          () => { panel.close(); select(c.id, c.project); }, 'row'));
+        if (!result.chats.length) fields.append('No chats yet');
+      } else fields.append(element('pre', result.text, 'output'));
+      if (!panel.open) panel.showModal();
+    }
+    refresh();
+  } catch (err) {
+    $('error').textContent = err.message;
+    timer = setTimeout(refresh, 6000);
+  } finally {
+    posting = composer.readOnly = false; updateSend();
+  }
+}
+
+$('mcp').onclick = () => openPanel('MCP servers', info => {
+  const gen = panelGeneration;
+  if (info.mcp.disabled) {
+    fields.append(element('p', 'MCP is disabled. Restart Axiomant without --no-mcp to connect servers.'));
+    return;
+  }
+  const cards = element('div', '');
+  const choices = [['Streamable HTTP', 'http']];
+  if (info.mcp.stdio) choices.push(['Local program (stdio)', 'stdio']);
+  const transport = choose(choices), name = input('text','e.g. docs'), target = input('url','');
+  name.pattern = '[A-Za-z0-9][A-Za-z0-9_\\-]{0,47}';
+  const args = element('textarea',''), pairs = element('textarea','');
+  args.placeholder = 'One argument per line, without quotes';
+  const argField = field('Arguments', args), targetField = field('Endpoint', target), pairField = field('Headers', pairs);
+  const hint = element('small','');
+  transport.onchange = () => {
+    const http = transport.value === 'http';
+    argField.hidden = http;
+    targetField.firstChild.textContent = http ? 'Endpoint URL' : 'Executable on this server';
+    target.type = http ? 'url' : 'text';
+    target.placeholder = http ? 'https://example.org/mcp' : '/usr/local/bin/my-mcp';
+    pairField.firstChild.textContent = http ? 'HTTP headers · one NAME=value per line' : 'Environment · one NAME=value per line';
+    pairs.placeholder = http ? 'Authorization=Bearer ${AXIOMANT_MCP_TOKEN}' : 'API_KEY=${AXIOMANT_MCP_TOKEN}';
+    target.value = pairs.value = args.value = '';
+    hint.textContent = (http ? 'Only connect trusted servers. ' : 'This starts a program on the server immediately. ') +
+      'Literal values are saved in config.toml. Prefer ${AXIOMANT_MCP_…} environment variables.';
+  };
+  transport.onchange();
+  form('Save and connect', () => {
+    if (!confirm(transport.value === 'stdio' ? `Start this local program now and on future startups?\n${target.value}\n${args.value}` :
+      `Connect to ${target.value} and make its tools available to the model?`)) return;
+    manage({op:'mcp', action:'add', transport:transport.value, id:name.value.trim(), value:target.value,
+            args:args.value, pairs:pairs.value}, data => {
+      name.value = target.value = pairs.value = args.value = '';
+      draw(data);
+    });
+  }, field('Transport', transport), field('Server name', name), targetField, argField, pairField, hint);
+  if (!info.mcp.stdio) fields.append(element('small', 'To add local programs, start web mode with --allow-stdio-mcp.'));
+  fields.append(element('h3','Connectors'), cards);
+  let last = '';
+  function draw(data) {
+    const key = JSON.stringify(data.servers);
+    if (key === last) return;
+    last = key; cards.replaceChildren();
+    if (!data.servers.length) cards.append(element('small','No MCP servers registered.'));
+    for (const s of data.servers) {
+      const card = element('section','', 'reminder');
+      card.append(element('strong',s.name), element('div',`${s.transport} · ${s.status} · ${s.tools.length} tools`));
+      if (s.tools.length) {
+        const tools = element('details','');
+        tools.append(element('summary','Available tools'), element('pre',s.tools.join('\n')));
+        card.append(tools);
+      }
+      const change = action => {
+        if ((action === 'remove' || (s.transport === 'stdio' && action !== 'disable')) &&
+            !confirm(`${action} ${s.name}?`)) return;
+        manage({op:'mcp', id:s.name, action}, draw);
+      };
+      const canStart = s.transport === 'http' || data.stdio;
+      if (s.enabled) card.append(button('Disable', () => change('disable')));
+      if (canStart) card.append(button(s.enabled ? 'Reconnect' : 'Enable', () => change(s.enabled ? 'reconnect' : 'enable')));
+      card.append(button('Remove', () => change('remove'), 'danger'));
+      cards.append(card);
+    }
+  }
+  draw(info.mcp);
+  async function pollServers() {
+    if (gen !== panelGeneration || !panel.open) return;
+    try {
+      const data = await api('', {op:'mcp_status'});
+      if (gen === panelGeneration && !fields.inert) draw(data);
+    } catch (err) { if (gen === panelGeneration) $('feedback').textContent = err.message; }
+    setTimeout(pollServers, 2500);
+  }
+  setTimeout(pollServers, 1500);
 });

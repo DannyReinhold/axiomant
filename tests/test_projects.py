@@ -1,6 +1,8 @@
 import io
 import json
 import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -8,7 +10,7 @@ from rich.console import Console
 
 from axiomant import shell_tool
 from axiomant.agent import Agent, build_system_prompt
-from axiomant.config import AppConfig
+from axiomant.config import AppConfig, load_config
 from axiomant.database import Database, SCHEMA
 from axiomant.ui import InteractiveApp
 
@@ -112,3 +114,32 @@ def test_legacy_sqlite_upgrade(tmp_path):
     db = Database(tmp_path)
     assert db.get_chat('a').project == ''
     assert db.get_memory('key').content == 'legacy'
+
+
+def test_create_project_in_configured_base(app, tmp_path):
+    config = tmp_path / 'config.toml'
+    args = SimpleNamespace(config=config)
+    assert load_config(args).projects_dir == Path.home() / 'axiomant' / 'projects'
+    config.write_text('[projects]\nbase_dir = "my workspace/projects"\n')
+    app.cfg.projects_dir = load_config(args).projects_dir
+    base = tmp_path / 'my workspace' / 'projects'
+    assert not base.exists()
+    app._handle_command('/project add MyApp')
+    assert app.chat.project == 'myapp'
+    assert (base / 'myapp').is_dir()
+    assert app.store.db.project_directory('myapp') == str((base / 'myapp').resolve())
+    app.cfg.projects_dir = tmp_path / 'other'
+    app._handle_command('/project add myapp')
+    assert not app.cfg.projects_dir.exists()
+
+
+def test_directory_collision_rolls_back_registration(app, tmp_path):
+    db = app.store.db
+    existing = tmp_path / 'existing'
+    existing.mkdir()
+    (existing / 'keep').write_text('safe')
+    with pytest.raises(ValueError, match='already exists'):
+        db.add_project('existing', create_under=tmp_path)
+    assert (existing / 'keep').read_text() == 'safe'
+    assert not db.projects()
+    assert db.add_project('existing', str(existing)) == 'existing'

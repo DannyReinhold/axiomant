@@ -124,6 +124,9 @@ def _extract_reasoning(delta: dict) -> str:
 _PROVIDER_KEY_VARS = [
     ("openrouter.ai", "OPENROUTER_API_KEY"),
     ("api.openai.com", "OPENAI_API_KEY"),
+    ("api.elevenlabs.io", "ELEVENLABS_API_KEY"),
+    ("api.grok.com", "XAI_API_KEY"),
+    ("api.x.ai", "XAI_API_KEY"),
     ("mistral.ai", "MISTRAL_API_KEY"),
 ]
 

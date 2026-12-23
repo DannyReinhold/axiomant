@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .catalog import ModelSpec, load_catalog, load_selected_id, resolve_model
+from .catalog import ModelSpec, load_catalog, load_selected_id
 
 try:
     import tomllib
@@ -95,7 +95,7 @@ class UIConfig:
     show_thinking: bool = True
     markdown: bool = True
     fold_thinking: bool = True  # compact reasoning instead of full panels
-    fullscreen: bool = True
+    fullscreen: bool = False
     fold_tools: bool = True
     live_answer_lines: int = 10   # live preview height; 0 = unbounded
 
@@ -168,6 +168,9 @@ class AppConfig:
     global_context: str = ""
     topics_enabled: bool = True
     memory_enabled: bool = True
+    mcp_disabled: bool = False
+    files_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "files")
+    projects_dir: Path = field(default_factory=lambda: Path.home() / "axiomant" / "projects")
 
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -207,15 +210,25 @@ def load_config(args: Any = None) -> AppConfig:
         except Exception as exc:
             raise ValueError(f"could not parse config {cfg_path}: {exc}") from exc
 
+    def directory(section, key, default):
+        table = data.get(section, {})
+        if not isinstance(table, dict):
+            raise ValueError(f"[{section}] must be a table")
+        raw = table.get(key, default)
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"{section}.{key} must be a non-empty path")
+        path = Path(raw).expanduser()
+        return path if path.is_absolute() else (cfg_path.parent / path).absolute()
+
+    projects_dir = directory("projects", "base_dir", "~/axiomant/projects")
+    files_dir = directory("media", "files_dir", "~/axiomant/files")
+
     # --- model catalog + selected default ----------------------------------
     catalog = load_catalog()
-    selected: ModelSpec | None = None
+    # Saved IDs are not search terms. A retired ID must never silently
+    # select a different provider or a billable media model by prefix.
     _sel_id = load_selected_id()
-    if _sel_id:
-        try:
-            selected = resolve_model(catalog, _sel_id)
-        except ValueError:
-            selected = None
+    selected = next((m for m in catalog if m.id == _sel_id and m.enabled), None)
 
     # --- LLM -----------------------------------------------------------------
     llm_d = data.get("llm") or {}
@@ -232,6 +245,17 @@ def load_config(args: Any = None) -> AppConfig:
         supports_vision=(bool(llm_d["supports_vision"]) if "supports_vision" in llm_d else None),
         supports_vision_explicit="supports_vision" in llm_d,
     )
+    # Route exact catalog IDs supplied on the command line. Preserve custom
+    # endpoint overrides, but never inherit a media adapter for text chat.
+    override = getattr(args, "model", None) or os.environ.get("AXIOMANT_MODEL")
+    if override or not selected:
+        requested = override or llm.model
+        route = next((m for m in catalog if m.id == requested and m.enabled), None)
+        custom_url = getattr(args, "base_url", None) or os.environ.get("AXIOMANT_BASE_URL")
+        if route and (route.output != "text" or (override and not custom_url)):
+            selected = route
+        elif selected and selected.output != "text":
+            selected = None
     # --- auth diagnostics trace (masked; rendered on authentication errors) ---
     llm.auth_trace = [{
         "stage": "config.toml [llm] api_key",
@@ -319,6 +343,11 @@ def load_config(args: Any = None) -> AppConfig:
             "(include /v1 for OpenAI-compatible servers)"
         )
 
+    if selected and selected.output != "text":
+        # Dedicated adapters always use the catalog endpoint and credential.
+        llm.base_url = selected.base_url
+        llm.api_key = selected.resolve_api_key()
+        llm.supports_vision = False
     if llm.supports_vision is None:
         llm.supports_vision = False
 
@@ -351,7 +380,7 @@ def load_config(args: Any = None) -> AppConfig:
     ui = UIConfig(
         show_thinking=bool(ui_d.get("show_thinking", True)),
         fold_thinking=bool(ui_d.get("fold_thinking", True)),
-        fullscreen=bool(ui_d.get("fullscreen", True)),
+        fullscreen=bool(ui_d.get("fullscreen", False)),
         fold_tools=bool(ui_d.get("fold_tools", True)),
         live_answer_lines=int(ui_d.get("live_answer_lines", 10)),
         markdown=bool(ui_d.get("markdown", True)),
@@ -461,6 +490,7 @@ def load_config(args: Any = None) -> AppConfig:
         shell=shell_cfg,
         ui=ui,
         mcp_servers=servers,
+        mcp_disabled=bool(getattr(args, "no_mcp", False)),
         mcp_connect_timeout=mcp_connect_timeout,
         mcp_call_timeout=mcp_call_timeout,
         compaction=comp,
@@ -472,6 +502,8 @@ def load_config(args: Any = None) -> AppConfig:
         chat_dir=config_dir() / "chats",
         history_file=config_dir() / "history",
         config_path=cfg_path,
+        projects_dir=projects_dir,
+        files_dir=files_dir,
         reminders_dir=config_dir() / "reminders",
     )
 
@@ -499,6 +531,12 @@ temperature = 0.7
 # Provider-specific parameters merged into every request:
 # extra_body = { reasoning_effort = "high" }
 
+[media]
+# files_dir = "~/axiomant/files"  # generated images, videos and audio
+
+[projects]
+# base_dir = "~/axiomant/projects"  # new project folders; relative paths start at this config file
+
 [shell]
 enabled = true
 # command = ""                    # empty = platform default: PowerShell on
@@ -511,7 +549,7 @@ max_output_chars = 8000           # per-stream cap for command output
 
 [ui]
 show_thinking = true              # display the model's thinking/reasoning
-# fullscreen = true          # false: classic scrollback (restart to switch)
+# fullscreen = false         # true: full screen (restart to switch)
 # fold_tools = true              # one line per successful tool
 # fold_thinking = true           # true = compact reasoning panels
 # live_answer_lines = 10         # bounded live answer preview; 0 = unbounded

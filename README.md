@@ -141,7 +141,31 @@ and chat directory**, not synced across separate installations. Run without
 one-time approval for shell, MCP, screenshot reads and memory changes, even
 with `--yes`. Unanswered requests are declined after two minutes. Paths and
 commands refer to the server. Model-requested reminder operations also need
-approval. The browser uses controls instead of terminal slash commands:
+approval. The browser supports both panels and slash commands:
+
+- Type `/` or tap the **/** button for command completion. Use arrow keys and
+  Tab or tap a command, add arguments and send. `/help` opens the command
+  guide. Commands are not added to chat history or forwarded as prompts;
+  `/compact` explicitly asks the model to summarize existing messages. Unknown
+  commands are rejected. Start with `//` to send a literal leading slash.
+  `/export md` and `/export json` download files to the browser, `/quit` locks
+  this tab. `/config get` and `/config set` use the web settings allowlist.
+- **MCP servers** (`/mcp` or `/config mcp`) adds, enables, disables, reconnects
+  and removes connectors. Start without `--no-mcp`. Use a Streamable HTTP
+  URL (HTTPS, or HTTP on loopback). Optional headers go on separate lines,
+  e.g. `Authorization=Bearer ${AXIOMANT_MCP_TOKEN}`. Set that variable in the
+  server environment before startup. Browser-defined references must start
+  with `AXIOMANT_MCP_`; literal values are written to the server config.
+  Save starts discovery asynchronously. Check **Available tools** or `/tools`
+  after connection. A failed connection stays registered for retry. Changes
+  apply between turns and are persisted in the server's config file.
+- To allow registering and launching local stdio programs from the web panel,
+  start `axiomant web --allow-stdio-mcp`. Enter the executable separately and
+  one argument per line (no shell quoting). Only do this on a trusted private
+  instance: **anyone with the web token can then run programs as the server
+  account**, even with `--no-shell`. Existing enabled connectors from the
+  server config still start normally. Individual model tool calls require
+  approval; starting a connector itself can already have side effects.
 
 - **Reminders** schedules one-off or repeating instructions, lists statuses,
   links to the latest web result and cancels pending reminders. Pick a time
@@ -154,13 +178,20 @@ approval. The browser uses controls instead of terminal slash commands:
   disable the web scheduler and its model tools. If a terminal is running
   against the same store it can also claim reminders under its own tool
   policy; use `axiomant chat --no-reminders` for web-only dispatch.
-- Select the **model name** to switch catalog providers (optionally save
-  the default) or enter a model ID on the current endpoint. The selection
-  affects subsequent web turns, including reminders, on all devices.
+- **Next reply** above the composer chooses the model for one prompt. Once
+  you send, that model becomes the chat's default on all devices. `/model`
+  opens the picker; `/model <selector>` stages a catalog choice without
+  changing the global default. Switching providers sends the chat context to
+  the selected provider. New responses show the model that generated them.
+- The **Default** button in the header or `/models` changes the global model
+  for new chats. Use a catalog entry to make it available across restarts,
+  or enter a custom model ID on the current endpoint. Reminders targeting an
+  existing chat use its model. If a stored model is no longer available,
+  select a replacement in **Next reply** before continuing.
 - **Settings** edits display, generation, compaction, reminder interval and
   other runtime options and saves them to the server config. Manage API
-  keys, endpoint URLs, MCP servers and tool permissions on the server.
-- **Projects** registers a directory on the server. The sidebar selector
+  keys, model endpoint URLs and tool permissions on the server.
+- **Projects** creates a new directory on the server or links an existing one. The sidebar selector
   filters chats by project and determines the scope of new chats. Choose
   **No project** to return to unscoped chats. Use **...** in a chat header
   to rename or delete it. Deleting a chat does not cancel its reminders.
@@ -203,13 +234,13 @@ extra_body = { reasoning_effort = "high" }
 [llm]
 base_url = "https://openrouter.ai/api/v1"
 api_key = "sk-or-…"
-model = "deepseek/deepseek-r1"
+model = "deepseek/deepseek-v4.1-flash-1214"
 
 # OpenAI
 [llm]
 base_url = "https://api.openai.com/v1"
 api_key = "sk-…"
-model = "gpt-4o"
+model = "gpt-6.3-astra"
 ```
 
 `extra_body` merges arbitrary extra fields into the completion request —
@@ -219,7 +250,7 @@ Ollama's `options`.
 ## Model catalog
 
 Axiomant ships with a catalog of models in `axiomant/models.toml` — your
-local server plus typical OpenRouter models. Each entry records provider,
+local server plus direct OpenAI and OpenRouter models. Each entry records provider,
 model id, endpoint, context window, tool/thinking support, tags and (for
 OpenRouter) typical prices. The `context` field feeds autocompaction:
 it decides when history gets summarized (see [Autocompaction](#autocompaction)).
@@ -229,15 +260,15 @@ Browse and switch interactively:
 ```text
 /models                  # show the catalog (* marks the current model)
 /model 3                 # switch by number
-/model gpt-4o            # switch by id, short id, name or tag
+/model qwen4-max            # switch by id, short id, name or tag
 /model list              # same as /models
 ```
 
 Tab completion works after `/model ` — it completes model ids and names, so
-`/model cla<Tab>` picks `anthropic/claude-3.5-sonnet` or
-`anthropic/claude-3.7-sonnet`.
+`/model cla<Tab>` picks `anthropic/claude-sonnet-5.6` or
+`anthropic/claude-opus-5.6`.
 
-Switching activates the model immediately. If its endpoint is reachable and
+Switching activates the model immediately. For text models, if the endpoint is reachable and
 the required API key is set, the choice is saved to `~/.axiomant/state.toml`
 and becomes the default for future sessions. Unreachable endpoints or missing
 keys are rejected with a hint instead of silently becoming your default.
@@ -248,7 +279,7 @@ From the CLI:
 axiomant models             # list the catalog (* marks the current default)
 axiomant models --endpoint  # list what the endpoint actually serves
 axiomant model              # show the current default
-axiomant model qwen4        # set a new default (probes reachability first)
+axiomant model qwen4-max        # set a new default (probes reachability first)
 ```
 
 To customize, copy the catalog to `~/.axiomant/models.toml` (or point
@@ -281,6 +312,80 @@ as a tool failure:
   remediation is often at the end. The sampling compatibility retry is never
   attempted after streamed output has begun, avoiding duplicated answers or
   tool calls.
+
+### OpenRouter and direct OpenAI
+
+Set `OPENROUTER_API_KEY` and `OPENAI_API_KEY` in the environment of the
+running process. For OpenRouter, use the full provider-qualified ID, e.g.
+`/model openai/gpt-6.3-astra`. The bare `/model gpt-6.3-astra` selects direct
+OpenAI. The same distinction applies to `openai/gpt-image-2` vs `gpt-image-2`.
+The web picker labels the provider separately. No automatic provider fallback.
+
+The curated OpenRouter snapshot uses the public [chat](https://openrouter.ai/api/v1/models),
+[image](https://openrouter.ai/api/v1/images/models), [video](https://openrouter.ai/api/v1/videos/models)
+and [speech](https://openrouter.ai/api/v1/audio/speech/models) catalogs. Check
+current pricing and availability before use. The bundled list does not modify
+your user catalog. If a saved model was removed, select a replacement; old
+chat messages and files remain on disk.
+
+## Generated images, video, speech and music
+
+`axiomant models` and the **Next reply** selector distinguish inputs from
+outputs. `text+image -> text` means image understanding, **not** image creation.
+Capabilities describe the implemented adapter, not every feature offered by
+that provider. Older custom entries without `output` default to text chat.
+
+| Choose this model | Output | Required server environment variable |
+|---|---|---|
+| `gpt-image-2` | 1024 x 1024 PNG | `OPENAI_API_KEY` |
+| `gpt-4o-mini-tts` | Speech, MP3 (alloy voice) | `OPENAI_API_KEY` |
+| `openai/gpt-image-2`, `openai/gpt-image-2.6-flare`, `google/gemini-nano-banana-3`, `meta/muse-image-2`, `qwen/qwen-image-3-pro`, `black-forest-labs/flux-3-1-image` | Image (PNG, JPEG or WebP) | `OPENROUTER_API_KEY` |
+| `meta/muse-video-2`, `x-ai/grok-imagine-video-1.5`, `bytedance/seedance-2.6-flash`, `google/veo-3.1-lite` | 4-second 720p MP4 | `OPENROUTER_API_KEY` |
+| `qwen/qwen-audio-3.1-tts-flash`, `elevenlabs/eleven-v4` | Speech, MP3 | `OPENROUTER_API_KEY` |
+| `google/lyria-4`, `google/lyria-3-clip-preview` | Music, full song or short clip | `OPENROUTER_API_KEY` |
+| `grok-imagine-video-1.5` | 5 second MP4 | `XAI_API_KEY` |
+| `music_v1` | 30 second MP3 | `ELEVENLABS_API_KEY` |
+
+Set the relevant variable in the environment of the **server process** and
+restart it. Media generation uses the provider URL and key declared in the
+catalog, not the current chat endpoint. These services require account access
+and can incur charges. Model selection does not test a paid generation.
+
+Choose the model in **Next reply** and describe the desired result. For speech,
+type the exact words to read aloud. The media request sends only this prompt,
+not the previous conversation, images, tools or system instructions. As with
+text models, the selection sticks to this chat, so switch back to a text
+model when finished. Prior prompts and filenames are still part of chat history
+when you resume text chat. Web results have embedded viewers or players and
+a download link. The browser loads each visible file through the authenticated
+API before playback. The server limits individual provider responses to 128 MiB.
+
+One-shot terminal examples (do not change your default):
+
+```bash
+axiomant ask --model gpt-image-2 "An ink drawing of a lighthouse at dawn"
+axiomant ask --model gpt-4o-mini-tts "Welcome to the workshop."
+axiomant ask --model x-ai/grok-imagine-video-1.5 "A paper boat gliding down a stream"
+axiomant ask --model google/lyria-4 "Gentle instrumental piano with a slow waltz rhythm"
+```
+
+In interactive terminal mode use `/model <id>`, then send the prompt. `/files`
+lists generated outputs in the current transcript. `/open` launches the newest
+one; `/open 2` opens item 2 with the Windows, macOS or Linux default application.
+This runs on the terminal host, **not** your SSH client. On a headless VPS use
+the web player or download the file instead.
+
+The default directory is `~/axiomant/files` under the running account. To
+change it, add this section to `config.toml` and restart:
+
+```toml
+[media]
+files_dir = "/srv/axiomant/files"
+```
+
+Use a private directory. Only filenames are stored in chat messages. Moving
+the directory requires moving the files too. Chat deletion or compaction does
+not delete files from disk. Monitor disk usage on an always-on VPS.
 
 ## Autocompaction
 
@@ -495,7 +600,22 @@ stay in the environment.
 
 ## Working on multiple projects
 
-Register an existing directory once. For example:
+In the browser, choose **Projects → Create new directory**, enter a name and
+check the displayed destination. In the terminal, `/project add MyApp` does
+the same: it creates `~/axiomant/projects/myapp` and activates the project.
+`~` is the home of the account running Axiomant, not the browser user.
+The base directory is created on first use. To override it, edit the server's
+`config.toml` and restart Axiomant:
+
+```toml
+[projects]
+base_dir = "/srv/axiomant/projects"
+```
+
+Relative paths start at the config file's directory. Changing the base does
+not move existing projects. A new directory must not already exist. To work
+in an existing directory anywhere on the server instead, choose **Use existing
+directory** or supply the path in the terminal. For example:
 
 ```text
 /project add api D:\dev\api
@@ -530,7 +650,10 @@ Existing chats and memories remain unassigned after the automatic upgrade.
 
 ## Interactive display
 
-Interactive terminals default to full screen. The prompt stays at the bottom;
+Classic mode is the default and keeps terminal scrollback available after exit.
+To enable full screen, run `/config set ui.fullscreen true` and restart.
+
+In full screen, the prompt stays at the bottom;
 you can draft the next message while the agent runs and send it when Ready.
 Approvals use a separate field and leave that draft untouched.
 
@@ -542,9 +665,9 @@ Approvals use a separate field and leave that draft untouched.
 | Ctrl+End | Resume following new output |
 | Enter / Alt+Enter | Send / insert newline |
 
-Use `axiomant --classic` for normal terminal scrollback, including after exit.
-For a persistent change, run `/config set ui.fullscreen false` and restart;
-use `true` to switch back. Redirected I/O and one-shot commands do not use
+Use `axiomant --classic` to override full screen for one session, or run
+`/config set ui.fullscreen false` and restart to return to classic mode.
+Redirected I/O and one-shot commands do not use
 full screen. `/clear` clears the display, not the saved chat.
 
 ## Readable streaming output
@@ -593,7 +716,7 @@ Interactive commands:
 | `/tools` | list available tools |
 | `/projects` | list registered projects |
 | `/project [name or off]` | show, switch or leave a project |
-| `/project add <name> <directory>` | register and activate a project |
+| `/project add <name> [directory]` | create a project or link an existing directory |
 | `/context [text]` | show or set global context included in every chat |
 | `/topic [name\|list\|add\|set\|instructions\|remove]` | show, change or manage chat topics |
 | `/memory [list\|add\|remove\|show]` | manage durable memories |

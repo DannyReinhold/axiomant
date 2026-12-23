@@ -34,11 +34,12 @@
     <nav id="chats"></nav>
     <div id="actions">
       <button id="reminders">Reminders</button><button id="projects">Projects</button>
+      <button id="mcp">MCP servers</button><button id="commands">Commands</button>
       <button id="settings">Settings</button><button id="lock">Lock</button>
     </div>
   </aside>
   <main>
-    <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" title="Switch model"></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
+    <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" title="Change the global default for new chats"></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
     <section id="scroll">
       <div id="welcome"><b>Λ</b><h1>What are we working on?</h1><p>Start a conversation or pick up a recent chat.</p></div>
       <div id="messages"></div>
@@ -51,7 +52,13 @@
         <pre id="command"></pre>
         <button id="deny">Decline</button> <button id="allow" class="accent">Allow once</button>
       </section>
+      <label class="model-row">Next reply
+        <select id="promptModel" aria-label="Model for next reply" disabled></select>
+      </label>
+      <small id="capabilities"></small>
+      <div id="suggestions" aria-label="Slash commands" hidden></div>
       <form id="compose">
+        <button type="button" id="slash" aria-label="Show commands" title="Commands">/</button>
         <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
         <button id="send" class="accent" aria-label="Send message">↑</button>
       </form>

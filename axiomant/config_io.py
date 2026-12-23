@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .config import AppConfig, MCPServerConfig
+from .config import AppConfig, MCPServerConfig, tomllib
 from .toml_edit import TomlEditor
 from .fileutil import atomic_write_text, file_lock
 
@@ -306,7 +306,28 @@ def toml_inline_table(d: dict[str, str]) -> str:
 # -- MCP servers ----------------------------------------------------------------------
 
 
+def _mcp_entries(data, header):
+    if header == "mcp.servers":
+        return data.get("mcp", {}).get("servers", [])
+    return data.get(header, [])
 
+
+def _mcp_editor(path):
+    text = _read_text(path)
+    data = tomllib.loads(text)
+    mcp = data.get("mcp", {})
+    header = "mcp.servers"
+    if isinstance(mcp, list):
+        header = "mcp"
+    elif not mcp.get("servers") and data.get("mcp_servers"):
+        header = "mcp_servers"
+    return TomlEditor(text), header
+
+
+def _save_mcp_editor(path, editor):
+    text = editor.text()
+    tomllib.loads(text)  # never replace a valid config with invalid TOML
+    _write(path, text, locked=True)
 
 
 def add_mcp_server_to_file(path: Path, server: MCPServerConfig) -> None:
@@ -323,28 +344,31 @@ def add_mcp_server_to_file(path: Path, server: MCPServerConfig) -> None:
         fields.append(("headers", toml_inline_table(server.headers)))
     fields.append(("enabled", "true" if server.enabled else "false"))
     with file_lock(path.with_name(path.name + ".lock")):
-        editor = TomlEditor(_read_text(path))
-        editor.append_array_table("mcp.servers", fields)
-        _write(path, editor.text(), locked=True)
+        editor, header = _mcp_editor(path)
+        if any(str(row.get("name", "")).casefold() == server.name.casefold()
+               for row in _mcp_entries(tomllib.loads(editor.text()), header)):
+            raise ValueError("MCP server name already exists")
+        editor.append_array_table(header, fields)
+        _save_mcp_editor(path, editor)
 
 
 def remove_mcp_server_from_file(path: Path, name: str) -> bool:
     with file_lock(path.with_name(path.name + ".lock")):
-        editor = TomlEditor(_read_text(path))
-        removed = editor.remove_array_table("mcp.servers", "name", name)
+        editor, header = _mcp_editor(path)
+        removed = editor.remove_array_table(header, "name", name)
         if removed:
-            _write(path, editor.text(), locked=True)
+            _save_mcp_editor(path, editor)
         return removed
 
 
 def set_mcp_server_enabled(path: Path, name: str, enabled: bool) -> bool:
     with file_lock(path.with_name(path.name + ".lock")):
-        editor = TomlEditor(_read_text(path))
+        editor, header = _mcp_editor(path)
         changed = editor.set_in_array_table(
-            "mcp.servers", "enabled", "true" if enabled else "false", "name", name
+            header, "enabled", "true" if enabled else "false", "name", name
         )
         if changed:
-            _write(path, editor.text(), locked=True)
+            _save_mcp_editor(path, editor)
         return changed
 
 

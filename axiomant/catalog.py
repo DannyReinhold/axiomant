@@ -57,6 +57,21 @@ class ModelSpec:
     cost_out: float | None = None
     notes: str = ""
     enabled: bool = True
+    output: str = "text"
+
+    @property
+    def inputs(self) -> list[str]:
+        # Modalities exposed by this adapter, not every native provider feature.
+        return ["text", "image"] if self.supports_vision else ["text"]
+
+    @property
+    def capabilities(self) -> str:
+        flags = ["+".join(self.inputs) + " -> " + self.output]
+        if self.supports_tools:
+            flags.append("tools")
+        if self.supports_thinking:
+            flags.append("reasoning")
+        return ", ".join(flags)
 
     @property
     def label(self) -> str:
@@ -80,7 +95,7 @@ class ModelSpec:
             api_key_env=str(data.get("api_key_env", "")),
             context=int(data.get("context") or 0),
             max_output=int(data.get("max_output") or 0),
-            supports_tools=bool(data.get("supports_tools", True)),
+            supports_tools=bool(data.get("supports_tools", data.get("output", "text") == "text")),
             supports_thinking=bool(data.get("supports_thinking", False)),
             supports_vision=bool(data.get("supports_vision", any(
                 str(tag).lower() == "vision" for tag in (data.get("tags") or [])
@@ -93,6 +108,7 @@ class ModelSpec:
             cost_out=data.get("cost_out"),
             notes=str(data.get("notes", "")),
             enabled=bool(data.get("enabled", True)),
+            output=str(data.get("output", "text")).strip().lower(),
         )
 
 
@@ -181,8 +197,8 @@ def save_selected_id(model_id: str) -> None:
 def resolve_model(catalog: list[ModelSpec], term: str) -> ModelSpec:
     """Resolve a user-supplied selector to a catalog entry.
 
-    Accepts: 1-based index (``3``), exact id (``openai/gpt-4o``), the part
-    after the provider slash (``gpt-4o``), a unique id prefix, a unique name
+    Accepts: 1-based index (``3``), exact id (``qwen/qwen4-max``), the part
+    after the provider slash (``qwen4-max``), a unique id prefix, a unique name
     substring, or a tag. Raises ``ValueError`` with a helpful message.
     """
     term = (term or "").strip()

@@ -23,6 +23,9 @@ def visible(view, height=20):
 def test_default_and_classic(tmp_path):
     path = tmp_path / 'config.toml'
     args = SimpleNamespace(config=path)
+    assert not AppConfig().ui.fullscreen
+    assert not load_config(args).ui.fullscreen
+    path.write_text('[ui]\nfullscreen = true\n')
     assert load_config(args).ui.fullscreen
     path.write_text('[ui]\nfullscreen = false\n')
     assert not load_config(args).ui.fullscreen
