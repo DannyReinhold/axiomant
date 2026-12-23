@@ -181,6 +181,29 @@ def _generate(client, spec, prompt, key, deadline):
             yield from _chunks(download, 'GET', url, deadline)
 
 
+def preview_speech(spec, text: str) -> bytes:
+    """Short, explicit audition. Never write the sample to disk or history."""
+    if not spec.enabled or spec.output != 'speech':
+        raise ValueError('Choose a speech model')
+    if not isinstance(text, str) or not text.strip() or len(text) > 160:
+        raise ValueError('Preview text must be 1 to 160 characters')
+    key = spec.resolve_api_key()
+    if not key:
+        raise MediaError(f'Set {spec.api_key_env or "the catalog API key"} to use {spec.id}')
+    audio = bytearray()
+    try:
+        with httpx.Client(follow_redirects=False) as client:
+            for chunk in _generate(client, spec, text, key, time.monotonic() + 60):
+                audio.extend(chunk)
+                if len(audio) > 4 * 1024 * 1024:
+                    raise MediaError('Preview too large. Try a shorter sample.')
+    except httpx.HTTPError:
+        raise MediaError('Voice preview failed or timed out') from None
+    if not _signature('mp3', audio):
+        raise MediaError('Expected an MP3 preview')
+    return bytes(audio)
+
+
 def generate(cfg, spec, prompt: str) -> str:
     """Publish a complete file or nothing. Never retry a billable POST."""
     if not spec.enabled or spec.output not in FORMATS:

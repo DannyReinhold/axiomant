@@ -56,6 +56,15 @@ def _new_server(name, body):
         raise ValueError('Enter a literal URL or executable')
     http = body.get('transport') == 'http'
     pairs = _pairs(body.get('pairs', ''), http)
+    token = body.get('token', '').strip()
+    if http and token:
+        if any(k.lower() == 'authorization' for k in pairs):
+            raise ValueError('Use either the API key field or an Authorization header, not both')
+        # Keep padding characters and environment references intact in TOML.
+        token = re.sub(r'^(?:authorization\s*[:=]\s*)?bearer +', '', token, flags=re.I)
+        if not token or any(c.isspace() for c in token):
+            raise ValueError('Enter only the token, or use custom headers for other authentication')
+        pairs['Authorization'] = 'Bearer ' + token
     live_pairs = {k: _expand(v) for k, v in pairs.items()}
     if http:
         url = urlsplit(target)

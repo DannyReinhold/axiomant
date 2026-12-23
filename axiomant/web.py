@@ -8,17 +8,18 @@ import secrets
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from .agent import Agent
-from . import media
+from . import media, media_options, media_presets
 from .dispatcher import ReminderDispatcher
 from .web_controls import controls, manage, model_config, model_options
 from .web_commands import command
@@ -146,6 +147,7 @@ class Workspace:
         self.store = ChatStore(cfg.chat_dir)
         self.mcp = mcp
         self.lock = threading.Lock()
+        self.preview_lock = threading.Lock()
         self.turn = self.worker = None
         self.errors = {}
 
@@ -180,14 +182,31 @@ class Workspace:
         finally:
             client.close()
 
-    def launch(self, chat, prompt, reminder=None, *, model=None):
+    def preview(self, body):
+        with self.lock:
+            spec = next((m for m in self.cfg.catalog if m.id == body.get('model') and m.enabled), None)
+            if not spec or spec.output != 'speech':
+                raise ValueError('Choose a speech model')
+            spec = media_options.with_options(spec, body.get('options', {}))
+        if not self.preview_lock.acquire(blocking=False):
+            raise HTTPException(409, 'A preview is already being generated')
+        try:
+            return media.preview_speech(spec, body.get('text'))
+        finally:
+            self.preview_lock.release()
+
+    def launch(self, chat, prompt, reminder=None, *, model=None, options=None):
         cfg = self.turn_config(chat, model)
+        spec = media.generator(cfg)
+        if options is not None:
+            custom = media_options.with_options(spec, options)
+            if custom is not spec:
+                cfg = replace(cfg, selected=custom, catalog=[custom if m is spec else m for m in cfg.catalog])
         if not chat.revision:
             chat.model = cfg.llm.model
             self.store.save(chat)
         self.errors.pop(chat.id, None)
         self.turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
-        spec = media.generator(cfg)
         if spec:
             self.turn.status = "Generating " + spec.output
         self.worker = threading.Thread(target=self.run, args=(chat, prompt, self.turn, reminder, cfg))
@@ -198,7 +217,7 @@ class Workspace:
             raise
         return dict(id=chat.id)
 
-    def start(self, key, prompt, project='', model=None):
+    def start(self, key, prompt, project='', model=None, options=None):
         with self.lock:
             if self.turn:
                 raise HTTPException(409, "Another turn is running")
@@ -211,7 +230,7 @@ class Workspace:
                     self.store.db.project_directory(project)
                 chat = self.store.draft(self.cfg.llm.model)
                 chat.title, chat.project = prompt[:48], project
-            return self.launch(chat, prompt, model=model)
+            return self.launch(chat, prompt, model=model, options=options)
 
     def run(self, chat, prompt, turn, reminder, cfg):
         error = None
@@ -296,6 +315,8 @@ class Workspace:
             raise HTTPException(400)
         if 'op' in body:
             with self.lock:
+                if body["op"] == "presets":
+                    return media_presets.manage(self.store.db, self.cfg.catalog, body)
                 if body["op"] == "command":
                     return command(self, body)
                 if body["op"] == "mcp_status":
@@ -303,7 +324,7 @@ class Workspace:
                 return manage(self, body)
         if isinstance(body.get("prompt"), str) and body["prompt"].strip():
             return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""),
-                              model=body.get("model"))
+                              model=body.get("model"), options=body.get("options"))
         if isinstance(body.get("allow"), bool):
             with self.lock:
                 if not self.turn:
@@ -353,7 +374,12 @@ def create_app(workspace, token):
             except (ValueError, RecursionError):
                 raise HTTPException(400)
             try:
+                if isinstance(body, dict) and body.get('op') == 'voice_preview':
+                    audio = await run_in_threadpool(workspace.preview, body)
+                    return Response(audio, media_type='audio/mpeg', headers={'Cache-Control': 'no-store'})
                 result = await run_in_threadpool(workspace.action, body)
+            except media.MediaError as exc:
+                raise HTTPException(502, str(exc)) from exc
             except (ValueError, OverflowError) as exc:
                 raise HTTPException(400, str(exc)) from exc
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
