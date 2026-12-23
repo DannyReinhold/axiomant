@@ -530,3 +530,35 @@ def test_independent_parallel_approvals(workspace):
             assert browser.post('/api', json={'id':state['approval']['id'], 'allow':False}).is_success
             workspace.wait(key, 3)
             assert workspace.chat(key).messages[-1]['content'] == 'finished'
+
+
+def test_stop_is_scoped_to_one_turn(workspace):
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        a, b = [workspace.start('', text)['id'] for text in ('one', 'two')]
+        wait_until(lambda: all(workspace.state(k, '').get('approval') for k in (a, b)))
+        stop = dict(op='stop', id=a, turn=workspace.state(a, '')['turn'])
+        assert browser.post('/api', json=dict(stop, id=b)).status_code == 409
+        assert browser.post('/api', json=stop).is_success
+        workspace.wait(a, 2)
+        assert 'turn' not in workspace.state(a, '')
+        assert workspace.state(b, '')['approval']
+        workspace.start(a, 'next')
+        assert browser.post('/api', json=stop).status_code == 409
+        wait_until(lambda: workspace.state(a, '').get('approval'))
+
+
+def test_stop_preserves_partial_answer(workspace):
+    class Stream:
+        def stream_chat(self, messages, tools):
+            for _ in range(500):
+                yield 'content', 'partial '
+                time.sleep(.01)
+
+    workspace.client = Stream()
+    key = workspace.start('', 'hello')['id']
+    wait_until(lambda: workspace.state(key, '')['items'][-1]['role'] == 'assistant')
+    workspace.action(dict(op='stop', id=key, turn=workspace.state(key, '')['turn']))
+    workspace.wait(key, 2)
+    last = workspace.chat(key).messages[-1]
+    assert last['interrupted'] and last['content'].startswith('partial')
+    assert workspace.errors[key] == 'Stopped by user'

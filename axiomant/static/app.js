@@ -157,6 +157,9 @@ function select(next, scope = project) {
   $('edit').hidden = !next;
   $('shellAuto').hidden = $('mcpAuto').hidden = true;
   id = next;
+  activeTurn = null;
+  stopping = false;
+  updateSend();
   pendingModel = chatModel = '';
   picker.disabled = true;
   $('mediaOptions').hidden = true;
@@ -285,7 +288,8 @@ function render(data) {
     sidebar();
     $('title').textContent = chats.find(c => c.id === id)?.title || 'New chat';
   }
-  activeTurn = !!id && data.active === id;
+  activeTurn = data.turn || null;
+  stopping = !!data.stopping;
   updateSend();
   $('error').textContent = data.error || '';
   $('activity').hidden = !data.active;
@@ -390,7 +394,7 @@ $('compose').onsubmit = e => {
   const prompt = $('prompt').value.trim();
   if (!prompt || posting) return;
   if (prompt.startsWith('/') && !prompt.startsWith('//')) return runCommand(prompt);
-  if (!$('send').disabled && !picker.disabled) {
+  if (!activeTurn && !$('send').disabled && !picker.disabled) {
     post({id, prompt:prompt.startsWith('//') ? prompt.slice(1) : prompt, project, model:picker.value,
           options:settingsByChat.get(settingsKey(picker.value))});
   }
@@ -621,10 +625,20 @@ const commands = {
   clear:'Clear view without deleting history', quit:'Lock this browser tab'
 };
 const suggestions = $('suggestions'), composer = $('prompt');
-let activeTurn = false, highlighted = -1;
+let activeTurn = null, stopping = false, highlighted = -1;
 function updateSend() {
-  $('send').disabled = posting || (activeTurn && !/^\s*\/(?!\/)/.test(composer.value));
+  const send = $('send');
+  send.type = activeTurn ? 'button' : 'submit';
+  send.disabled = posting || stopping;
+  send.textContent = activeTurn ? '■' : '↑';
+  send.title = stopping ? 'Stopping…' : activeTurn ? 'Stop response' : 'Send message';
+  send.setAttribute('aria-label', send.title);
 }
+$('send').onclick = event => {
+  if (!activeTurn) return;
+  event.preventDefault();
+  post({op:'stop', id, turn:activeTurn});
+};
 function fillCommand(name) {
   composer.value = '/' + name + ' ';
   suggestions.hidden = true;

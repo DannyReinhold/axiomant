@@ -1,6 +1,8 @@
 """Dedicated text-to-media requests and private, opaque file references."""
 from __future__ import annotations
 
+from . import cancellation
+
 import base64
 import json
 import os
@@ -55,6 +57,7 @@ def _signature(ext, data):
 
 
 def _chunks(client, method, url, deadline, **kwargs):
+    cancellation.check()
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise MediaError('Media generation timed out')
@@ -63,6 +66,7 @@ def _chunks(client, method, url, deadline, **kwargs):
             raise MediaError(f'Media provider returned HTTP {response.status_code}. Check model access, quota and input.')
         size = 0
         for chunk in response.iter_bytes(65536):
+            cancellation.check()
             if time.monotonic() >= deadline:
                 raise MediaError('Media generation timed out')
             size += len(chunk)
@@ -116,7 +120,7 @@ def _router_video(client, base, body, auth, deadline):
     job = json.loads(b''.join(_chunks(client, 'POST', endpoint, deadline, headers=auth, json=body)))
     status = job
     while status['status'] in ('pending', 'queued', 'in_progress', 'processing'):
-        time.sleep(min(5, max(0, deadline - time.monotonic())))
+        cancellation.sleep(min(5, max(0, deadline - time.monotonic())))
         status = json.loads(b''.join(fetch(job['polling_url'])))
     if status['status'] != 'completed':
         raise MediaError('OpenRouter video generation did not succeed')
@@ -163,7 +167,7 @@ def _generate(client, spec, prompt, key, deadline):
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,160}', job):
             raise MediaError('Invalid video job identifier')
         while True:
-            time.sleep(min(3, max(0, deadline - time.monotonic())))
+            cancellation.sleep(min(3, max(0, deadline - time.monotonic())))
             progress = json.loads(b''.join(_chunks(client, 'GET', base + '/videos/' + job,
                                                   deadline, headers=auth)))
             if progress['status'] != 'pending':
@@ -230,6 +234,7 @@ def generate(cfg, spec, prompt: str) -> str:
             if not _signature(ext, header):
                 raise MediaError('Media provider returned an unexpected file format')
         name = f'{uuid.uuid4().hex}.{ext}'
+        cancellation.check()
         os.replace(tmp, directory / name)
         return name
     except httpx.HTTPError:

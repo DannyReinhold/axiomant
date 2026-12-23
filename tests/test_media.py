@@ -367,3 +367,24 @@ def test_web_text_finishes_while_video_is_running(cfg, monkeypatch):
             release.set()
         ws.wait(video, 3)
         assert ws.chat(video).messages[-1]['media'].endswith('.mp4')
+
+
+def test_stop_video_during_polling(cfg, monkeypatch):
+    from threading import Event
+
+    started = Event()
+    def handler(request):
+        started.set()
+        return httpx.Response(200, json={'request_id':'job'})
+
+    mock_http(monkeypatch, handler)
+    ws = Workspace(cfg, None)
+    try:
+        key = ws.start('', 'movie', model='grok-imagine-video-1.5')['id']
+        assert started.wait(3)
+        ws.action(dict(op='stop', id=key, turn=ws.state(key, '')['turn']))
+        ws.wait(key, 2)
+        assert ws.errors[key] == 'Stopped by user'
+        assert not list(cfg.files_dir.iterdir())
+    finally:
+        ws.close()

@@ -1,6 +1,8 @@
 """Single-owner web adapter. The worker outlives individual HTTP connections."""
 from __future__ import annotations
 
+from . import cancellation
+
 import json
 import logging
 import os
@@ -69,27 +71,33 @@ class LiveTurn:
         self.condition = threading.Condition()
         self.pending = None
         self.answer = None
-        self.stopping = False
+        self.cancel = threading.Event()
         self.status = "Working"
         self.version = 0
 
+    def stop(self):
+        with self.condition:
+            self.cancel.set()
+            self.condition.notify_all()
+
     def confirm(self, label, *, kind=None, db=None):
         with self.condition:
-            if self.stopping:
-                return "no"
+            if self.cancel.is_set():
+                raise cancellation.Stopped
             if db and db.web_tool_policy(kind, self.chat_id)['automatic']:
                 return "yes"
             self.pending = dict(id=secrets.token_hex(16), label=label, kind=kind, canTrustChat=db is not None)
             self.answer = None
             self.version += 1
-            self.condition.wait_for(lambda: self.answer or self.stopping, timeout=120)
+            self.condition.wait_for(lambda: self.answer or self.cancel.is_set(), timeout=120)
             self.pending = None
             self.version += 1
+            cancellation.check()
             return self.answer or "no"
 
     def decide(self, key, allow, *, remember_db=None):
         with self.condition:
-            if not self.pending or self.pending["id"] != key or self.answer:
+            if self.cancel.is_set() or not self.pending or self.pending["id"] != key or self.answer:
                 raise HTTPException(409, "Approval expired or already answered")
             if remember_db is not None:
                 if not allow or not self.pending['canTrustChat']:
@@ -256,7 +264,9 @@ class Workspace:
 
     def run(self, chat, prompt, turn, reminder, cfg):
         error = None
+        token = cancellation.current.set(turn.cancel)
         try:
+            cancellation.check()
             with self.client_for(cfg) as client:
                 agent = Agent(cfg, self.store, client, mcp=self.mcp, confirm_fn=turn.confirm,
                               detailed_review=True, reminder_store=self.dispatcher.store)
@@ -266,12 +276,15 @@ class Workspace:
                     agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
                 agent.chat = chat
                 agent.run(prompt, turn)
+        except cancellation.Stopped:
+            error = "Stopped by user"
         except media.MediaError as exc:
             error = str(exc)
         except Exception as exc:
             logging.exception("Web turn failed")
             error = f"{type(exc).__name__}: turn failed. Check the server log."
         finally:
+            cancellation.current.reset(token)
             if reminder:
                 try:
                     self.dispatcher.store.complete(reminder, error=error or '', session_id=chat.id)
@@ -281,7 +294,8 @@ class Workspace:
                 if error:
                     self.errors[chat.id] = error
                 try:
-                    self.notify(turn, reminder, error)
+                    if reminder or not turn.cancel.is_set():
+                        self.notify(turn, reminder, error)
                 except Exception:
                     logging.exception("Failed to record web notification for %s", chat.id)
                 del self.turns[chat.id]
@@ -310,9 +324,7 @@ class Workspace:
             self.closing = True
             turns = list(self.turns.values())
             for turn in turns:
-                with turn.condition:
-                    turn.stopping = True
-                    turn.condition.notify_all()
+                turn.stop()
         for turn in turns:
             turn.worker.join()
         if self.mcp:
@@ -346,7 +358,10 @@ class Workspace:
             if turn:
                 with turn.condition:
                     version = turn.prefix + str(turn.version)
-                    data.update(version=version, status=turn.status, approval=turn.pending, chatModel=turn.model)
+                    stopping = turn.cancel.is_set()
+                    data.update(version=version, turn=turn.prefix, stopping=stopping,
+                                status='Stopping' if stopping else turn.status,
+                                approval=None if stopping else turn.pending, chatModel=turn.model)
                     if known != version:
                         # A reconnect needs history; subsequent polls only need the live tail.
                         offset = turn.offset if (known or "").startswith(turn.prefix) else 0
@@ -370,6 +385,12 @@ class Workspace:
             raise HTTPException(400)
         if 'op' in body:
             with self.lock:
+                if body['op'] == 'stop':
+                    turn = self.turns.get(body.get('id'))
+                    if not turn or turn.prefix != body.get('turn'):
+                        raise HTTPException(409, 'This turn has ended')
+                    turn.stop()
+                    return {}
                 if body["op"] in ("read", "dismiss"):
                     # A delayed acknowledgement must never clear a newer turn.
                     query = ("DELETE FROM web_unread WHERE chat_id=? AND turn=?" if body["op"] == "read"

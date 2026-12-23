@@ -9,6 +9,8 @@ accepted as an alias).
 
 from __future__ import annotations
 
+from . import cancellation
+
 import ctypes
 import os
 import subprocess
@@ -222,6 +224,7 @@ def _terminate_process(proc: subprocess.Popen, windows: bool, job=None) -> None:
 
 def _spawn(argv: list[str], *, timeout: float, cwd: str | None, max_output_chars: int):
     """Run argv while continuously draining and bounding stdout/stderr."""
+    cancellation.check()
     windows = os.name == "nt"
     kwargs: dict[str, Any] = {"cwd": cwd or None,
                               "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
@@ -272,7 +275,16 @@ def _spawn(argv: list[str], *, timeout: float, cwd: str | None, max_output_chars
         thread.start()
     timed_out = False
     try:
-        code = proc.wait(timeout=max(0.001, timeout))
+        deadline = time.monotonic() + max(0.001, timeout)
+        while True:
+            cancellation.check()
+            remaining = max(0.001, deadline - time.monotonic())
+            try:
+                code = proc.wait(timeout=min(0.2, remaining) if cancellation.current.get() else remaining)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    raise
     except subprocess.TimeoutExpired:
         timed_out = True
         _terminate_process(proc, windows, job)
@@ -283,7 +295,7 @@ def _spawn(argv: list[str], *, timeout: float, cwd: str | None, max_output_chars
             proc.kill()
             proc.wait()
     except KeyboardInterrupt:
-        _terminate_process(proc, windows)
+        _terminate_process(proc, windows, job)
         proc.wait()
         raise
     finally:

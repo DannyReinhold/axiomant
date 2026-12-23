@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import cancellation
+
 import datetime
 import json
 import os
@@ -191,6 +193,7 @@ class Agent:
         self._renderer = renderer
         self._always_approve = False
         try:
+            cancellation.check()
             self._run_turn(user_text)
         finally:
             if self.store is not None and self.chat is not None:
@@ -281,7 +284,9 @@ class Agent:
             t_stream = stats["t0"]
             n_chars = 0
             try:
+                cancellation.check()
                 for kind, payload in self.client.stream_chat(api_messages, tools or None):
+                    cancellation.check()
                     if kind == "ttft":
                         stats["ttft"] = payload
                         renderer.set_stats(stats)
@@ -318,6 +323,7 @@ class Agent:
                         tool_calls = payload
                     elif kind == "done":
                         finish_reason = payload
+                cancellation.check()
             except KeyboardInterrupt:
                 self._save_partial(chat, thinking_parts, text_parts)
                 raise
@@ -420,10 +426,11 @@ class Agent:
             # assistant tool-call message plus its tool results.
             since_request: list[dict] = [assistant_message]
             t_tools0 = time.monotonic()
-            for call in tool_calls:
+            for index, call in enumerate(tool_calls):
                 name = call["function"]["name"]
                 raw_args = call["function"].get("arguments") or "{}"
                 try:
+                    cancellation.check()
                     result_text, result, ok = self._execute_tool(name, raw_args)
                 except KeyboardInterrupt:
                     result_text = "ERROR: tool execution was interrupted."
@@ -451,6 +458,11 @@ class Agent:
                 t_tools0 = time.monotonic()
                 renderer.set_stats(stats)
                 if interrupted:
+                    # Every tool call needs a matching result before a follow-up.
+                    for skipped in tool_calls[index + 1:]:
+                        chat.messages.append(dict(role='tool', tool_call_id=skipped['id'],
+                                                  content='Not executed: turn interrupted.', tool_ok=False))
+                    cancellation.check()
                     raise KeyboardInterrupt
 
             if self._pending_images:

@@ -21,6 +21,7 @@ translated into a small event stream:
 """
 
 from __future__ import annotations
+from . import cancellation
 
 import json
 import os
@@ -338,6 +339,7 @@ class LLMClient:
         first_token = False
         try:
             for chunk in stream:
+                cancellation.check()
                 u = getattr(chunk, "usage", None)
                 if u is not None:
                     usage = {
@@ -404,7 +406,7 @@ class LLMClient:
                         acc["function"]["arguments"] += arguments
                         t_last = time.monotonic()
                         yield ("tool_delta", arguments)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, GeneratorExit):
             try:
                 stream.close()
             except Exception:
