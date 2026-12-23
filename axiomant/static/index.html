@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#101719">
+  <title>Axiomant</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <dialog id="gate">
+    <form id="login">
+      <div class="brand"><b>Λ</b>Axiomant</div>
+      <h1>Private workspace</h1>
+      <label for="token">Server access token</label>
+      <input type="password" id="token" autocomplete="current-password" required autofocus>
+      <button class="accent">Connect →</button>
+      <small id="loginError" role="alert">Your token stays in this tab's memory.</small>
+    </form>
+  </dialog>
+  <dialog id="panel" aria-labelledby="panelTitle">
+    <div class="bar"><h2 id="panelTitle"></h2><button id="closePanel" aria-label="Close">&times;</button></div>
+    <div id="feedback" role="status"></div>
+    <div id="fields"></div>
+  </dialog>
+  <button id="shade" aria-label="Close chats"></button>
+  <aside>
+    <div class="brand"><b>Λ</b>Axiomant</div>
+    <button id="new" class="accent">＋ &nbsp; New chat</button>
+    <select id="project" aria-label="Current project"></select>
+    <input type="search" placeholder="Find a chat" aria-label="Find a chat" id="search">
+    <small>RECENT CHATS</small>
+    <nav id="chats"></nav>
+    <div id="actions">
+      <button id="reminders">Reminders</button><button id="projects">Projects</button>
+      <button id="settings">Settings</button><button id="lock">Lock</button>
+    </div>
+  </aside>
+  <main>
+    <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" title="Switch model"></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
+    <section id="scroll">
+      <div id="welcome"><b>Λ</b><h1>What are we working on?</h1><p>Start a conversation or pick up a recent chat.</p></div>
+      <div id="messages"></div>
+    </section>
+    <footer>
+      <div id="error" role="alert"></div>
+      <button id="activity" hidden></button>
+      <section id="review" hidden>
+        <strong>Allow this action on the server?</strong>
+        <pre id="command"></pre>
+        <button id="deny">Decline</button> <button id="allow" class="accent">Allow once</button>
+      </section>
+      <form id="compose">
+        <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
+        <button id="send" class="accent" aria-label="Send message">↑</button>
+      </form>
+    </footer>
+  </main>
+</body>
+</html>

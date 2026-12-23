@@ -29,7 +29,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from .rendering import TurnRenderer, status_line
+from .rendering import TurnRenderer, status_line, tool_panel
 
 
 @dataclass
@@ -162,6 +162,7 @@ class ScreenRenderer(TurnRenderer):
         self.console.invalidate()
 
     def tool_done(self, panel, ok=True):
+        panel = tool_panel(panel, ok)
         label = self._running or str(panel.title or "tool")
         self.console.section(("OK  " if ok else "Failed  ") + label, panel,
                              ok and self.cfg.ui.fold_tools)

@@ -10,8 +10,8 @@ import threading
 import time
 from typing import Any, Callable
 
-from rich.panel import Panel
-from rich.text import Text
+from .events import ToolResult, TurnSink
+
 
 from .config import AppConfig
 from .compaction import compact_history, estimate_tokens, is_context_overflow, should_compact
@@ -102,12 +102,14 @@ class Agent:
         mcp=None,
         confirm_fn: Callable[[str], str] | None = None,
         reminder_store=None,
+        detailed_review: bool = False,
     ):
         self.cfg = cfg
         self.store = store
         self.client = client
         self.mcp = mcp
         self.confirm_fn = confirm_fn
+        self.detailed_review = detailed_review
         self.reminder_store = reminder_store
         self.db = getattr(store, "db", None)
         self.chat: Chat | None = None
@@ -158,32 +160,35 @@ class Agent:
 
     # ------------------------------------------------------------------- run
 
-    def run(self, user_text: str, renderer) -> None:
+    def run(self, user_text: str, renderer: TurnSink) -> None:
         if self.chat is None:
             raise RuntimeError("no chat set on agent")
         chat = self.chat
         # Serialize turns for every caller, not just the interactive UI.
         with self._turn_lock:
-            lock_path = None
-            if self.store is not None:
-                lock_path = self.store.dir / "locks" / f"{chat.id}.turn.lock"
-            if lock_path is None:
-                self._run_locked(user_text, renderer)
-            else:
-                with file_lock(lock_path):
-                    latest = self.store.get(chat.id)
-                    if latest is not None:
-                        self.chat = latest
+            # A reminder can wait behind a terminal turn longer than its lease.
+            self._start_reminder_lease()
+            try:
+                lock_path = None
+                if self.store is not None:
+                    lock_path = self.store.dir / "locks" / f"{chat.id}.turn.lock"
+                if lock_path is None:
                     self._run_locked(user_text, renderer)
+                else:
+                    with file_lock(lock_path):
+                        latest = self.store.get(chat.id)
+                        if latest is not None:
+                            self.chat = latest
+                        self._run_locked(user_text, renderer)
+            finally:
+                self._stop_reminder_lease()
 
-    def _run_locked(self, user_text: str, renderer) -> None:
+    def _run_locked(self, user_text: str, renderer: TurnSink) -> None:
         self._renderer = renderer
         self._always_approve = False
-        self._start_reminder_lease()
         try:
             self._run_turn(user_text)
         finally:
-            self._stop_reminder_lease()
             if self.store is not None and self.chat is not None:
                 self.store.save(self.chat)
             self._renderer = None
@@ -195,9 +200,9 @@ class Agent:
         if owner is None:
             return
         reminder, store = owner
-        self._reminder_lease_stop = threading.Event()
+        stop = self._reminder_lease_stop = threading.Event()
         def renew() -> None:
-            while not self._reminder_lease_stop.wait(max(1.0, store.lease_seconds / 3)):
+            while not stop.wait(max(1.0, store.lease_seconds / 3)):
                 if not store.renew(reminder):
                     return
         threading.Thread(target=renew, name="axiomant-reminder-lease", daemon=True).start()
@@ -404,15 +409,15 @@ class Agent:
                 name = call["function"]["name"]
                 raw_args = call["function"].get("arguments") or "{}"
                 try:
-                    result_text, panel, ok = self._execute_tool(name, raw_args)
+                    result_text, result, ok = self._execute_tool(name, raw_args)
                 except KeyboardInterrupt:
                     result_text = "ERROR: tool execution was interrupted."
-                    panel = Panel(Text(result_text, style="red"), title=f"[x] {name}", border_style="red")
+                    result = ToolResult(name, result_text)
                     ok = False
                     interrupted = True
                 except Exception as exc:
                     result_text = f"ERROR: {type(exc).__name__}: {exc}"
-                    panel = Panel(Text(result_text, style="red"), title=f"[x] {name}", border_style="red")
+                    result = ToolResult(name, result_text)
                     ok = False
                     interrupted = False
                 else:
@@ -422,7 +427,7 @@ class Agent:
                 chat.messages.append({**tool_message, "tool_ok": ok})
                 api_messages.append(tool_message)
                 since_request.append(tool_message)
-                renderer.tool_done(panel, ok=ok)
+                renderer.tool_done(result, ok=ok)
                 self.store.save(chat)
                 renderer.checkpoint()
                 # waiting on tools is not generation: keep it out of tok/s
@@ -511,19 +516,16 @@ class Agent:
         return decision == "yes"
 
     @staticmethod
-    def _declined_tool(name: str, detail: str) -> tuple[str, Panel, bool]:
+    def _declined_tool(name: str, detail: str) -> tuple[str, ToolResult, bool]:
         text = "User declined this tool call. Do not retry without asking the user."
-        body = Text.assemble((detail + "\n\n", "bold yellow"),
-                             ("not executed - user declined", "dim"))
-        return text, Panel(body, title=f"[>] {name} (declined)",
-                           border_style="yellow", title_align="left"), False
+        return text, ToolResult(name, "not executed - user declined", detail, kind="declined"), False
 
     @staticmethod
-    def _argument_error(name: str, exc: Exception) -> tuple[str, Panel, bool]:
+    def _argument_error(name: str, exc: Exception) -> tuple[str, ToolResult, bool]:
         text = f"ERROR: invalid arguments: {exc}"
-        return text, Panel(Text(text, style="red"), title=name, border_style="red"), False
+        return text, ToolResult(name, text), False
 
-    def _execute_tool(self, name: str, raw_args: str) -> tuple[str, Panel, bool]:
+    def _execute_tool(self, name: str, raw_args: str) -> tuple[str, ToolResult, bool]:
         renderer = self._renderer
         assert renderer is not None
 
@@ -533,9 +535,7 @@ class Agent:
             if not self.cfg.shell.enabled:
                 return (
                     f"ERROR: the {shell_name} tool is disabled in the configuration.",
-                    Panel(Text(f"{shell_name} tool disabled", style="red"),
-                          title=f"[x] {shell_name}", border_style="red",
-                          title_align="left"),
+                    ToolResult(name, f"{shell_name} tool disabled"),
                     False,
                 )
             try:
@@ -543,26 +543,22 @@ class Agent:
                 if not isinstance(args, dict):
                     raise ValueError("arguments must be a JSON object")
             except (json.JSONDecodeError, ValueError) as exc:
-                body = Text.assemble(("invalid arguments:\n", "red"), (raw_args, "dim"))
                 return (
                     f"ERROR: invalid arguments: {exc}",
-                    Panel(body, title=f"[x] {shell_name}", border_style="red",
-                          title_align="left"),
+                    ToolResult(name, "invalid arguments:\n" + raw_args),
                     False,
                 )
             command = str(args.get("command", "")).strip()
             if not command:
                 return (
                     "ERROR: no command provided.",
-                    Panel(Text("(empty command)", style="red"), title=f"[x] {shell_name}",
-                          border_style="red", title_align="left"),
+                    ToolResult(name, "(empty command)"),
                     False,
                 )
             try:
                 timeout = float(args.get("timeout") or self.cfg.shell.timeout)
             except (TypeError, ValueError):
                 timeout = self.cfg.shell.timeout
-
             project = self.chat.project if self.chat else ""
             try:
                 cwd = self.db.project_directory(project) if project else self.cfg.shell.working_dir or None
@@ -578,49 +574,37 @@ class Agent:
                 cwd=cwd,
             )
             ok = bool(result.get("ok"))
-            if result.get("error"):
-                body = Text(result["error"], style="red")
-            else:
-                body = Text.assemble(
-                    (f"$ {command}\n\n", "bold yellow"),
-                    (result.get("stdout") or "", ""),
-                    (result.get("stderr") or "", "red"),
-                )
-            title = f"[ok] {shell_name}" if ok else f"[x] {shell_name}"
-            border = "green" if ok else "red"
-            return (
-                shell_tool.format_for_model(result),
-                Panel(body, title=title, border_style=border, title_align="left"),
-                ok,
-            )
+            report = ToolResult(name, result.get("error") or result.get("stdout") or "",
+                                "$ " + command, result.get("stderr") or "", "shell")
+            return shell_tool.format_for_model(result), report, ok
 
         # -- screenshot tool ---------------------------------------------------
         if name == screenshot_tool.TOOL_NAME:
             if not getattr(self.cfg.llm, "supports_vision", False):
                 return (
                     "ERROR: the current model does not support images. Set llm.supports_vision=true or switch to a vision-capable model.",
-                    Panel(Text("screenshot requires vision support", style="red"), title="[x] read_screenshot", border_style="red"),
+                    ToolResult(name, "screenshot requires vision support"),
                     False,
                 )
             try:
                 args = json.loads(raw_args) if raw_args.strip() else {}
                 if not isinstance(args, dict) or set(args) != {"path"} or not isinstance(args.get("path"), str):
                     raise ValueError("expected exactly one string argument: path")
+                if self.detailed_review and not self._approve_tool(f"{name}: {raw_args}"):
+                    return self._declined_tool(name, raw_args)
                 image = screenshot_tool.load_screenshot(args["path"])
             except (json.JSONDecodeError, ValueError) as exc:
                 return self._argument_error(name, exc)
             self._pending_images.append(image)
             text = f"Screenshot loaded: {image['image_path']}"
-            return text, Panel(Text(text), title="[ok] read_screenshot", border_style="green"), True
+            return text, ToolResult(name, text), True
 
         # -- reminder tools ----------------------------------------------------
         if name in reminders.REMINDER_TOOL_NAMES:
             if self.reminder_store is None or not self.cfg.reminders.enabled:
                 return (
                     "ERROR: the reminder tools are disabled in the configuration.",
-                    Panel(Text("reminder tools disabled", style="red"),
-                          title=f"[x] {name}", border_style="red",
-                          title_align="left"),
+                    ToolResult(name, "reminder tools disabled"),
                     False,
                 )
             try:
@@ -629,18 +613,12 @@ class Agent:
                     raise ValueError("arguments must be a JSON object")
             except (json.JSONDecodeError, ValueError) as exc:
                 return self._argument_error(name, exc)
-            if not self._approve_tool(name):
+            label = f"{name}: {raw_args}" if self.detailed_review else name
+            if not self._approve_tool(label):
                 return self._declined_tool(name, raw_args)
             renderer.tool_start(f"reminder: {name}")
             text, ok = reminders.execute_reminder_tool(name, args, self.reminder_store)
-            title = f"[ok] {name}" if ok else f"[x] {name}"
-            border = "green" if ok else "red"
-            body = Text.assemble(
-                (f"{name} {raw_args}\n\n", "bold cyan"),
-                (text, ""),
-            )
-            return text, Panel(body, title=title, border_style=border,
-                               title_align="left"), ok
+            return text, ToolResult(name, text, f"{name} {raw_args}", kind="reminder"), ok
 
         # -- durable memory and automatic topic classification -----------------
         memory_names = {"list_memory", "get_memory", "remember", "forget_memory"}
@@ -657,8 +635,7 @@ class Agent:
             text, ok = context_tools.execute_memory_tool(
                 name, args, self.db, chat_id=self.chat.id if self.chat else "",
                 project=self.chat.project if self.chat else "")
-            return text, Panel(Text(text), title=f"[{'ok' if ok else 'x'}] memory",
-                               border_style="green" if ok else "red"), ok
+            return text, ToolResult("memory", text), ok
 
         if name == "set_chat_topic" and self.db is not None and self.cfg.topics_enabled:
             try:
@@ -687,8 +664,7 @@ class Agent:
                         renderer.notice(f"topic: {self.chat.topic}")
             except (json.JSONDecodeError, ValueError) as exc:
                 text, ok = f"ERROR: {exc}", False
-            return text, Panel(Text(text), title=f"[{'ok' if ok else 'x'}] topic",
-                               border_style="green" if ok else "red"), ok
+            return text, ToolResult("topic", text), ok
 
         # -- MCP tools -----------------------------------------------------------
         if self.mcp is not None and name in self.mcp.tool_map:
@@ -702,7 +678,10 @@ class Agent:
             error = self.mcp.validate_arguments(name, args)
             if error:
                 return self._argument_error(name, ValueError(error))
-            if not self._approve_tool(f"{server_name}.{tool_name}"):
+            label = f"{server_name}.{tool_name}"
+            if self.detailed_review:
+                label += ": " + raw_args
+            if not self._approve_tool(label):
                 return self._declined_tool(name, raw_args)
             renderer.tool_start(f"mcp: {server_name}.{tool_name}")
             output = self.mcp.call(name, args)
@@ -711,23 +690,12 @@ class Agent:
                 pretty_args = json.dumps(args, ensure_ascii=False)
             except Exception:
                 pretty_args = raw_args
-            body = Text.assemble(
-                (f"{server_name}.{tool_name} {pretty_args}\n\n", "bold magenta"),
-                (output, ""),
-            )
-            title = f"🔌 {name}" if ok else f"❌ {name}"
-            border = "magenta" if ok else "red"
-            return output, Panel(body, title=title, border_style=border, title_align="left"), ok
+            detail = f"{server_name}.{tool_name} {pretty_args}"
+            return output, ToolResult(name, output, detail, kind="mcp"), ok
 
         # -- unknown ------------------------------------------------------------------
         available = shell_tool.tool_name(self.cfg.shell.shell) if self.cfg.shell.enabled else ""
         if self.mcp:
             available = (available + ", " if available else "") + "mcp tools"
         message = f"ERROR: unknown tool {name!r}. Available: {available or 'none'}."
-        panel = Panel(
-            Text(f"unknown tool: {name}", style="red"),
-            title=f"❌ {name}",
-            border_style="red",
-            title_align="left",
-        )
-        return message, panel, False
+        return message, ToolResult(name, f"unknown tool: {name}"), False

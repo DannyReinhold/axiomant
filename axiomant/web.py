@@ -1,0 +1,345 @@
+"""Single-owner web adapter. The worker outlives individual HTTP connections."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import secrets
+import threading
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from pathlib import Path
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import Route
+
+from .agent import Agent
+from .dispatcher import ReminderDispatcher
+from .web_controls import controls, manage
+from .web_markdown import markdown_nodes
+from .events import ToolResult
+from .llm import LLMClient
+from .mcp_manager import MCPManager
+from .screenshot_tool import content_to_text
+from .storage import ChatStore
+
+STATIC = Path(__file__).with_name("static")
+
+
+def transcript(chat, thinking):
+    items = []
+    calls = {}
+    for msg in chat.messages:
+        role = msg.get("role")
+        if role not in ("user", "assistant", "tool"):
+            continue
+        for call in msg.get("tool_calls") or []:
+            fn = call["function"]
+            calls[call["id"]] = f"{fn['name']} {fn.get('arguments') or ''}"
+        if thinking and msg.get("thinking"):
+            items.append(dict(role="thinking", text=msg["thinking"]))
+        text = content_to_text(msg.get("content"))
+        if role == "tool":
+            items.append(dict(role=role, text=text, label=calls.get(msg.get("tool_call_id"), "Tool"),
+                              ok=msg.get("tool_ok", True)))
+        elif text:
+            items.append(dict(role=role, text=text))
+    return items
+
+
+class LiveTurn:
+    def __init__(self, chat, prompt, thinking):
+        self.chat_id = chat.id
+        self.items = transcript(chat, thinking) + [dict(role="user", text=prompt)]
+        self.offset = len(self.items) - 1
+        self.prefix = secrets.token_hex(8) + ":"
+        self.show_thinking = thinking
+        self.condition = threading.Condition()
+        self.pending = None
+        self.answer = None
+        self.stopping = False
+        self.status = "Working"
+        self.version = 0
+
+    def confirm(self, label):
+        with self.condition:
+            if self.stopping:
+                return "no"
+            self.pending = dict(id=secrets.token_hex(16), label=label)
+            self.answer = None
+            self.version += 1
+            self.condition.wait_for(lambda: self.answer or self.stopping, timeout=120)
+            self.pending = None
+            self.version += 1
+            return self.answer or "no"
+
+    def decide(self, key, allow):
+        with self.condition:
+            if not self.pending or self.pending["id"] != key or self.answer:
+                raise HTTPException(409, "Approval expired or already answered")
+            self.answer = "yes" if allow else "no"
+            self.condition.notify_all()
+
+    def _add(self, role, text, **extra):
+        with self.condition:
+            self.items.append(dict(role=role, text=text, **extra))
+            self.version += 1
+
+    def content(self, delta):
+        with self.condition:
+            if self.items[-1]["role"] != "assistant":
+                self._add("assistant", "")
+            self.items[-1]["text"] += delta
+            self.version += 1
+
+    def thinking(self, text):
+        if self.show_thinking:
+            with self.condition:
+                if self.items[-1]["role"] != "thinking":
+                    self._add("thinking", "")
+                self.items[-1]["text"] = text
+                self.version += 1
+
+    def notice(self, text):
+        self._add("notice", text)
+
+    def tool_start(self, label):
+        with self.condition:
+            self.status = label
+            self.version += 1
+
+    def tool_done(self, result: ToolResult, ok=True):
+        self._add("tool", result.output + result.stderr, label=result.detail or result.name, ok=ok)
+        self.tool_start("Working")
+
+    def checkpoint(self):
+        pass
+
+    def set_stats(self, stats):
+        pass
+
+
+class Workspace:
+    def __init__(self, cfg, client, mcp=None):
+        self.cfg = deepcopy(cfg)
+        self.cfg.shell.confirm = True
+        self.dispatcher = ReminderDispatcher(cfg.reminders_dir, cfg.reminders.poll_interval, self.dispatch)
+        if not self.cfg.llm.system_prompt.strip():
+            self.cfg.llm.system_prompt = (
+                "You are Axiomant, a coding and general assistant accessed via a browser. "
+                "Tools run on the server, not the browser device. Use available tools for "
+                "server tasks, not guesses. Commands must be non-interactive. Be concise."
+            )
+        self.client = client
+        self.store = ChatStore(cfg.chat_dir)
+        self.mcp = mcp
+        self.lock = threading.Lock()
+        self.turn = self.worker = None
+        self.errors = {}
+
+    def chat(self, key):
+        chat = self.store.db.get_chat(key)
+        if chat is None:
+            raise HTTPException(404, "Chat not found")
+        return chat
+
+    def dispatch(self):
+        with self.lock:
+            if not self.turn and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
+                self.dispatcher.dispatch_one(self.store, self.cfg.llm.model, self.launch)
+
+    def launch(self, chat, prompt, reminder=None):
+        self.errors.pop(chat.id, None)
+        self.turn = LiveTurn(chat, prompt, self.cfg.ui.show_thinking)
+        self.worker = threading.Thread(target=self.run, args=(chat, prompt, self.turn, reminder))
+        try:
+            self.worker.start()
+        except Exception:
+            self.turn = self.worker = None
+            raise
+        return dict(id=chat.id)
+
+    def start(self, key, prompt, project=''):
+        with self.lock:
+            if self.turn:
+                raise HTTPException(409, "Another turn is running")
+            if key:
+                chat = self.chat(key)
+            else:
+                if not isinstance(project, str):
+                    raise HTTPException(400)
+                if project:
+                    self.store.db.project_directory(project)
+                chat = self.store.draft(self.cfg.llm.model)
+                chat.title, chat.project = prompt[:48], project
+                self.store.save(chat)
+            return self.launch(chat, prompt)
+
+    def run(self, chat, prompt, turn, reminder):
+        error = None
+        try:
+            agent = Agent(self.cfg, self.store, self.client, mcp=self.mcp, confirm_fn=turn.confirm,
+                          detailed_review=True, reminder_store=self.dispatcher.store)
+            if reminder:
+                agent.reminder_lease = (reminder, self.dispatcher.store)
+            agent.chat = chat
+            agent.run(prompt, turn)
+        except Exception as exc:
+            logging.exception("Web turn failed")
+            error = f"{type(exc).__name__}: turn failed. Check the server log."
+        finally:
+            if reminder:
+                try:
+                    self.dispatcher.store.complete(reminder, error=error or '', session_id=chat.id)
+                except Exception:
+                    logging.exception("Failed to finalize reminder %s", reminder.id)
+            with self.lock:
+                if error:
+                    self.errors[chat.id] = error
+                self.turn = None
+                self.dispatcher.wake.set()
+
+    def close(self):
+        self.dispatcher.stop()
+        with self.lock:
+            turn = self.turn
+            if turn:
+                with turn.condition:
+                    turn.stopping = True
+                    turn.condition.notify_all()
+        if self.worker:
+            self.worker.join()
+
+    def controls(self):
+        with self.lock:
+            return controls(self)
+
+    def state(self, key, known):
+        with self.lock:
+            rows = self.store.db.read("SELECT id,title,revision,project FROM chats ORDER BY updated_at DESC,id")
+            turn = self.turn
+            ui = self.cfg.ui
+            data = dict(model=self.cfg.llm.model, projects=self.store.db.projects(),
+                        foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=[dict(r) for r in rows],
+                        active=turn.chat_id if turn else None, error=self.errors.get(key))
+            if turn and key == turn.chat_id:
+                with turn.condition:
+                    version = turn.prefix + str(turn.version)
+                    data.update(version=version, status=turn.status, approval=turn.pending)
+                    if known != version:
+                        # A reconnect needs history; subsequent polls only need the live tail.
+                        offset = turn.offset if (known or "").startswith(turn.prefix) else 0
+                        data["offset"] = offset
+                        data["items"] = [item.copy() for item in turn.items[offset:]]
+            elif key:
+                version = next((str(r["revision"]) for r in rows if r["id"] == key), None)
+                if version:
+                    version += f":{ui.markdown}:{ui.show_thinking}:{ui.fold_thinking}:{ui.fold_tools}"
+                data.update(version=version)
+                if version is None or known != version:
+                    data["items"] = transcript(self.chat(key), self.cfg.ui.show_thinking)
+        if ui.markdown:
+            for item in data.get('items', []):
+                if item['role'] == 'assistant':
+                    item['nodes'] = markdown_nodes(item['text'])
+        return data
+
+    def action(self, body):
+        if not isinstance(body, dict) or not isinstance(body.get("id", ""), str):
+            raise HTTPException(400)
+        if 'op' in body:
+            with self.lock:
+                return manage(self, body)
+        if isinstance(body.get("prompt"), str) and body["prompt"].strip():
+            return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""))
+        if isinstance(body.get("allow"), bool):
+            with self.lock:
+                if not self.turn:
+                    raise HTTPException(409, "No active turn")
+                self.turn.decide(body.get("id"), body["allow"])
+            return {}
+        raise HTTPException(400)
+
+
+def create_app(workspace, token):
+    if len(token) < 32 or not token.isascii() or not token.isprintable() or ' ' in token:
+        raise ValueError("Set AXIOMANT_WEB_TOKEN to a random token of at least 32 ASCII characters")
+
+    async def api(request):
+        if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
+                                      f"Bearer {token}".encode()):
+            raise HTTPException(401, "Invalid access token")
+        if request.method == "GET":
+            q = request.query_params
+            if 'controls' in q:
+                result = await run_in_threadpool(workspace.controls)
+            else:
+                result = await run_in_threadpool(workspace.state, q.get("id"), q.get("version"))
+        else:
+            buf = bytearray()
+            async for chunk in request.stream():
+                if len(buf) + len(chunk) > 128 * 1024:
+                    raise HTTPException(413)
+                buf.extend(chunk)
+            try:
+                body = json.loads(buf)
+            except (ValueError, RecursionError):
+                raise HTTPException(400)
+            try:
+                result = await run_in_threadpool(workspace.action, body)
+            except (ValueError, OverflowError) as exc:
+                raise HTTPException(400, str(exc)) from exc
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    async def asset(request):
+        name = request.url.path[1:] or "index.html"
+        if name not in ("index.html", "app.js", "style.css"):
+            raise HTTPException(404)
+        return FileResponse(STATIC / name, headers={
+            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+    @asynccontextmanager
+    async def lifespan(app):
+        # Browser reconnects don't affect the lifetime of this server task.
+        if workspace.cfg.reminders.enabled:
+            workspace.dispatcher.start()
+        try:
+            yield
+        finally:
+            await run_in_threadpool(workspace.close)
+
+    return Starlette(lifespan=lifespan, routes=[Route("/api", api, methods=["GET", "POST"]),
+                             Route("/", asset), Route("/{file}", asset)])
+
+
+def serve(cfg, port):
+    token = os.environ.pop("AXIOMANT_WEB_TOKEN", "")
+    client = LLMClient(cfg.llm)
+    mcp = workspace = None
+    try:
+        servers = [s for s in cfg.mcp_servers if s.enabled]
+        if servers:
+            mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
+        workspace = Workspace(cfg, client, mcp)
+        app = create_app(workspace, token)
+        if not cfg.llm.model:
+            models = client.models()
+            if not models:
+                raise ValueError("Configure a model with --model")
+            cfg.llm.model = workspace.cfg.llm.model = models[0]
+        if mcp:
+            mcp.start(connect_timeout=cfg.mcp_connect_timeout)
+        try:
+            uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, ws="none")
+        finally:
+            workspace.close()
+    finally:
+        (workspace.client if workspace else client).close()
+        if mcp:
+            mcp.stop()
+    return 0

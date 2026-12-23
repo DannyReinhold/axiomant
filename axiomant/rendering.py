@@ -13,6 +13,25 @@ from rich.segment import Segment
 from rich.text import Text
 
 from .config import AppConfig
+from .events import ToolResult
+
+
+def tool_panel(result: ToolResult | Panel, ok: bool) -> Panel:
+    if isinstance(result, Panel):
+        return result
+    color = "magenta" if result.kind == "mcp" else "green"
+    title = ("[ok] " if ok else "[x] ") + result.name
+    border = color if ok else "red"
+    if result.kind == "declined":
+        title, border = f"[>] {result.name} (declined)", "yellow"
+    body = Text()
+    if result.detail:
+        style = {"mcp": "magenta", "reminder": "cyan"}.get(result.kind, "yellow")
+        body.append(result.detail + "\n\n", "bold " + style)
+    body.append(result.output, "" if ok else "red")
+    body.append(result.stderr, "red")
+    return Panel(body, title=title, border_style=border, title_align="left")
+
 
 _THINKING_DISPLAY_CAP = 8000
 _LIVE_CHROME_LINES = 7
@@ -158,7 +177,8 @@ class TurnRenderer:
         self._running = label
         self._refresh()
 
-    def tool_done(self, panel: Panel, ok: bool = True) -> None:
+    def tool_done(self, panel: ToolResult | Panel, ok: bool = True) -> None:
+        panel = tool_panel(panel, ok)
         if ok and self.cfg.ui.fold_tools:
             self._folded_tools += 1
             label = self._running or str(panel.title or "tool").removeprefix("[ok] ")
