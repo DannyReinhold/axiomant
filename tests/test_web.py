@@ -608,3 +608,44 @@ def test_upload_cleanup(tmp_path):
         os.utime(path, (1, 1))
     uploads.cleanup(tmp_path)
     assert not expired.exists() and fresh.exists() and other.exists()
+
+
+@pytest.mark.parametrize('final', ['answer', 'extra_tool', 'empty', 'error'])
+def test_tool_limit_finishes_in_saved_web_history(workspace, monkeypatch, final):
+    from axiomant.llm import LLMError
+    requests = []
+    commands = []
+
+    class Limited:
+        def stream_chat(self, messages, tools):
+            requests.append(bool(tools))
+            if tools or final == 'extra_tool':
+                yield 'tool_calls', [{'id': 'call', 'function': {
+                    'name': shell_tool.tool_name(''), 'arguments': '{"command":"pwd"}'}}]
+            elif final == 'answer':
+                assert messages[-1]['role'] == 'tool' and 'result' in messages[-1]['content']
+                yield 'content', 'Final answer'
+            elif final == 'error':
+                raise LLMError('provider failure')
+            yield 'done', 'stop'
+
+    def shell(command, **kwargs):
+        commands.append(command)
+        return dict(ok=True, command=command, returncode=0, duration=1, stdout='result')
+
+    monkeypatch.setattr(shell_tool, 'run_shell', shell)
+    workspace.cfg.llm.max_tool_rounds = 1
+    workspace.store.db.set_web_tool_policy('shell', '', 'auto')
+    workspace.client = Limited()
+    key = workspace.start('', 'check')['id']
+    workspace.wait(key, 3)
+    assert requests == [True, False] and commands == ['pwd']
+    state = workspace.state(key, '')
+    assert not state['active']
+    last = state['items'][-1]
+    assert last['role'] == 'assistant'
+    assert last['text'] == workspace.chat(key).messages[-1]['content']
+    if final == 'answer':
+        assert last['text'] == 'Final answer'
+    else:
+        assert 'Tool round limit (1)' in last['text']

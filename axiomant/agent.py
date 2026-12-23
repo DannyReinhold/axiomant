@@ -281,7 +281,19 @@ class Agent:
         renderer.set_stats(stats)
         cpt = max(0.5, float(self.cfg.compaction.chars_per_token or 4.0))
 
-        for _round in range(max_rounds):
+        # The last tool result still needs a model response. Give it exactly
+        # one answer-only request; do not persist the instruction in history.
+        for _round in range(max_rounds + 1):
+            final_only = _round == max_rounds
+            if final_only:
+                tools = []
+                stats['rounds'] = max_rounds + 1
+                renderer.notice('Tool round limit reached; preparing final answer.')
+                api_messages[0] = dict(role='system', content=system_prompt + (
+                    '\nThe tool round limit has been reached. Do not request further tools. '
+                    'Answer the user now in their language using the results so far. '
+                    'Clearly distinguish completed work from anything unfinished or unverified.'
+                ))
             thinking_parts: list[str] = []
             text_parts: list[str] = []
             tool_calls: list[dict] = []
@@ -341,6 +353,10 @@ class Agent:
                 self._save_partial(chat, thinking_parts, text_parts)
                 raise
             except LLMError as exc:
+                if final_only:
+                    self._save_partial(chat, thinking_parts, text_parts)
+                    self._record_round_limit(chat, renderer, max_rounds)
+                    raise
                 message = str(exc).lower()
                 if not self._overflow_handled and is_context_overflow(message):
                     # The endpoint says the prompt no longer fits: compact and retry once.
@@ -393,6 +409,9 @@ class Agent:
                     stats["tok_est"] = False
             renderer.set_stats(stats)
 
+            if final_only and (tool_calls or not ''.join(text_parts).strip()):
+                self._record_round_limit(chat, renderer, max_rounds)
+                return
             if not tool_calls:
                 message: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts) or None}
                 if finish_reason and finish_reason != "stop":
@@ -501,10 +520,14 @@ class Agent:
                 system_prompt=system_prompt,
             ):
                 api_messages = request_history()
-        else:
-            renderer.notice(f"⚠ stopped after {max_rounds} tool rounds")
 
-        self.store.save(chat)
+    @staticmethod
+    def _record_round_limit(chat, renderer, limit):
+        # Live notices disappear when the web UI switches to saved history.
+        text = (f'Tool round limit ({limit}) reached. No final answer was available. '
+                'The task may be incomplete. Ask me to continue from the last result.')
+        chat.messages.append(dict(role='assistant', content=text, model=chat.model, interrupted=True))
+        renderer.notice(text)
 
     def _compact_if_needed(
         self, chat: Chat, renderer, last_prompt_tokens: int | None = None,
