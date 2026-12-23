@@ -642,10 +642,48 @@ def test_tool_limit_finishes_in_saved_web_history(workspace, monkeypatch, final)
     assert requests == [True, False] and commands == ['pwd']
     state = workspace.state(key, '')
     assert not state['active']
-    last = state['items'][-1]
+    assert state['items'][-1]['role'] == 'notice'
+    assert state['roundLimit']['limit'] == 1
+    last = state['items'][-2]
     assert last['role'] == 'assistant'
     assert last['text'] == workspace.chat(key).messages[-1]['content']
     if final == 'answer':
         assert last['text'] == 'Final answer'
     else:
         assert 'Tool round limit (1)' in last['text']
+
+
+def test_round_limit_setting(workspace):
+    from types import SimpleNamespace
+    from axiomant.config import load_config
+    args = SimpleNamespace(config=workspace.cfg.config_path)
+    assert load_config(args).llm.max_tool_rounds == workspace.cfg.llm.max_tool_rounds == 200
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        setting = dict(op='setting', id='llm.max_tool_rounds')
+        assert browser.post('/api', json=dict(setting, value='0')).status_code == 400
+        assert browser.post('/api', json=dict(setting, value='75')).is_success
+        settings = browser.get('/api?controls').json()['settings']
+        assert next(s for s in settings if s['key'] == setting['id'])['value'] == 75
+        assert load_config(args).llm.max_tool_rounds == 75
+
+
+@pytest.mark.parametrize('decision', ['finish_rounds', 'continue_rounds'])
+def test_round_decision_after_restart(workspace, decision):
+    workspace.cfg.llm.max_tool_rounds = 1
+    key = workspace.start('', 'start')['id']
+    wait_until(lambda: workspace.state(key, '').get('approval'))
+    workspace.action(dict(id=workspace.state(key, '')['approval']['id'], allow=False))
+    workspace.wait(key, 3)
+    state = workspace.state(key, '')
+    assert state['roundLimit']['limit'] == 1
+    restarted = Workspace(workspace.cfg, Answer())
+    with TestClient(create_app(restarted, TOKEN), headers=AUTH) as browser:
+        url = '/api?id=' + key
+        assert browser.get(url).json()['roundLimit'] == state['roundLimit']
+        body = dict(op=decision, id=key, revision=state['roundLimit']['revision'])
+        assert browser.post('/api', json=body).is_success
+        restarted.wait(key, 3)
+        assert browser.post('/api', json=body).status_code == 409
+        assert 'roundLimit' not in browser.get(url).json()
+        messages = restarted.chat(key).messages
+        assert sum(m['role'] == 'user' for m in messages) == (2 if decision == 'continue_rounds' else 1)

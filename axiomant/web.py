@@ -57,6 +57,8 @@ def transcript(chat, thinking):
             if role == 'assistant' and media.valid_name(msg.get('media')):
                 item['media'] = msg['media']
             items.append(item)
+        if msg.get('round_limit'):
+            items.append(dict(role='notice', text=f"Tool round limit reached ({msg['round_limit']})."))
     return items
 
 
@@ -384,7 +386,12 @@ class Workspace:
                     version += f":{ui.markdown}:{ui.show_thinking}:{ui.fold_thinking}:{ui.fold_tools}"
                 data.update(version=version)
                 if version is None or known != version:
-                    data["items"] = transcript(self.chat(key), self.cfg.ui.show_thinking)
+                    chat = self.chat(key)
+                    data["items"] = transcript(chat, self.cfg.ui.show_thinking)
+                    last = chat.messages[-1] if chat.messages else {}
+                    if last.get('round_limit') and not last.get('limit_dismissed'):
+                        data['roundLimit'] = dict(limit=last['round_limit'], revision=chat.revision)
+                data['nextRounds'] = self.cfg.llm.max_tool_rounds
         if ui.markdown:
             for item in data.get('items', []):
                 if item['role'] == 'assistant':
@@ -396,6 +403,23 @@ class Workspace:
             raise HTTPException(400)
         if 'op' in body:
             with self.lock:
+                if body['op'] in ('continue_rounds', 'finish_rounds'):
+                    key = body.get('id', '')
+                    if not key or key in self.turns:
+                        raise HTTPException(409, 'This decision is no longer available')
+                    self.chat(key)  # Validate the id before constructing a lock path.
+                    with self.store.turn_lock(key):
+                        chat = self.chat(key)
+                        last = chat.messages[-1] if chat.messages else {}
+                        if (chat.revision != body.get('revision') or not last.get('round_limit')
+                                or last.get('limit_dismissed')):
+                            raise HTTPException(409, 'This decision is no longer available')
+                        if body['op'] == 'continue_rounds':
+                            return self.launch(chat, 'Continue the previous task from the last result. '
+                                               'Do not repeat completed actions. Respond in the original language.')
+                        last['limit_dismissed'] = True
+                        self.store.save(chat)
+                        return {}
                 if body['op'] == 'stop':
                     turn = self.turns.get(body.get('id'))
                     if not turn or turn.prefix != body.get('turn'):

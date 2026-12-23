@@ -420,6 +420,8 @@ class Agent:
                 if thinking_parts and self.cfg.store_thinking:
                     message["thinking"] = "".join(thinking_parts)
                 message["model"] = chat.model
+                if final_only:
+                    message['round_limit'] = max_rounds
                 chat.messages.append(message)
                 return
 
@@ -526,7 +528,7 @@ class Agent:
         # Live notices disappear when the web UI switches to saved history.
         text = (f'Tool round limit ({limit}) reached. No final answer was available. '
                 'The task may be incomplete. Ask me to continue from the last result.')
-        chat.messages.append(dict(role='assistant', content=text, model=chat.model, interrupted=True))
+        chat.messages.append(dict(role='assistant', content=text, model=chat.model, interrupted=True, round_limit=limit))
         renderer.notice(text)
 
     def _compact_if_needed(

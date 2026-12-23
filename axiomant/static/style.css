@@ -130,3 +130,5 @@ nav button.unread:hover,nav button.unread.selected{background:#285049}
 #attachments span{max-width:min(38vw,210px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #fileStatus:not(:empty){display:block;margin:4px;color:var(--mint)}
 #fileStatus:empty,#attachments:empty{display:none}
+#roundLimit{padding:12px;margin:6px 0;border:1px solid #ffda85;border-radius:14px;background:#302917}
+#roundQuestion{display:block;color:#ffda85;margin-bottom:6px}

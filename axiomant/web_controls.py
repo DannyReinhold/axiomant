@@ -74,7 +74,7 @@ def configure(ws, op, key, value, persist):
         value = apply_setting(cfg, key, value)
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError('Enter a finite number')
-    replace = op == 'model' or key.startswith('llm.')
+    replace = op == 'model' or (key.startswith('llm.') and key != 'llm.max_tool_rounds')
     client = LLMClient(cfg.llm) if replace else ws.client
     try:
         if op == 'setting':

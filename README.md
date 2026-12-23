@@ -133,6 +133,12 @@ URLs or local storage. Rotate it by restarting with a new token. Anyone with
 access and this token can read **all chats** and authorize tools as the server
 account. This is not a multi-user service or a sandbox.
 
+**Settings → Tool rounds per message** controls the tool budget (default 200,
+`[llm] max_tool_rounds` in config.toml). Explicit values take precedence.
+At the limit, one answer-only request summarizes progress. The web chat then
+asks whether to continue with a fresh budget or finish. It never automatically
+starts another batch. The choice survives a reload.
+
 Paste images into the composer or use the paperclip to attach up to five
 files (20 MiB total). Upload starts on Send. PNG, JPEG, GIF, WebP and BMP
 images are sent to the selected vision chat model for that turn only. Other

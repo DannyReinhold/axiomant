@@ -241,7 +241,7 @@ function select(next, scope = project) {
   $('suggestions').hidden = true;
   document.body.classList.remove('drawer');
   $('welcome').hidden = !!id;
-  $('review').hidden = $('activity').hidden = $('send').disabled = true;
+  $('roundLimit').hidden = $('review').hidden = $('activity').hidden = $('send').disabled = true;
   $('messages').replaceChildren();
   $('title').textContent = id ? 'Loading…' : 'New chat';
   version = '';
@@ -372,6 +372,17 @@ function render(data) {
   $('activity').onclick = () => { if (!activeTurn) select(data.active); };
   $('shellAuto').hidden = !data.shell.automatic;
   $('mcpAuto').hidden = !data.mcpPolicy.automatic;
+  // Unchanged polls omit the transcript and its associated decision.
+  if (data.items || activeTurn || !id) {
+    $('roundLimit').hidden = !data.roundLimit;
+    if (data.roundLimit) {
+      const {limit, revision} = data.roundLimit;
+      $('roundQuestion').textContent = `Tool round limit reached (${limit}). Continue working?`;
+      $('finishRounds').onclick = () => post({op:'finish_rounds', id, revision});
+      $('continueRounds').onclick = () => post({op:'continue_rounds', id, revision});
+    }
+  }
+  if (!$('roundLimit').hidden) $('continueRounds').textContent = `Continue · up to ${data.nextRounds} more`;
   $('review').hidden = !data.approval;
   if (data.approval) {
     $('command').textContent = data.approval.label.replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,
@@ -643,11 +654,19 @@ $('model').onclick = () => openPanel('Global default model', info => {
 });
 $('settings').onclick = () => openPanel('Settings', info => {
   approvalSettings(info);
-  const keys = choose(info.settings.map(s => [s.key, s.key]));
+  const rounds = info.settings.find(s => s.key === 'llm.max_tool_rounds');
+  const limit = input('number', '200', rounds.value);
+  limit.min = 1;
+  form('Save tool round limit', () => {
+    manage({op:'setting', id:rounds.key, value:limit.value}, () => {});
+  }, field('Tool rounds per message', limit),
+    element('small', 'Default: 200. At the limit, Axiomant reports progress and asks before continuing.'));
+  const settings = info.settings.filter(s => s !== rounds);
+  const keys = choose(settings.map(s => [s.key, s.key]));
   const description = element('small', ''), editor = element('div', '');
   let control;
   keys.onchange = () => {
-    const spec = info.settings[keys.selectedIndex];
+    const spec = settings[keys.selectedIndex];
     description.textContent = spec.help;
     control = spec.kind === 'bool' ? choose([['Enabled','true'],['Disabled','false']]) :
       spec.kind === 'str' ? element('textarea','') : input('number', 'Enter a number');
@@ -658,7 +677,7 @@ $('settings').onclick = () => openPanel('Settings', info => {
   };
   keys.onchange();
   form('Save to server config', () => {
-    const entry = info.settings[keys.selectedIndex], value = control.value;
+    const entry = settings[keys.selectedIndex], value = control.value;
     manage({op:'setting', id:entry.key, value}, () => { entry.value = value; });
   }, field('Setting', keys), description, editor);
   fields.append(element('small', 'Applies immediately. Credentials, endpoints, tool permissions and service startup options are managed on the server.'));
