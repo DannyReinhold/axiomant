@@ -182,3 +182,187 @@ def test_controls(workspace, tmp_path, monkeypatch):
         assert workspace.dispatcher.store.get(record['id']).status == 'CANCELLED'
         assert action('delete', id=key).status_code == 200
         assert not workspace.store.get(key)
+
+
+def test_new_project_directory_is_server_controlled(workspace, tmp_path):
+    base = workspace.cfg.projects_dir = tmp_path / 'new' / 'projects'
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        assert browser.get('/api?controls').json()['projectBase'] == str(base)
+        for name in ('../escape', 'a/b', 'a\\b', '..', 'off', ''):
+            assert browser.post('/api', json={'op':'create_project', 'id':name}).status_code == 400
+        outside = tmp_path / 'outside'
+        for op in ('project', 'create_project'):
+            assert browser.post('/api', json={'op':op, 'id':'test', 'value':str(outside)}).status_code == 400
+        assert not outside.exists() and not base.exists()
+        data = {'op':'create_project', 'id':'Test'}
+        assert browser.post('/api', json=data).json() == {'project':'test'}
+        assert (base / 'test').is_dir()
+        assert browser.post('/api', json=data).status_code == 400
+        assert browser.get('/api').json()['projects']['test'] == str((base / 'test').resolve())
+
+
+def test_web_commands_do_not_go_to_model(workspace, tmp_path):
+    workspace.cfg.projects_dir = tmp_path / 'projects'
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        def cmd(value, key='', project=''):
+            return browser.post('/api', json=dict(op='command', value=value, id=key, project=project))
+        assert cmd('/unknown').status_code == 400
+        assert cmd('/config get llm.api_key').status_code == 400
+        assert cmd('/config set shell.confirm false').status_code == 400
+        assert cmd('/project add Demo').json()['project'] == 'demo'
+        key = cmd('/new first', project='demo').json()['select']
+        assert cmd('/rename second', key).status_code == 200
+        assert cmd('/use second').json()['select'] == key
+        assert cmd('/chats').json()['chats'][0]['title'] == 'second'
+        assert cmd('/topic add docs Documentation', key).status_code == 200
+        assert cmd('/topic docs', key).status_code == 200
+        assert workspace.chat(key).topic == 'docs'
+        assert 'blue' in cmd('/memory add color blue', key).json()['text']
+        assert 'blue' not in cmd('/memory').json()['text']
+        assert 'blue' in cmd('/memory show color', key).json()['text']
+        assert cmd('/export md', key).json()['filename'].endswith('.md')
+        assert cmd('/delete', key).json()['delete']  # confirmation only
+        assert not workspace.chat(key).messages and not workspace.worker
+
+
+def test_mcp_permissions(workspace):
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        body = dict(op='mcp', action='add', id='demo', transport='stdio', value='program')
+        assert browser.post('/api', json=body).status_code == 403
+        body.update(transport='http', value='file:///abc')
+        assert browser.post('/api', json=body).status_code == 400
+        body.update(value='https://example.invalid/mcp', pairs='Authorization=${OPENAI_API_KEY}')
+        assert browser.post('/api', json=body).status_code == 400
+        workspace.cfg.mcp_disabled = True
+        assert browser.post('/api', json=body).status_code == 403
+        assert not workspace.cfg.config_path.exists()
+
+
+def test_mcp_live_registry_and_agent(workspace, monkeypatch):
+    from types import SimpleNamespace
+    from axiomant.config import load_config
+    from axiomant.mcp_manager import MCPManager
+    seen, calls = [], []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def list_tools(self):
+            return SimpleNamespace(tools=[SimpleNamespace(name='find', description='Find', input_schema={})])
+
+        async def call_tool(self, name, arguments):
+            calls.append(name)
+            return SimpleNamespace(content=[SimpleNamespace(text='result')])
+
+    class ToolModel:
+        def stream_chat(self, messages, tools):
+            if messages[-1]['role'] == 'user':
+                seen.extend(t['function']['name'] for t in tools)
+                yield 'tool_calls', [{'id':'test', 'function':{'name':'mcp_docs_find', 'arguments':'{}'}}]
+            else:
+                yield 'content', messages[-1]['content']
+            yield 'done', 'stop'
+
+    workspace.client = ToolModel()
+    monkeypatch.setattr(MCPManager, '_make_client', lambda self, cfg: Client())
+    monkeypatch.setenv('AXIOMANT_MCP_TEST', 'private-token')
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        def change(action, **opts):
+            return browser.post('/api', json=dict(op='mcp', action=action, id='docs', **opts))
+        added = change('add', transport='http', value='https://example.invalid/mcp',
+                       pairs='Authorization=Bearer ${AXIOMANT_MCP_TEST}')
+        assert added.status_code == 200
+        wait_until(lambda: workspace.mcp.tool_map)
+        assert workspace.cfg.mcp_servers[0].headers['Authorization'] == 'Bearer private-token'
+        assert 'private-token' not in workspace.cfg.config_path.read_text()
+        assert 'private-token' not in browser.get('/api?controls').text
+        assert 'mcp_docs_find' in browser.post('/api', json={'op':'command','value':'/tools'}).text
+        key = browser.post('/api', json={'prompt':'find'}).json()['id']
+        wait_until(lambda: workspace.state(key, '')['approval'])
+        assert 'mcp_docs_find' in seen and not calls
+        assert change('disable').status_code == 409
+        approval = workspace.state(key, '')['approval']
+        assert browser.post('/api', json={'id':approval['id'], 'allow':True}).status_code == 200
+        workspace.worker.join(5)
+        assert calls == ['find'] and workspace.chat(key).messages[-1]['content'] == 'result'
+        assert change('disable').status_code == 200 and not workspace.mcp.tool_map
+        args = SimpleNamespace(config=workspace.cfg.config_path)
+        assert not load_config(args).mcp_servers[0].enabled
+        assert change('enable').status_code == 200
+        wait_until(lambda: workspace.mcp.tool_map)
+        assert change('reconnect').status_code == 200
+        wait_until(lambda: workspace.mcp.tool_map)
+        assert change('remove').status_code == 200 and not workspace.mcp.tool_map
+        assert load_config(args).mcp_servers == []
+
+
+def test_prompt_model_sticks_to_chat_not_workspace(workspace, monkeypatch):
+    from axiomant.catalog import ModelSpec
+    seen, closed = [], []
+
+    class RecordingClient:
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        def stream_chat(self, messages, tools):
+            assert all('model' not in message for message in messages)
+            seen.append((self.cfg.model, self.cfg.base_url, self.cfg.api_key))
+            yield 'content', 'Answer from ' + self.cfg.model
+            yield 'done', 'stop'
+
+        def close(self):
+            closed.append(self.cfg.model)
+
+    cfg = workspace.cfg
+    cfg.llm.api_key = 'global-secret'
+    cfg.catalog = [ModelSpec(id='alt', base_url='https://other.invalid/v1', api_key='other-secret'),
+                   ModelSpec(id='disabled', enabled=False)]
+    workspace.client = RecordingClient(cfg.llm)
+    monkeypatch.setattr('axiomant.web.LLMClient', RecordingClient)
+    monkeypatch.setattr('axiomant.web_controls.LLMClient', RecordingClient)
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        def send(**opts):
+            result = browser.post('/api', json=dict(prompt='hello', **opts))
+            assert result.status_code == 200, result.text
+            workspace.worker.join(3)
+            assert not workspace.errors
+            return result.json()['id']
+
+        initial = browser.get('/api?models=1')
+        assert 'secret' not in initial.text
+        assert [m['id'] for m in initial.json()['models']] == ['alt']
+        assert initial.json()['chatModel'] == 'test'
+        for bad in ('missing', 'disabled', 42):
+            assert browser.post('/api', json=dict(prompt='bad', model=bad)).status_code == 400
+        assert not workspace.store.list()
+        a = send(model='alt')
+        b = send()
+        assert browser.get('/api?id='+a).json()['chatModel'] == 'alt'
+        assert browser.get('/api?id='+b).json()['chatModel'] == 'test'
+        send(id=a)
+        send(id=a, model='test')
+        send(id=a)
+        assert [m[0] for m in seen] == ['alt', 'test', 'alt', 'test', 'test']
+        assert seen[0] == ('alt', 'https://other.invalid/v1', 'other-secret')
+        assert seen[1] == ('test', cfg.llm.base_url, 'global-secret')
+        assert closed == ['alt', 'alt']
+        result = browser.post('/api', json=dict(op='command', id=a, value='/model alt'))
+        assert result.json()['promptModel'] == 'alt'
+        assert workspace.chat(a).model == 'test'  # selecting alone doesn't commit
+        send(id=a, model='alt')
+        assert workspace.cfg.llm.model == 'test'
+        assert not cfg.config_path.exists()
+        assert [item['model'] for item in browser.get('/api?id='+a).json()['items']
+                if item['role'] == 'assistant'] == ['alt', 'alt', 'test', 'test', 'alt']
+
+    restarted = Workspace(cfg, RecordingClient(cfg.llm))
+    with TestClient(create_app(restarted, TOKEN), headers=AUTH) as client:
+        assert client.get('/api?id='+a).json()['chatModel'] == 'alt'
+        assert client.get('/api').json()['chatModel'] == 'test'
+        assert client.post('/api', json={'id': a, 'prompt':'continue'}).status_code == 200
+        restarted.worker.join(3)
+        assert seen[-1][0] == 'alt'

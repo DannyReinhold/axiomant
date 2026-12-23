@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import queue
+import subprocess
 import sys
 from typing import Any
 
@@ -18,7 +19,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__
+from . import __version__, media
 from .agent import Agent, build_system_prompt
 from .config import AppConfig
 from .config_ui import ConfigUI
@@ -171,7 +172,7 @@ class SlashCompleter(Completer):
         "/help", "/new", "/chats", "/use", "/rename", "/delete", "/history",
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
         "/reminders", "/clear", "/quit", "/exit", "/config", "/compact",
-        "/context", "/topic", "/memory", "/project", "/projects",
+        "/context", "/topic", "/memory", "/project", "/projects", "/open", "/files",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -444,6 +445,8 @@ class InteractiveApp(ConfigUI):
         )
 
     def _tools_summary(self) -> str:
+        if media.generator(self.cfg):
+            return "none (media generation)"
         parts = []
         if self.cfg.shell.enabled:
             parts.append(f"[green]{tool_name(self.cfg.shell.shell)}[/]")
@@ -523,6 +526,8 @@ class InteractiveApp(ConfigUI):
         try:
             self.agent.run(text, renderer)
             renderer.flush()  # normal end of turn: stop live area, commit panels
+            if media.generator(self.cfg):
+                self.console.print(Text(f"Saved in {self.cfg.files_dir}  /open to view or play  /files to list"))
         except KeyboardInterrupt as exc:
             self._turn_error = exc
             renderer.flush()
@@ -856,20 +861,21 @@ class InteractiveApp(ConfigUI):
                 for name, path in db.projects().items():
                     table.add_row(name + (" *" if name == self._project else ""), Text(path))
                 self.console.print(table)
-                self.console.print("[dim]/project add <name> <directory> or /project <name>[/]")
+                self.console.print("[dim]/project add <name> [directory] or /project <name>[/]")
                 return
             if not action:
                 name = self._project
             elif action == "add":
                 args = value.split(maxsplit=1)
-                if len(args) != 2:
-                    raise ValueError("usage: /project add <name> <directory>")
-                path = args[1]
-                if len(path) >= 2 and path[0] == path[-1] and path[0] in ('"', "'"):
-                    path = path[1:-1]
-                if not path.strip():
-                    raise ValueError("Directory required")
-                name = db.add_project(args[0], path)
+                if not args:
+                    raise ValueError("usage: /project add <name> [existing directory]")
+                if len(args) == 1:
+                    name = db.add_project(args[0], create_under=self.cfg.projects_dir)
+                else:
+                    path = args[1]
+                    if len(path) >= 2 and path[0] == path[-1] and path[0] in ('"', "'"):
+                        path = path[1:-1]
+                    name = db.add_project(args[0], path)
             elif action == "use" and value:
                 name = value.lower()
             elif value or action == "use":
@@ -950,6 +956,8 @@ class InteractiveApp(ConfigUI):
             "/system": lambda: self._system_command(rest),
             "/model": lambda: self._model_command(rest),
             "/models": self._print_models,
+            "/files": lambda: self._media_command(rest, False),
+            "/open": lambda: self._media_command(rest, True),
             "/thinking": lambda: self._thinking_command(rest),
             "/tools": self._print_tools,
             "/reminders": lambda: self._reminders_command(rest),
@@ -968,6 +976,29 @@ class InteractiveApp(ConfigUI):
             return False
         handler()
         return False
+
+    def _media_command(self, rest: str, launch: bool) -> None:
+        names = [m["media"] for m in (self.chat.messages if self.chat else [])
+                 if m.get("role") == "assistant" and media.valid_name(m.get("media"))]
+        if not names:
+            self.console.print("No generated files in this chat.")
+            return
+        if not launch:
+            for i, name in enumerate(names, 1):
+                self.console.print(Text(f"/open {i}  {self.cfg.files_dir / name}"))
+            return
+        try:
+            index = int(rest) if rest else len(names)
+            if not 1 <= index <= len(names):
+                raise ValueError("Choose a number from /files")
+            path = str(media.file_path(self.cfg.files_dir, names[index - 1]))
+            if sys.platform == "win32":
+                os.startfile(path)
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        except (ValueError, OSError) as exc:
+            self.console.print(Text(f"Cannot open media: {exc}", style="red"))
 
     def _new_chat(self, rest: str) -> None:
         project = self._project
@@ -1074,6 +1105,8 @@ class InteractiveApp(ConfigUI):
             ("/system [text]", "show or replace the system prompt (session)"),
             ("/model <id|name|#>", "switch model (becomes the default)"),
             ("/models", "show the model catalog"),
+            ("/files", "list generated files in this chat"),
+            ("/open [number]", "open a generated file (default: latest)"),
             ("/thinking [on|off|fold]", "full, hidden, or folded thinking display"),
             ("/tools", "list tools the model can call"),
             ("/reminders [cancel <id>]", "list scheduled reminders or cancel one"),
@@ -1081,7 +1114,7 @@ class InteractiveApp(ConfigUI):
             ("/topic [name|list|add|remove]", "show, change or manage chat topics"),
             ("/projects", "list projects (* active)"),
             ("/project [name|off]", "show or switch project and resume its latest chat"),
-            ("/project add <name> <directory>", "register and activate a project"),
+            ("/project add <name> [directory]", "create a project or link an existing directory"),
             ("/memory [list|add|remove|show]", "manage durable memories"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
             ("/compact", "summarize old history to free up context"),
@@ -1165,6 +1198,9 @@ class InteractiveApp(ConfigUI):
         self.console.print(f"[dim]exported to[/] {path.resolve()}")
 
     def _print_tools(self) -> None:
+        if media.generator(self.cfg):
+            self.console.print("Media models use the current prompt only, without tools.")
+            return
         table = Table(title="tools available to the model", header_style="bold")
         table.add_column("name", style="cyan", no_wrap=True)
         table.add_column("source")
@@ -1200,10 +1236,10 @@ class InteractiveApp(ConfigUI):
         cur = (self.cfg.llm.model or "").lower()
         if not cur:
             return None
-        for m in self.cfg.catalog:
-            if m.id.lower() == cur or m.id.rsplit("/", 1)[-1].lower() == cur:
-                return m
-        return None
+        try:
+            return resolve_model(self.cfg.catalog, cur)
+        except ValueError:
+            return None
 
     def _print_current_model(self) -> None:
         spec = self._current_spec()
@@ -1216,6 +1252,7 @@ class InteractiveApp(ConfigUI):
             self.console.print(
                 f"[dim]catalog entry:[/] {spec.id} ({spec.provider}){ctx}"
             )
+            self.console.print(Text(spec.capabilities))
             if spec.notes:
                 self.console.print(f"[dim]notes:[/] {spec.notes}")
         else:
@@ -1231,24 +1268,17 @@ class InteractiveApp(ConfigUI):
                 "[dim]no models in the catalog (see axiomant/models.toml)[/]"
             )
             return
-        table = Table(title="model catalog", header_style="bold")
+        table = Table(header_style="bold", title="model catalog")
         table.add_column("#", justify="right", style="dim", no_wrap=True)
-        table.add_column("model", style="cyan", no_wrap=True)
-        table.add_column("name")
-        table.add_column("provider")
+        table.add_column("model / provider", style="cyan", overflow="fold", ratio=3)
+        table.add_column("capabilities", ratio=2, overflow="fold")
         table.add_column("ctx", justify="right")
-        table.add_column("tags")
         cur = (self.cfg.llm.model or "").lower()
         for i, m in enumerate(catalog, 1):
-            is_cur = m.id.lower() == cur or m.id.rsplit("/", 1)[-1].lower() == cur
-            table.add_row(
-                f"{i}{' *' if is_cur else ''}",
-                m.id,
-                m.name,
-                m.provider,
-                format_context(m.context) if m.context else "?",
-                ", ".join(m.tags),
-            )
+            is_cur = m.id.lower() == cur
+            label = f"{m.id}\n{m.provider} / {m.label}"
+            table.add_row(f"{i}{' *' if is_cur else ''}", label, m.capabilities,
+                          format_context(m.context) if m.context else "-")
         self.console.print(table)
         self.console.print(
             "[dim]switch with /model <id|name|#> - the choice becomes your default[/]"
@@ -1266,6 +1296,7 @@ class InteractiveApp(ConfigUI):
             self.console.print(f"[red]{warn}[/] [dim]- model not switched[/]")
             return
         apply_spec(self.cfg.llm, spec)
+        self.cfg.selected = spec
         # recreate the client so base_url / api_key changes take effect
         try:
             self.client.close()
@@ -1277,7 +1308,7 @@ class InteractiveApp(ConfigUI):
             # token stats and tool-fallback flags belong to the old endpoint
             self.agent.reset_chat_state()
         with self.console.status("[dim]checking reachability\u2026[/]"):
-            reachable = probe_endpoint(self.cfg.llm.base_url, self.cfg.llm.api_key)
+            reachable = spec.output != "text" or probe_endpoint(self.cfg.llm.base_url, self.cfg.llm.api_key)
         if reachable:
             save_selected_id(spec.id)
             self.console.print(
@@ -1296,6 +1327,9 @@ class InteractiveApp(ConfigUI):
 
     def _compact_now(self) -> None:
         """Manually compact the current chat (/compact)."""
+        if media.generator(self.cfg):
+            self.console.print("Select a text model before compacting.")
+            return
         chat = self.chat
         if chat is None or not chat.messages:
             self.console.print("[dim]nothing to compact[/]")

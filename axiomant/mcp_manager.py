@@ -15,7 +15,7 @@ import random
 import re
 import threading
 import time
-from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,6 +66,7 @@ class ServerState:
     next_reconnect_at: float = 0.0
     connected_at: float = 0.0
     wake_event: asyncio.Event | None = None
+    supervisor: Future | None = None
 
 
 @dataclass(frozen=True)
@@ -121,7 +122,7 @@ class MCPManager:
 
     # -------------------------------------------------------------- lifecycle
 
-    def start(self, connect_timeout: float = 45.0) -> dict[str, ServerState]:
+    def start(self, connect_timeout: float = 45.0, *, wait: bool = True) -> dict[str, ServerState]:
         """Start one supervisor per server and wait for its first attempt."""
         with self._lifecycle_lock:
             with self._state_lock:
@@ -166,11 +167,39 @@ class MCPManager:
                     state.connected_at = 0.0
                     state.wake_event = asyncio.Event()
                     self._start_supervisor_locked(state, state.generation)
+        if not wait:
+            return self._states
         for cfg in self._servers:
             state = self._states[cfg.name]
             state.ready_event.wait(timeout=max(0.0, deadline - self._clock()))
         self.refresh_tools()
         return self._states
+
+    def update_server(self, cfg: MCPServerConfig) -> None:
+        """Replace one supervisor without restarting other local programs.
+
+        The caller serializes changes with turn admission. Removing the state
+        first makes late results from the old supervisor unpublishable.
+        """
+        with self._lifecycle_lock, self._state_lock:
+            if self._loop is None or not self._started:
+                raise RuntimeError("MCP manager is not running")
+            old = self._states.pop(cfg.name, None)
+            self._servers = [s for s in self._servers if s.name != cfg.name]
+            if old and old.supervisor:
+                old.supervisor.cancel()
+            self._rebuild_tools_locked()
+            if cfg.enabled:
+                self._servers.append(cfg)
+                state = ServerState(config=cfg, status="connecting", generation=1,
+                                    wake_event=asyncio.Event())
+                self._states[cfg.name] = state
+                self._start_supervisor_locked(state, state.generation)
+
+    def public_status(self) -> dict[str, str]:
+        """Never expose connection exceptions (may contain URLs or credentials)."""
+        with self._state_lock:
+            return {name: state.status for name, state in self._states.items()}
 
     def _start_supervisor_locked(self, state: ServerState, generation: int) -> None:
         connect = self._connect
@@ -180,6 +209,7 @@ class MCPManager:
             accepts_generation = False
         coro = connect(state, generation) if accepts_generation else connect(state)
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        state.supervisor = future
         self._supervisor_tasks.add(future)
         future.add_done_callback(self._supervisor_tasks.discard)
 

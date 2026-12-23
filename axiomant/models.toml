@@ -15,9 +15,10 @@
 #      api_key_env        name of the environment variable holding the key
 #      context            context window in tokens (used for autocompaction)
 #      max_output         default max tokens per response (0 = server default)
+#      output             text (default), image, video, speech or music
+#      supports_vision    accepts image input in addition to text in Axiomant
 #      supports_tools     true/false - can the model call tools?
 #      supports_thinking  true/false - does the model emit reasoning text?
-#      supports_vision    true/false - accepts images (default: vision tag)
 #      temperature        per-model sampling override (optional)
 #      max_tokens         per-model output cap (optional)
 #      extra_body         provider-specific request fields (optional)
@@ -35,6 +36,8 @@
 
 [[models]]
 id = "qwen4-35b-a3b-ud-iq4_xs"
+output = "text"
+supports_vision = true
 provider = "local"
 name = "Qwen4 35B-A3B (local polystrata)"
 base_url = "http://localhost:8081/v1"
@@ -44,353 +47,254 @@ supports_thinking = true
 tags = ["local", "qwen", "moe", "vision"]
 notes = "Default model on this machine; no API key needed."
 
-# More local servers - uncomment / edit to match your setup:
-#
-# [[models]]
-# id = "lmstudio"
-# provider = "local"
-# name = "LM Studio"
-# base_url = "http://localhost:12345/v1"
-# context = 8192
-# tags = ["local"]
-#
-# [[models]]
-# id = "ollama"
-# provider = "local"
-# name = "Ollama"
-# base_url = "http://localhost:11434/v1"
-# context = 8192
-# tags = ["local"]
-
-# --- OpenRouter ---------------------------------------------------------------
-# Set the OPENROUTER_API_KEY environment variable (or api_key below).
-# https://openrouter.ai/models - ids are "provider/model".
-# Context figures and prices are typical values; verify at openrouter.ai.
+# --- OpenRouter / chat (public catalog snapshot 2026-12-23; prices may change) ---
 
 [[models]]
-id = "openai/gpt-4o"
+id = "qwen/qwen4-35b-a3b"
+output = "text"
 provider = "openrouter"
-name = "GPT-4o"
+name = "Qwen4 35B A3B"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 128000
-max_output = 16384
-supports_tools = true
-tags = ["openrouter", "openai", "vision"]
-cost_in = 2.50
-cost_out = 10.00
-
-[[models]]
-id = "openai/gpt-4o-mini"
-provider = "openrouter"
-name = "GPT-4o mini"
-base_url = "https://openrouter.ai/api/v1"
-api_key_env = "OPENROUTER_API_KEY"
-context = 128000
-max_output = 16384
-supports_tools = true
-tags = ["openrouter", "openai", "cheap", "vision"]
-cost_in = 0.15
-cost_out = 0.60
-
-[[models]]
-id = "openai/o4-mini"
-provider = "openrouter"
-name = "o4-mini (reasoning)"
-base_url = "https://openrouter.ai/api/v1"
-api_key_env = "OPENROUTER_API_KEY"
-context = 200000
+supports_vision = true
 supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "openai", "reasoning"]
+tags = ["openrouter", "qwen", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 65536
+cost_in = 0.02
+cost_out = 0.15
 
 [[models]]
-id = "anthropic/claude-3.5-sonnet"
+id = "qwen/qwen4-max"
+output = "text"
 provider = "openrouter"
-name = "Claude 3.5 Sonnet"
+name = "Qwen4 Max"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 200000
-max_output = 8192
-supports_tools = true
-tags = ["openrouter", "anthropic", "vision"]
-cost_in = 3.00
-cost_out = 15.00
-
-[[models]]
-id = "anthropic/claude-3.7-sonnet"
-provider = "openrouter"
-name = "Claude 3.7 Sonnet (hybrid reasoning)"
-base_url = "https://openrouter.ai/api/v1"
-api_key_env = "OPENROUTER_API_KEY"
-context = 200000
-max_output = 64000
+supports_vision = true
 supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "anthropic", "reasoning", "vision"]
-
-[[models]]
-id = "google/gemini-2.0-flash-001"
-provider = "openrouter"
-name = "Gemini 2.0 Flash"
-base_url = "https://openrouter.ai/api/v1"
-api_key_env = "OPENROUTER_API_KEY"
+tags = ["openrouter", "qwen", "text", "vision", "reasoning"]
 context = 1000000
-supports_tools = true
-tags = ["openrouter", "google", "cheap", "vision", "long-context"]
+max_output = 131072
+cost_in = 1.425
+cost_out = 4.275
 
 [[models]]
-id = "google/gemini-2.5-pro"
+id = "meta/muse-glimmer-1.5"
+output = "text"
 provider = "openrouter"
-name = "Gemini 2.5 Pro"
+name = "Muse Glimmer 1.5"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 1000000
+supports_vision = true
 supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "google", "reasoning", "vision", "long-context"]
+tags = ["openrouter", "meta", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 943718
+cost_in = 0.3
+cost_out = 1.2
 
 [[models]]
-id = "meta-llama/llama-3.3-70b-instruct"
+id = "meta/muse-glimmer-30b"
+output = "text"
 provider = "openrouter"
-name = "Llama 3.3 70B Instruct"
+name = "Muse Glimmer 30B"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
+supports_vision = true
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "meta", "text", "vision", "reasoning"]
 context = 131072
+max_output = 16384
+cost_in = 0.3
+cost_out = 1.2
+
+[[models]]
+id = "deepseek/deepseek-v4.1-flash-1214"
+output = "text"
+provider = "openrouter"
+name = "DeepSeek V4.1 Flash 1214"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = true
 supports_tools = true
-tags = ["openrouter", "meta", "open-weights"]
+supports_thinking = true
+tags = ["openrouter", "deepseek", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 943718
+cost_in = 0.02
+cost_out = 0.1
 
 [[models]]
-id = "deepseek/deepseek-chat"
+id = "anthropic/claude-sonnet-5.6"
+output = "text"
 provider = "openrouter"
-name = "DeepSeek V3 Chat"
+name = "Claude Sonnet 5.6"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 64000
+supports_vision = true
 supports_tools = true
-tags = ["openrouter", "deepseek", "cheap"]
+supports_thinking = true
+tags = ["openrouter", "anthropic", "text", "vision", "reasoning"]
+context = 1000000
+max_output = 128000
+cost_in = 2.0
+cost_out = 10.0
 
 [[models]]
-id = "deepseek/deepseek-r1"
+id = "anthropic/claude-opus-5.6"
+output = "text"
 provider = "openrouter"
-name = "DeepSeek R1 (reasoning)"
+name = "Claude Opus 5.6"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 64000
+supports_vision = true
+supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "deepseek", "reasoning", "cheap"]
+tags = ["openrouter", "anthropic", "text", "vision", "reasoning"]
+context = 1000000
+max_output = 128000
+cost_in = 4.0
+cost_out = 20.0
 
 [[models]]
-id = "qwen/qwq-32b"
+id = "google/gemini-helium"
+output = "text"
 provider = "openrouter"
-name = "QwQ 32B (reasoning)"
+name = "Gemini Helium"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 32768
+supports_vision = true
+supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "qwen", "reasoning"]
+tags = ["openrouter", "google", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 65536
+cost_in = 1.5
+cost_out = 7.5
 
-# Mistral 5 series (preview on OpenRouter - ids, context figures and prices
-# are preview values; verify at https://openrouter.ai/mistralai)
+[[models]]
+id = "google/gemini-4-neon"
+output = "text"
+provider = "openrouter"
+name = "Gemini 4 Neon"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = true
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "google", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 943718
+cost_in = 3.0
+cost_out = 15.0
 
 [[models]]
 id = "mistralai/mistral-5-flash"
+output = "text"
 provider = "openrouter"
-name = "Mistral 5 Flash (preview)"
+name = "Mistral 5 Flash"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 1048576
+supports_vision = true
 supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "mistral", "preview", "long-context", "vision"]
+tags = ["openrouter", "mistralai", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 262144
 cost_in = 0.084
 cost_out = 0.24
-notes = "Preview: 1M context, tool calling and reasoning_effort supported. Prices are OpenRouter launch rates - verify before relying on them."
 
 [[models]]
 id = "mistralai/mistral-5-nano"
+output = "text"
 provider = "openrouter"
-name = "Mistral 5 Nano (preview)"
+name = "Mistral 5 Nano"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-context = 1048576
+supports_vision = true
 supports_tools = true
 supports_thinking = true
-tags = ["openrouter", "mistral", "preview", "cheap", "long-context", "vision"]
+tags = ["openrouter", "mistralai", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 262144
 cost_in = 0.042
 cost_out = 0.12
-notes = "Preview: 1M context. Sources list $0.042-$0.0525 in / $0.12-$0.15 out per 1M tokens - verify at openrouter.ai."
-
-# --- Direct OpenAI -------------------------------------------------------------
-# These use the bare model IDs returned by https://api.openai.com/v1/models and
-# authenticate with OPENAI_API_KEY. OpenRouter entries above use
-# OPENROUTER_API_KEY instead. Reasoning/tool conflicts that require Responses
-# are handled by Axiomant's compatibility fallback; Responses-only Pro/Codex
-# models are intentionally excluded.
-# Context, output, modality and pricing metadata: OpenAI model documentation.
 
 [[models]]
-id = "chat-latest"
-provider = "openai"
-name = "Chat Latest (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 400000
-max_output = 128000
+id = "moonshotai/kimi-k3.1-pro"
+output = "text"
+provider = "openrouter"
+name = "Kimi K3.1 Pro"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = true
 supports_tools = true
-temperature = 1.0
-supports_thinking = false
-tags = ["openai", "direct", "vision"]
-cost_in = 5
-cost_out = 30
-notes = "Latest Instant model used in ChatGPT; text and image input."
-
-[[models]]
-id = "gpt-5.2"
-provider = "openai"
-name = "GPT-5.2 (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 400000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
 supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 1.75
-cost_out = 14
-notes = "Previous flagship; text and image input, configurable reasoning."
+tags = ["openrouter", "moonshotai", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 943718
+cost_in = 0.3
+cost_out = 8.0
 
 [[models]]
-id = "gpt-5.4"
-provider = "openai"
-name = "GPT-5.4 (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
+id = "minimax/minimax-m4"
+output = "text"
+provider = "openrouter"
+name = "MiniMax M4"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = true
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "minimax", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 943718
+cost_in = 0.8
+cost_out = 3.1
+
+[[models]]
+id = "z-ai/glm-5.4"
+output = "text"
+provider = "openrouter"
+name = "GLM 5.4"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = true
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "z-ai", "text", "vision", "reasoning"]
+context = 1048576
+max_output = 943718
+cost_in = 1.4
+cost_out = 4.4
+
+[[models]]
+id = "openai/gpt-6.3-astra"
+output = "text"
+provider = "openrouter"
+name = "GPT-6.3 Astra"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = true
+supports_tools = true
+supports_thinking = true
+tags = ["openrouter", "openai", "text", "vision", "reasoning"]
 context = 1050000
 max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 2.5
-cost_out = 15
-notes = "Text and image input, configurable reasoning."
+cost_in = 8.0
+cost_out = 40.0
 
-[[models]]
-id = "gpt-5.4-mini"
-provider = "openai"
-name = "GPT-5.4 mini (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 400000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 0.75
-cost_out = 4.5
-notes = "Compact model for coding and agent workloads; text and image input."
-
-[[models]]
-id = "gpt-5.4-nano"
-provider = "openai"
-name = "GPT-5.4 nano (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 400000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 0.2
-cost_out = 1.25
-notes = "Low-cost model; text and image input, configurable reasoning."
-
-[[models]]
-id = "gpt-5.5"
-provider = "openai"
-name = "GPT-5.5 (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 5
-cost_out = 30
-notes = "Text and image input, configurable reasoning."
-
-[[models]]
-id = "gpt-5.6-luna"
-provider = "openai"
-name = "GPT-5.6 Luna (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 0.2
-cost_out = 1.2
-notes = "Cost-sensitive workloads; text and image input."
-
-[[models]]
-id = "gpt-5.6-sol"
-provider = "openai"
-name = "GPT-5.6 Sol (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 5
-cost_out = 30
-notes = "Professional and coding workloads; text and image input."
-
-[[models]]
-id = "gpt-5.6-terra"
-provider = "openai"
-name = "GPT-5.6 Terra (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 2
-cost_out = 12
-notes = "Balanced intelligence and cost; text and image input."
-
-[[models]]
-id = "gpt-6-astra"
-provider = "openai"
-name = "GPT-6 Astra (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 10
-cost_out = 50
-notes = "Reasoning model for complex work; text and image input."
+# --- OpenAI / direct chat ---
 
 [[models]]
 id = "gpt-6-luna"
+output = "text"
+supports_vision = true
 provider = "openai"
 name = "GPT-6 Luna (direct)"
 base_url = "https://api.openai.com/v1"
@@ -406,39 +310,9 @@ cost_out = 0.5
 notes = "Efficient high-volume model; text and image input."
 
 [[models]]
-id = "gpt-6-sol"
-provider = "openai"
-name = "GPT-6 Sol (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 2
-cost_out = 10
-notes = "Coding and agentic workflows; text and image input."
-
-[[models]]
-id = "gpt-6.1-sol"
-provider = "openai"
-name = "GPT-6.1 Sol (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 2
-cost_out = 10
-notes = "Near-flagship performance at lower cost; text and image input."
-
-[[models]]
 id = "gpt-6.1-terra"
+output = "text"
+supports_vision = true
 provider = "openai"
 name = "GPT-6.1 Terra (direct)"
 base_url = "https://api.openai.com/v1"
@@ -454,23 +328,9 @@ cost_out = 5
 notes = "Visual reasoning and computer use; text and image input."
 
 [[models]]
-id = "gpt-6.2-astra"
-provider = "openai"
-name = "GPT-6.2 Astra (direct)"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context = 1050000
-max_output = 128000
-supports_tools = true
-temperature = 1.0
-supports_thinking = true
-tags = ["openai", "direct", "vision", "reasoning"]
-cost_in = 8
-cost_out = 40
-notes = "Reasoning, coding and document editing; text and image input."
-
-[[models]]
 id = "gpt-6.2-sol"
+output = "text"
+supports_vision = true
 provider = "openai"
 name = "GPT-6.2 Sol (direct)"
 base_url = "https://api.openai.com/v1"
@@ -487,6 +347,8 @@ notes = "Everyday coding and agents; text and image input."
 
 [[models]]
 id = "gpt-6.3-astra"
+output = "text"
+supports_vision = true
 provider = "openai"
 name = "GPT-6.3 Astra (direct)"
 base_url = "https://api.openai.com/v1"
@@ -501,14 +363,242 @@ cost_in = 8
 cost_out = 40
 notes = "Flagship reasoning and coding model; text, image and audio input."
 
-# --- Direct providers (optional) ----------------------------------------------
-#
-# [[models]]
-# id = "gpt-4o"
-# provider = "openai"
-# name = "GPT-4o (direct)"
-# base_url = "https://api.openai.com/v1"
-# api_key_env = "OPENAI_API_KEY"
-# context = 128000
-# supports_tools = true
-# tags = ["openai", "vision"]
+# --- OpenAI / direct media ---
+
+[[models]]
+id = "gpt-image-2"
+output = "image"
+provider = "openai"
+name = "GPT Image 2"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["image", "media"]
+extra_body = { output_format = "png", size = "1024x1024" }
+
+[[models]]
+id = "gpt-4o-mini-tts"
+output = "speech"
+provider = "openai"
+name = "GPT-4o mini TTS"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["speech", "media"]
+extra_body = { voice = "alloy", response_format = "mp3" }
+
+# --- OpenRouter / images ---
+
+[[models]]
+id = "openai/gpt-image-2"
+output = "image"
+provider = "openrouter"
+name = "GPT Image 2"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "openai", "image", "media"]
+extra_body = { output_format = "png" }
+
+[[models]]
+id = "openai/gpt-image-2.6-flare"
+output = "image"
+provider = "openrouter"
+name = "GPT Image 2.6 Flare"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "openai", "image", "media"]
+extra_body = { output_format = "png" }
+
+[[models]]
+id = "google/gemini-nano-banana-3"
+output = "image"
+provider = "openrouter"
+name = "Nano Banana 3"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "google", "image", "media"]
+
+[[models]]
+id = "meta/muse-image-2"
+output = "image"
+provider = "openrouter"
+name = "Muse Image 2"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "meta", "image", "media"]
+extra_body = { output_format = "png" }
+
+[[models]]
+id = "qwen/qwen-image-3-pro"
+output = "image"
+provider = "openrouter"
+name = "Qwen Image 3 Pro"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "qwen", "image", "media"]
+
+[[models]]
+id = "black-forest-labs/flux-3-1-image"
+output = "image"
+provider = "openrouter"
+name = "FLUX 3.1 Image"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "black-forest-labs", "image", "media"]
+extra_body = { output_format = "png" }
+
+# --- OpenRouter / video ---
+
+[[models]]
+id = "x-ai/grok-imagine-video-1.5"
+output = "video"
+provider = "openrouter"
+name = "Grok Imagine Video 1.5"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "x-ai", "video", "media"]
+extra_body = { duration = 4, resolution = "720p", aspect_ratio = "16:9" }
+
+[[models]]
+id = "meta/muse-video-2"
+output = "video"
+provider = "openrouter"
+name = "Muse Video 2"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "meta", "video", "media"]
+extra_body = { duration = 4, resolution = "720p", aspect_ratio = "16:9" }
+
+[[models]]
+id = "bytedance/seedance-2.6-flash"
+output = "video"
+provider = "openrouter"
+name = "Seedance 2.6 Flash"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "bytedance", "video", "media"]
+extra_body = { duration = 4, resolution = "720p", aspect_ratio = "16:9" }
+
+[[models]]
+id = "google/veo-3.1-lite"
+output = "video"
+provider = "openrouter"
+name = "Veo 3.1 Lite"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "google", "video", "media"]
+extra_body = { duration = 4, resolution = "720p", aspect_ratio = "16:9" }
+
+# --- OpenRouter / speech and music ---
+
+[[models]]
+id = "qwen/qwen-audio-3.1-tts-flash"
+output = "speech"
+provider = "openrouter"
+name = "Qwen-Audio-3.1-TTS Flash"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "qwen", "speech", "media"]
+extra_body = { voice = "Eric_v3.1" }
+
+[[models]]
+id = "elevenlabs/eleven-v4"
+output = "speech"
+provider = "openrouter"
+name = "Eleven v4"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "elevenlabs", "speech", "media"]
+extra_body = { voice = "george" }
+
+[[models]]
+id = "google/lyria-4"
+output = "music"
+provider = "openrouter"
+name = "Lyria 4"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "google", "music", "media"]
+
+[[models]]
+id = "google/lyria-3-clip-preview"
+output = "music"
+provider = "openrouter"
+name = "Lyria 3 Clip Preview"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "google", "music", "media"]
+
+# --- Optional direct providers / separate keys ---
+
+[[models]]
+id = "grok-imagine-video-1.5"
+output = "video"
+provider = "xai"
+name = "Grok Imagine Video 1.5"
+base_url = "https://api.grok.com/v1"
+api_key_env = "XAI_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["video", "media"]
+extra_body = { duration = 5 }
+
+[[models]]
+id = "music_v1"
+output = "music"
+provider = "elevenlabs"
+name = "Eleven Music"
+base_url = "https://api.elevenlabs.io/v1"
+api_key_env = "ELEVENLABS_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["music", "media"]
+extra_body = { music_length_ms = 30000 }

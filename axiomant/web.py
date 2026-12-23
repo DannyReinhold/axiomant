@@ -6,7 +6,7 @@ import logging
 import os
 import secrets
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
 from pathlib import Path
 
@@ -18,8 +18,11 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from .agent import Agent
+from . import media
 from .dispatcher import ReminderDispatcher
-from .web_controls import controls, manage
+from .web_controls import controls, manage, model_config, model_options
+from .web_commands import command
+from .web_mcp import inventory
 from .web_markdown import markdown_nodes
 from .events import ToolResult
 from .llm import LLMClient
@@ -47,12 +50,16 @@ def transcript(chat, thinking):
             items.append(dict(role=role, text=text, label=calls.get(msg.get("tool_call_id"), "Tool"),
                               ok=msg.get("tool_ok", True)))
         elif text:
-            items.append(dict(role=role, text=text))
+            item = dict(role=role, text=text, model=msg.get("model", ""))
+            if role == 'assistant' and media.valid_name(msg.get('media')):
+                item['media'] = msg['media']
+            items.append(item)
     return items
 
 
 class LiveTurn:
-    def __init__(self, chat, prompt, thinking):
+    def __init__(self, chat, prompt, thinking, model):
+        self.model = model
         self.chat_id = chat.id
         self.items = transcript(chat, thinking) + [dict(role="user", text=prompt)]
         self.offset = len(self.items) - 1
@@ -92,7 +99,7 @@ class LiveTurn:
     def content(self, delta):
         with self.condition:
             if self.items[-1]["role"] != "assistant":
-                self._add("assistant", "")
+                self._add("assistant", "", model=self.model)
             self.items[-1]["text"] += delta
             self.version += 1
 
@@ -124,7 +131,8 @@ class LiveTurn:
 
 
 class Workspace:
-    def __init__(self, cfg, client, mcp=None):
+    def __init__(self, cfg, client, mcp=None, *, allow_stdio=False):
+        self.allow_stdio = allow_stdio
         self.cfg = deepcopy(cfg)
         self.cfg.shell.confirm = True
         self.dispatcher = ReminderDispatcher(cfg.reminders_dir, cfg.reminders.poll_interval, self.dispatch)
@@ -152,10 +160,37 @@ class Workspace:
             if not self.turn and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
                 self.dispatcher.dispatch_one(self.store, self.cfg.llm.model, self.launch)
 
-    def launch(self, chat, prompt, reminder=None):
+    def turn_config(self, chat, model=None):
+        # An empty draft has no previously used model. Never change the global
+        # client or its endpoint while selecting a model for a single chat.
+        if model is None:
+            model = (chat.model if chat.messages else '') or self.cfg.llm.model
+        if model == self.cfg.llm.model:
+            return self.cfg
+        return model_config(self.cfg, model)
+
+    @contextmanager
+    def client_for(self, cfg):
+        if cfg is self.cfg or media.generator(cfg):
+            yield self.client
+            return
+        client = LLMClient(cfg.llm)
+        try:
+            yield client
+        finally:
+            client.close()
+
+    def launch(self, chat, prompt, reminder=None, *, model=None):
+        cfg = self.turn_config(chat, model)
+        if not chat.revision:
+            chat.model = cfg.llm.model
+            self.store.save(chat)
         self.errors.pop(chat.id, None)
-        self.turn = LiveTurn(chat, prompt, self.cfg.ui.show_thinking)
-        self.worker = threading.Thread(target=self.run, args=(chat, prompt, self.turn, reminder))
+        self.turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
+        spec = media.generator(cfg)
+        if spec:
+            self.turn.status = "Generating " + spec.output
+        self.worker = threading.Thread(target=self.run, args=(chat, prompt, self.turn, reminder, cfg))
         try:
             self.worker.start()
         except Exception:
@@ -163,7 +198,7 @@ class Workspace:
             raise
         return dict(id=chat.id)
 
-    def start(self, key, prompt, project=''):
+    def start(self, key, prompt, project='', model=None):
         with self.lock:
             if self.turn:
                 raise HTTPException(409, "Another turn is running")
@@ -176,18 +211,20 @@ class Workspace:
                     self.store.db.project_directory(project)
                 chat = self.store.draft(self.cfg.llm.model)
                 chat.title, chat.project = prompt[:48], project
-                self.store.save(chat)
-            return self.launch(chat, prompt)
+            return self.launch(chat, prompt, model=model)
 
-    def run(self, chat, prompt, turn, reminder):
+    def run(self, chat, prompt, turn, reminder, cfg):
         error = None
         try:
-            agent = Agent(self.cfg, self.store, self.client, mcp=self.mcp, confirm_fn=turn.confirm,
-                          detailed_review=True, reminder_store=self.dispatcher.store)
-            if reminder:
-                agent.reminder_lease = (reminder, self.dispatcher.store)
-            agent.chat = chat
-            agent.run(prompt, turn)
+            with self.client_for(cfg) as client:
+                agent = Agent(cfg, self.store, client, mcp=self.mcp, confirm_fn=turn.confirm,
+                              detailed_review=True, reminder_store=self.dispatcher.store)
+                if reminder:
+                    agent.reminder_lease = (reminder, self.dispatcher.store)
+                agent.chat = chat
+                agent.run(prompt, turn)
+        except media.MediaError as exc:
+            error = str(exc)
         except Exception as exc:
             logging.exception("Web turn failed")
             error = f"{type(exc).__name__}: turn failed. Check the server log."
@@ -213,23 +250,29 @@ class Workspace:
                     turn.condition.notify_all()
         if self.worker:
             self.worker.join()
+        if self.mcp:
+            self.mcp.stop()
 
     def controls(self):
         with self.lock:
             return controls(self)
 
-    def state(self, key, known):
+    def state(self, key, known, *, include_models=False):
         with self.lock:
-            rows = self.store.db.read("SELECT id,title,revision,project FROM chats ORDER BY updated_at DESC,id")
+            rows = self.store.db.read("SELECT id,title,revision,project,model FROM chats ORDER BY updated_at DESC,id")
             turn = self.turn
             ui = self.cfg.ui
-            data = dict(model=self.cfg.llm.model, projects=self.store.db.projects(),
+            saved = next((r['model'] for r in rows if r['id'] == key), '')
+            data = dict(model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
+                        projects=self.store.db.projects(),
                         foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=[dict(r) for r in rows],
                         active=turn.chat_id if turn else None, error=self.errors.get(key))
+            if include_models:
+                data['models'] = model_options(self.cfg)
             if turn and key == turn.chat_id:
                 with turn.condition:
                     version = turn.prefix + str(turn.version)
-                    data.update(version=version, status=turn.status, approval=turn.pending)
+                    data.update(version=version, status=turn.status, approval=turn.pending, chatModel=turn.model)
                     if known != version:
                         # A reconnect needs history; subsequent polls only need the live tail.
                         offset = turn.offset if (known or "").startswith(turn.prefix) else 0
@@ -253,9 +296,14 @@ class Workspace:
             raise HTTPException(400)
         if 'op' in body:
             with self.lock:
+                if body["op"] == "command":
+                    return command(self, body)
+                if body["op"] == "mcp_status":
+                    return inventory(self)
                 return manage(self, body)
         if isinstance(body.get("prompt"), str) and body["prompt"].strip():
-            return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""))
+            return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""),
+                              model=body.get("model"))
         if isinstance(body.get("allow"), bool):
             with self.lock:
                 if not self.turn:
@@ -269,16 +317,31 @@ def create_app(workspace, token):
     if len(token) < 32 or not token.isascii() or not token.isprintable() or ' ' in token:
         raise ValueError("Set AXIOMANT_WEB_TOKEN to a random token of at least 32 ASCII characters")
 
-    async def api(request):
+    def authenticate(request):
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
                                       f"Bearer {token}".encode()):
             raise HTTPException(401, "Invalid access token")
+
+    async def generated(request):
+        authenticate(request)
+        name = request.path_params['name']
+        try:
+            path = await run_in_threadpool(media.file_path, workspace.cfg.files_dir, name)
+        except (ValueError, OSError):
+            raise HTTPException(404) from None
+        return FileResponse(path, media_type=media.MIME[path.suffix[1:]], headers={
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'"})
+
+    async def api(request):
+        authenticate(request)
         if request.method == "GET":
             q = request.query_params
             if 'controls' in q:
                 result = await run_in_threadpool(workspace.controls)
             else:
-                result = await run_in_threadpool(workspace.state, q.get("id"), q.get("version"))
+                result = await run_in_threadpool(workspace.state, q.get("id"), q.get("version"),
+                                                 include_models='models' in q)
         else:
             buf = bytearray()
             async for chunk in request.stream():
@@ -300,7 +363,7 @@ def create_app(workspace, token):
         if name not in ("index.html", "app.js", "style.css"):
             raise HTTPException(404)
         return FileResponse(STATIC / name, headers={
-            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
     @asynccontextmanager
@@ -314,10 +377,10 @@ def create_app(workspace, token):
             await run_in_threadpool(workspace.close)
 
     return Starlette(lifespan=lifespan, routes=[Route("/api", api, methods=["GET", "POST"]),
-                             Route("/", asset), Route("/{file}", asset)])
+                             Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
 
 
-def serve(cfg, port):
+def serve(cfg, port, *, allow_stdio=False):
     token = os.environ.pop("AXIOMANT_WEB_TOKEN", "")
     client = LLMClient(cfg.llm)
     mcp = workspace = None
@@ -325,7 +388,7 @@ def serve(cfg, port):
         servers = [s for s in cfg.mcp_servers if s.enabled]
         if servers:
             mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
-        workspace = Workspace(cfg, client, mcp)
+        workspace = Workspace(cfg, client, mcp, allow_stdio=allow_stdio)
         app = create_app(workspace, token)
         if not cfg.llm.model:
             models = client.models()
@@ -334,12 +397,9 @@ def serve(cfg, port):
             cfg.llm.model = workspace.cfg.llm.model = models[0]
         if mcp:
             mcp.start(connect_timeout=cfg.mcp_connect_timeout)
-        try:
-            uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, ws="none")
-        finally:
-            workspace.close()
+        uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, ws="none")
     finally:
+        if workspace:
+            workspace.close()
         (workspace.client if workspace else client).close()
-        if mcp:
-            mcp.stop()
     return 0

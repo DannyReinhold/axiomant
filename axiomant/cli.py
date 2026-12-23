@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__
+from . import __version__, media
 from .config import SAMPLE_CONFIG, AppConfig, load_config
 from .shell_tool import build_tool_schema
 from .screenshot_tool import TOOL_SCHEMA as SCREENSHOT_TOOL_SCHEMA
@@ -71,6 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="use the scrollback interface for this session")
 
     web = add("web", help="serve the private browser UI on loopback")
+    web.add_argument("--allow-stdio-mcp", action="store_true",
+                     help="allow the browser to register and start local MCP programs")
     web.add_argument("--port", type=int, default=8765, help="local HTTP port (default 8765)")
 
     ask = add("ask", help="one-shot: ask a question, print the answer, exit")
@@ -134,7 +136,7 @@ def _cmd_web(cfg: AppConfig, args) -> int:
         from .web import serve
     except ImportError as exc:
         raise RuntimeError("install the web extra: pip install 'axiomant[web]'") from exc
-    return serve(cfg, args.port)
+    return serve(cfg, args.port, allow_stdio=args.allow_stdio_mcp)
 
 
 def _cmd_interactive(cfg: AppConfig, args) -> int:
@@ -183,7 +185,7 @@ def _cmd_ask(cfg: AppConfig, args) -> int:
 
     mcp = None
     servers = [s for s in cfg.mcp_servers if s.enabled]
-    if servers:
+    if servers and not media.generator(cfg):
         mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
         mcp.start(connect_timeout=cfg.mcp_connect_timeout)
         for name, status, count in mcp.summary():
@@ -238,6 +240,8 @@ def _cmd_ask(cfg: AppConfig, args) -> int:
         rc = 1
     else:
         renderer.flush()
+        if agent.chat and agent.chat.messages and agent.chat.messages[-1].get("media"):
+            console.print(Text(str(cfg.files_dir / agent.chat.messages[-1]["media"])))
     finally:
         if mcp:
             mcp.stop()
@@ -540,22 +544,15 @@ def _cmd_models(cfg: AppConfig, args) -> int:
         return 0
     table = Table(header_style="bold", title="model catalog")
     table.add_column("#", justify="right", style="dim", no_wrap=True)
-    table.add_column("model", style="cyan", no_wrap=True)
-    table.add_column("name")
-    table.add_column("provider")
+    table.add_column("model / provider", style="cyan", overflow="fold", ratio=3)
+    table.add_column("capabilities", ratio=2, overflow="fold")
     table.add_column("ctx", justify="right")
-    table.add_column("tags")
     cur = (cfg.llm.model or "").lower()
     for i, m in enumerate(catalog, 1):
-        is_cur = m.id.lower() == cur or m.id.rsplit("/", 1)[-1].lower() == cur
-        table.add_row(
-            f"{i}{' *' if is_cur else ''}",
-            m.id,
-            m.name,
-            m.provider,
-            format_context(m.context) if m.context else "?",
-            ", ".join(m.tags),
-        )
+        is_cur = m.id.lower() == cur
+        label = f"{m.id}\n{m.provider} / {m.label}"
+        table.add_row(f"{i}{' *' if is_cur else ''}", label, m.capabilities,
+                      format_context(m.context) if m.context else "-")
     console.print(table)
     console.print("[dim]* = current default.  set it with: axiomant model <id|name|#>[/]")
     return 0
@@ -589,7 +586,7 @@ def _cmd_model(cfg: AppConfig, args) -> int:
         return 1
     apply_spec(cfg.llm, spec)
     with console.status("[dim]checking reachability\u2026[/]"):
-        reachable = probe_endpoint(cfg.llm.base_url, cfg.llm.api_key)
+        reachable = spec.output != "text" or probe_endpoint(cfg.llm.base_url, cfg.llm.api_key)
     if not reachable:
         Console(stderr=True).print(
             f"[red]endpoint {cfg.llm.base_url} is not reachable[/] "
@@ -608,6 +605,9 @@ def _cmd_tools(cfg: AppConfig, args) -> int:
     from .mcp_manager import MCPManager
 
     console = Console()
+    if media.generator(cfg):
+        console.print("Media models use the current prompt only, without tools.")
+        return 0
     table = Table(header_style="bold", title="tools available to the model")
     table.add_column("name", style="cyan", no_wrap=True)
     table.add_column("source")
@@ -700,6 +700,10 @@ def main(argv: list[str] | None = None) -> int:
     cfg.chat_dir.mkdir(parents=True, exist_ok=True)
 
     command = getattr(args, "command", None)
+    spec = media.generator(cfg)
+    if command in (None, "ask", "chat", "web") and spec and not spec.resolve_api_key():
+        print(f"Set {spec.api_key_env or 'the catalog API key'} to use {spec.id}", file=sys.stderr)
+        return 1
     handlers = {
         None: _cmd_interactive,
         "chat": _cmd_interactive,

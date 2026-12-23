@@ -16,7 +16,7 @@ from .events import ToolResult, TurnSink
 from .config import AppConfig
 from .compaction import compact_history, estimate_tokens, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError, is_tool_calling_rejection
-from . import reminders
+from . import media, reminders
 from . import shell_tool
 from . import screenshot_tool
 from .storage import Chat, messages_for_api
@@ -127,6 +127,8 @@ class Agent:
     # ------------------------------------------------------------------ tools
 
     def tools(self) -> list[dict]:
+        if media.generator(self.cfg):
+            return []
         out: list[dict] = []
         if self.cfg.shell.enabled:
             out.append(shell_tool.build_tool_schema(self.cfg.shell.shell))
@@ -224,13 +226,23 @@ class Agent:
         renderer = self._renderer
         assert renderer is not None
 
-        system_prompt = build_system_prompt(self.cfg, chat=chat, store=self.store)
+        spec = media.generator(self.cfg)
+        system_prompt = "" if spec else build_system_prompt(self.cfg, chat=chat, store=self.store)
         chat.messages.append({"role": "user", "content": user_text})
         if not chat.title or chat.title == "untitled":
             first = user_text.strip().splitlines()[0] if user_text.strip() else "untitled"
             chat.title = first[:48]
         chat.model = self.cfg.llm.model
         self.store.save(chat)
+
+        if spec:
+            renderer.notice(f"Generating {spec.output} with {spec.id}...")
+            name = media.generate(self.cfg, spec, user_text)
+            message = f"Generated {spec.output}: {name}"
+            chat.messages.append({"role": "assistant", "content": message, "model": spec.id,
+                                  "media": name})
+            renderer.content(message)
+            return
 
         self._overflow_handled = False
         self._pending_images = []
@@ -368,6 +380,7 @@ class Agent:
                     renderer.notice(f"[llm] response ended with finish_reason={finish_reason!r}")
                 if thinking_parts and self.cfg.store_thinking:
                     message["thinking"] = "".join(thinking_parts)
+                message["model"] = chat.model
                 chat.messages.append(message)
                 return
 
@@ -391,7 +404,7 @@ class Agent:
                 assistant_message["finish_reason"] = finish_reason
             if thinking_parts and self.cfg.store_thinking:
                 assistant_message["thinking"] = "".join(thinking_parts)
-            chat.messages.append(assistant_message)
+            chat.messages.append({**assistant_message, "model": chat.model})
             api_messages.append({
                 "role": "assistant", "content": assistant_message["content"],
                 "tool_calls": assistant_message["tool_calls"],
@@ -499,7 +512,7 @@ class Agent:
         thinking = "".join(thinking_parts)
         if not text.strip() and not thinking:
             return
-        message: dict[str, Any] = {"role": "assistant", "content": text or None, "interrupted": True}
+        message: dict[str, Any] = {"role": "assistant", "content": text or None, "interrupted": True, "model": chat.model}
         if thinking and self.cfg.store_thinking:
             message["thinking"] = thinking
         chat.messages.append(message)

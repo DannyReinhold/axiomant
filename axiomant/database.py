@@ -213,16 +213,34 @@ class Database:
         with self._lock, self._connection() as db:
             return db.execute(query, args).fetchall()
 
-    def add_project(self, name: str, directory: str) -> str:
+    def add_project(self, name: str, directory: str | None = None, *, create_under: Path | None = None) -> str:
+        """Link an existing directory or create exactly one new project in a trusted base."""
         name = name.strip().lower()
         if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", name) or name in {"add", "off", "list", "use"}:
             raise ValueError("Use a short project name with letters, digits, dots, underscores or hyphens.")
-        path = Path(directory).expanduser().resolve()
-        if not path.is_dir():
-            raise ValueError(f"Not a directory: {path}")
+        if create_under is None:
+            if not directory or not directory.strip():
+                raise ValueError("Directory required")
+            path = Path(directory).expanduser().resolve()
+            if not path.is_dir():
+                raise ValueError(f"Not a directory: {path}")
+        else:
+            if directory is not None or name.endswith("."):
+                raise ValueError("Use a project name without a path or trailing dot.")
+            # Resolve the trusted parent only. mkdir must reject existing leaves,
+            # including symlinks, rather than following or adopting them.
+            path = create_under.expanduser().resolve() / name
         with self.transaction() as db:
             if not db.execute("INSERT OR IGNORE INTO projects VALUES (?,?)", (name, str(path))).rowcount:
                 raise ValueError(f"Project already exists: {name}")
+            if create_under is not None:
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    path.mkdir(mode=0o700)
+                except FileExistsError as exc:
+                    raise ValueError(f"Path already exists: {exc.filename}. Link an existing directory instead.") from exc
+                except OSError as exc:
+                    raise ValueError(f"Cannot create project directory {path}: {exc.strerror}") from exc
         return name
 
     def projects(self) -> dict[str, str]:
