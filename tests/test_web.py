@@ -694,8 +694,9 @@ def test_round_decision_after_restart(workspace, decision):
 def test_composer_inline_editor_assets(workspace):
     with TestClient(create_app(workspace, TOKEN)) as browser:
         page = browser.get('/')
-        assert 'composerPreview' not in page.text
-        assert '/vendor/codemirror/codemirror.js' in page.text
+        html = page.text.replace('\r\n', '\n')
+        assert 'composerPreview' not in html
+        assert '/vendor/codemirror/codemirror.js' in html
         for asset in ('codemirror.js', 'codemirror.css', 'placeholder.js'):
             response = browser.get('/vendor/codemirror/' + asset)
             assert response.status_code == 200
