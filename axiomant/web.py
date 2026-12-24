@@ -22,7 +22,8 @@ from starlette.routing import Route
 
 from . import cancellation, uploads, maintenance, backups, migrations
 from .agent import Agent
-from . import media, media_options, media_presets, references
+from . import media, media_options, media_presets, problems, references, voice
+from .database import WEB_POLICIES
 from .dispatcher import ReminderDispatcher
 from .web_controls import controls, manage, model_config, model_options
 from .web_commands import command
@@ -55,6 +56,8 @@ def transcript(chat, thinking):
                               ok=msg.get("tool_ok", True)))
         elif text:
             item = dict(role=role, text=text, model=msg.get("model", ""))
+            if role == 'assistant' and msg.get('voice_turn'):
+                item['voiceTurn'] = msg['voice_turn']
             if role == 'assistant' and media.valid_name(msg.get('media')):
                 item['media'] = msg['media']
             if role == 'user' and msg.get('media_labels'):
@@ -100,14 +103,18 @@ class LiveTurn:
             cancellation.check()
             return self.answer or "no"
 
-    def decide(self, key, allow, *, remember_db=None):
+    def decide(self, key, allow, *, remember_db=None, everywhere=False):
         with self.condition:
             if self.cancel.is_set() or not self.pending or self.pending["id"] != key or self.answer:
-                raise HTTPException(409, "Approval expired or already answered")
+                raise HTTPException(409, "This request has expired or was already answered")
             if remember_db is not None:
                 if not allow or not self.pending['canTrustChat']:
-                    raise HTTPException(400, 'Only interactive shell or MCP calls can be approved for a chat')
-                remember_db.set_web_tool_policy(self.pending['kind'], self.chat_id, 'auto')
+                    raise HTTPException(400, 'Only eligible interactive calls can be approved for a chat')
+                if everywhere:
+                    remember_db.set_web_tool_policy(self.pending['kind'], '', 'auto')
+                # A chat-specific "ask" must not silently defeat "always allow".
+                remember_db.set_web_tool_policy(self.pending['kind'], self.chat_id,
+                                                'inherit' if everywhere else 'auto')
             self.answer = "yes" if allow else "no"
             self.condition.notify_all()
 
@@ -173,14 +180,21 @@ class Workspace:
         self.draining_until = 0.0
         self.errors = {}
 
+    def policies(self, key=''):
+        values = self.store.db.web_policies(key)
+        for kind in values:
+            enabled = {'shell': self.cfg.shell.enabled, 'mcp': not self.cfg.mcp_disabled,
+                       'remember': self.cfg.memory_enabled, 'forget_memory': self.cfg.memory_enabled}.get(
+                           kind, self.cfg.reminders.enabled if 'reminder' in kind else True)
+            values[kind] = (dict(locked=True, automatic=False, enabled=enabled) if self.force_confirm or not enabled
+                            else dict(locked=False, enabled=True, **values[kind]))
+        return values
+
     def policy(self, kind, key=''):
-        enabled = self.cfg.shell.enabled if kind == 'shell' else not self.cfg.mcp_disabled
-        if not enabled or self.force_confirm:
-            return dict(locked=True, automatic=False, enabled=enabled)
-        return dict(locked=False, enabled=True, **self.store.db.web_tool_policy(kind, key))
+        return self.policies(key)[kind]
 
     def confirm_interactive(self, turn, kind, label):
-        if self.force_confirm or (kind == 'mcp' and self.cfg.mcp_disabled):
+        if self.policy(kind)['locked']:
             return turn.confirm(label)
         return turn.confirm(label, kind=kind, db=self.store.db)
 
@@ -228,13 +242,15 @@ class Workspace:
         finally:
             self.preview_lock.release()
 
-    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None, media_input=None):
+    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None, media_input=None, spoken=False):
         if self.closing or time.monotonic() < self.draining_until:
-            raise HTTPException(503, "Workspace shutting down")
+            raise HTTPException(503, "Axiomant is about to restart for an update. Your text is kept; try again in about a minute.")
         if chat.id in self.turns:
             raise HTTPException(409, "This chat is already running")
         cfg = self.turn_config(chat, model)
         spec = media.generator(cfg)
+        if spoken and (spec or attachments is not None or media_input is not None or reminder):
+            raise ValueError('Voice conversations require a text model without attachments')
         if options is not None:
             custom = media_options.with_options(spec, options)
             if custom is not spec:
@@ -254,6 +270,7 @@ class Workspace:
             self.store.save(chat)
         self.errors.pop(chat.id, None)
         turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
+        turn.spoken = spoken
         turn.images = images
         turn.media_input = inputs
         if inputs:
@@ -267,9 +284,9 @@ class Workspace:
         except Exception:
             del self.turns[chat.id]
             raise
-        return dict(id=chat.id)
+        return dict(id=chat.id, voiceTurn=turn.prefix) if spoken else dict(id=chat.id)
 
-    def start(self, key, prompt, project='', model=None, options=None, attachments=None, media_input=None):
+    def start(self, key, prompt, project='', model=None, options=None, attachments=None, media_input=None, spoken=False):
         with self.lock:
             if key:
                 chat = self.chat(key)
@@ -281,7 +298,7 @@ class Workspace:
                 chat = self.store.draft(self.cfg.llm.model)
                 chat.title, chat.project = prompt[:48], project
             return self.launch(chat, prompt, model=model, options=options, attachments=attachments,
-                               media_input=media_input)
+                               media_input=media_input, spoken=spoken)
 
     def run(self, chat, prompt, turn, reminder, cfg):
         error = None
@@ -295,6 +312,7 @@ class Workspace:
                     agent.reminder_lease = (reminder, self.dispatcher.store)
                 else:
                     agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
+                agent.voice_turn = turn.prefix if turn.spoken else False
                 agent.input_images = turn.images
                 agent.media_input = turn.media_input
                 agent.chat = chat
@@ -305,7 +323,7 @@ class Workspace:
             error = str(exc)
         except Exception as exc:
             logging.exception("Web turn failed")
-            error = f"{type(exc).__name__}: turn failed. Check the server log."
+            error = problems.from_exception(exc, cfg)
         finally:
             cancellation.current.reset(token)
             if reminder:
@@ -355,7 +373,8 @@ class Workspace:
 
     def controls(self, key=''):
         with self.lock:
-            return dict(controls(self), shell=self.policy('shell', key), mcpPolicy=self.policy('mcp', key))
+            policies = self.policies(key)
+            return dict(controls(self), shell=policies['shell'], mcpPolicy=policies['mcp'], policies=policies)
 
     def state(self, key, known, *, include_models=False):
         with self.lock:
@@ -371,7 +390,8 @@ class Workspace:
                         chat['running'] = 'Approval needed' if running.pending else 'Running'
             ui = self.cfg.ui
             saved = next((r['model'] for r in rows if r['id'] == key), '')
-            data = dict(shell=self.policy('shell', key or ''), mcpPolicy=self.policy('mcp', key or ''),
+            policies = self.policies(key or '')
+            data = dict(shell=policies['shell'], mcpPolicy=policies['mcp'], policies=policies,
                         vision=bool(self.cfg.llm.supports_vision), model=self.cfg.llm.model, chatModel=saved or self.cfg.llm.model,
                         projects=self.store.db.projects(), alerts=[dict(a) for a in alerts],
                         foldTools=ui.fold_tools, foldThinking=ui.fold_thinking, chats=chats,
@@ -459,8 +479,10 @@ class Workspace:
                     with self.store.db.transaction() as db:
                         db.execute(query, (body.get("id"), body["turn"]))
                     return {}
-                if body["op"] in ("shell_policy", "mcp_policy"):
-                    kind = body["op"].split('_')[0]
+                if body['op'] in ('shell_policy', 'mcp_policy', 'tool_policy'):
+                    kind = body.get('kind') if body['op'] == 'tool_policy' else body['op'].split('_')[0]
+                    if kind not in WEB_POLICIES:
+                        raise ValueError('Unknown policy')
                     if self.policy(kind)['locked']:
                         raise HTTPException(403, 'Tool policy locked by server')
                     key = body.get('id')
@@ -480,19 +502,20 @@ class Workspace:
         if isinstance(body.get("prompt"), str) and body["prompt"].strip():
             return self.start(body.get("id"), body["prompt"].strip(), body.get("project", ""),
                               model=body.get("model"), options=body.get("options"), attachments=body.get("attachments"),
-                              media_input=body.get("mediaInput"))
+                              media_input=body.get("mediaInput"), spoken=body.get("spoken") is True)
         if isinstance(body.get("allow"), bool):
             with self.lock:
                 remember = body.get('scope', 'once')
-                if remember not in ('once', 'chat'):
+                if remember not in ('once', 'chat', 'global'):
                     raise HTTPException(400)
                 for turn in self.turns.values():
                     with turn.condition:
                         if turn.pending and turn.pending['id'] == body.get('id'):
                             turn.decide(body['id'], body['allow'],
-                                        remember_db=self.store.db if remember == 'chat' else None)
+                                        remember_db=self.store.db if remember != 'once' else None,
+                                        everywhere=remember == 'global')
                             return {}
-                raise HTTPException(409, "Approval expired or already answered")
+                raise HTTPException(409, "This request has expired or was already answered")
         raise HTTPException(400)
 
 
@@ -546,6 +569,37 @@ def create_app(workspace, token):
         return FileResponse(path, media_type=media.MIME[path.suffix[1:]], headers={
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'"})
+
+    audio_slots = threading.BoundedSemaphore(2)
+
+    async def audio(request):
+        authenticate(request)
+        if not audio_slots.acquire(blocking=False):
+            raise HTTPException(429, 'Voice service busy')
+        try:
+            speech = request.path_params['action'] == 'speech'
+            data = bytearray()
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > (32768 if speech else voice.MAX_INPUT):
+                    raise HTTPException(413, 'Recording or reply too long')
+                data.extend(chunk)
+            headers = {'Cache-Control':'private, no-store'}
+            if speech:
+                body = json.loads(data)
+                if not isinstance(body, dict):
+                    raise ValueError()
+                sound = await run_in_threadpool(voice.speak, body.get('text'), body.get('voice'))
+                return Response(sound, media_type='audio/mpeg', headers=headers)
+            if request.path_params['action'] != 'transcribe':
+                raise HTTPException(404)
+            text = await run_in_threadpool(voice.transcribe, bytes(data))
+            return JSONResponse({'text':text}, headers=headers)
+        except media.MediaError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        except (ValueError,RecursionError):
+            raise HTTPException(400, 'Invalid voice input') from None
+        finally:
+            audio_slots.release()
 
     async def upload(request):
         authenticate(request)
@@ -603,7 +657,7 @@ def create_app(workspace, token):
 
     async def asset(request):
         name = request.url.path[1:] or "index.html"
-        if name not in ("index.html", "app.js", "references.js", "compact.js", "style.css"):
+        if name not in ("index.html", "app.js", "references.js", "compact.js", "voice.js", "style.css"):
             raise HTTPException(404)
         return FileResponse(STATIC / name, headers={
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -627,6 +681,7 @@ def create_app(workspace, token):
                              Route('/maintenance/drain', drain, methods=['POST']),
                              Route("/api", api, methods=["GET", "POST"]),
                              Route("/references/{key}", photo),
+                             Route("/voice/{action}", audio, methods=["POST"]),
                              Route("/upload", upload, methods=["POST"]),
                              Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
 
