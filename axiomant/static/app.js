@@ -145,7 +145,6 @@ function attachmentIssue(files) {
 function showAttachments() {
   const files = attachments();
   showInputMode();
-  $('prompt').required = !!mediaSpec() || !files.length;
   const tray = $('attachments');
   tray.querySelectorAll('img').forEach(img => URL.revokeObjectURL(img.src));
   tray.replaceChildren(...files.map((file, index) => {
@@ -185,12 +184,7 @@ function attach(files) {
 }
 $('attach').onclick = () => { if (!posting) $('files').click(); };
 $('files').onchange = e => { attach([...e.target.files]); e.target.value = ''; };
-$('prompt').onpaste = e => {
-  const files = [...e.clipboardData.files];
-  if (!files.length) return;
-  e.preventDefault();
-  attach(files);
-};
+
 async function uploadAttachments(files, status = $('fileStatus')) {
   const names = [];
   for (const file of files) {
@@ -474,8 +468,6 @@ async function post(body) {
         settingsByChat.delete(settingsKey(body.model));
       }
       $('prompt').value = '';
-      $('composerPreview').hidden = true;
-      $('composerPreview').replaceChildren();
       select(result.id);
     } else {
       $('review').hidden = true;
@@ -492,32 +484,147 @@ async function post(body) {
   }
 }
 
-let composerPreviewTimer = 0, composerPreviewGeneration = 0;
-async function updateComposerPreview() {
-  const generation = ++composerPreviewGeneration;
-  const text = $('prompt').value;
-  const box = $('composerPreview');
-  if (!text.trim() || text.startsWith('/')) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
+// Keep the Markdown source as the only value used by drafts, commands and send.
+// Complete code fences and block quotes are replaced visually in place.
+const composerSource = $('prompt');
+const composerNativeValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+const composerEditor = CodeMirror.fromTextArea(composerSource, {
+  mode: 'null', lineWrapping: true, lineNumbers: false, viewportMargin: Infinity,
+  extraKeys: {'Shift-Enter': 'newlineAndIndent'},
+  placeholder: composerSource.placeholder, screenReaderLabel: 'Message'
+});
+composerEditor.setSize(null, 'auto');
+composerEditor.getWrapperElement().classList.add('composer-editor');
+composerEditor.getInputField().addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  attach(files);
+});
+composerSource.focus = () => composerEditor.focus();
+composerSource.addEventListener('input', () => {
+  if (composerSyncing) return;
+  if (composerSource.value !== composerEditor.getValue()) {
+    composerSyncing = true;
+    composerEditor.setValue(composerSource.value);
+    composerSyncing = false;
   }
-  try {
-    const data = await api('', {op:'markdown_preview', text});
-    if (generation !== composerPreviewGeneration) return;
-    box.replaceChildren();
-    renderMarkdown(box, data.nodes);
-    box.hidden = false;
-  } catch (err) {
-    if (generation === composerPreviewGeneration) box.hidden = true;
+});
+composerSource.addEventListener('change', () => composerEditor.refresh());
+composerSource.addEventListener('invalid', () => composerEditor.focus());
+Object.defineProperty(composerSource, 'readOnly', {
+  get() { return composerEditor.getOption('readOnly'); },
+  set(value) { composerEditor.setOption('readOnly', value); }
+});
+Object.defineProperty(composerSource, 'placeholder', {
+  get() { return composerEditor.getOption('placeholder'); },
+  set(value) { composerEditor.setOption('placeholder', value); }
+});
+Object.defineProperty(composerSource, 'value', {
+  get() { return composerEditor.getValue(); },
+  set(value) {
+    composerSyncing = true;
+    composerEditor.setValue(String(value ?? ''));
+    composerNativeValue.set.call(composerSource, composerEditor.getValue());
+    composerSyncing = false;
+    composerSource.dispatchEvent(new Event('input', {bubbles:true}));
   }
+});
+const composer = composerSource;
+let composerPreviewTimer = 0;
+const composerBlocks = new Map();
+
+function composerBlockRanges(text) {
+  if (!text.trim() || text.startsWith('/')) return [];
+  const lines = text.split('\n'), ranges = [];
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], opening = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      const closing = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (closing && closing[1][0] === fence.char && closing[1].length >= fence.length) {
+        ranges.push({from:{line:fence.line,ch:0}, to:{line:i,ch:line.length}, kind:'code', language:fence.info});
+        fence = null;
+      }
+    } else if (opening) {
+      fence = {line:i, char:opening[1][0], length:opening[1].length, info:opening[2].trim()};
+    }
+  }
+  const fencedLines = new Set();
+  for (const range of ranges)
+    for (let i = range.from.line; i <= range.to.line; i++) fencedLines.add(i);
+  let quote = null;
+  const flushQuote = end => {
+    if (!quote) return;
+    if (end > quote.start && lines.slice(quote.start, end).every(line => /^ {0,3}>/.test(line))) {
+      ranges.push({from:{line:quote.start,ch:0}, to:{line:end-1,ch:lines[end-1].length}, kind:'quote'});
+    }
+    quote = null;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (!fencedLines.has(i) && /^ {0,3}>/.test(lines[i])) {
+      if (!quote) quote = {start:i};
+    } else flushQuote(i);
+  }
+  flushQuote(lines.length);
+  return ranges.sort((a,b) => a.from.line - b.from.line);
+}
+
+function composerPreviewNode(block, lines) {
+  if (block.kind === 'code') {
+    const node = element('pre', lines.slice(block.from.line + 1, block.to.line).join('\n'), 'composer-code-preview');
+    if (block.language) node.dataset.language = block.language;
+    return node;
+  }
+  const node = element('blockquote', '', 'composer-quote-preview');
+  for (const line of lines.slice(block.from.line, block.to.line + 1))
+    node.append(element('div', line.replace(/^ {0,3}> ?/, '')));
+  return node;
+}
+
+function clearComposerBlocks() {
+  for (const marker of composerBlocks.values()) marker.clear();
+  composerBlocks.clear();
+}
+function updateComposerPreview() {
+  clearTimeout(composerPreviewTimer);
+  clearComposerBlocks();
+  const lines = composerEditor.getValue().split('\n');
+  composerEditor.operation(() => {
+    for (const block of composerBlockRanges(lines.join('\n'))) {
+      const marker = composerEditor.markText(block.from, block.to, {
+        collapsed:true, replacedWith:composerPreviewNode(block, lines), clearOnEnter:false, atomic:true
+      });
+      composerBlocks.set(`${block.from.line}:${block.to.line}`, marker);
+    }
+  });
+  composerEditor.refresh();
 }
 function scheduleComposerPreview() {
   clearTimeout(composerPreviewTimer);
   composerPreviewTimer = setTimeout(updateComposerPreview, 120);
 }
-$('prompt').addEventListener('input', scheduleComposerPreview);
-$('prompt').addEventListener('change', updateComposerPreview);
+let composerSyncing = false;
+composerEditor.on('change', () => {
+  if (composerSyncing) return;
+  composerSyncing = true;
+  composerNativeValue.set.call(composerSource, composerEditor.getValue());
+  composerSource.dispatchEvent(new Event('input', {bubbles:true}));
+  composerSyncing = false;
+  composer.oninput?.();
+  scheduleComposerPreview();
+});
+composerEditor.on('cursorActivity', () => {
+  const cursor = composerEditor.getCursor();
+  const editing = [...composerBlocks.values()].some(marker => {
+    const range = marker.find();
+    return range && CodeMirror.cmpPos(cursor, range.from) >= 0 && CodeMirror.cmpPos(cursor, range.to) <= 0;
+  });
+  if (editing) { clearComposerBlocks(); composerEditor.refresh(); }
+  else scheduleComposerPreview();
+});
+composerEditor.on('blur', scheduleComposerPreview);
+updateComposerPreview();
 
 $('gate').showModal();
 $('gate').oncancel = e => e.preventDefault();
@@ -538,13 +645,13 @@ $('compose').onsubmit = e => {
           options:settingsByChat.get(settingsKey(picker.value))});
   }
 };
-$('prompt').onkeydown = e => {
+composerEditor.on('keydown', (editor, e) => {
   if (commandKey(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
     e.preventDefault();
     $('compose').requestSubmit();
   }
-};
+});
 $('new').onclick = () => select('');
 $('search').oninput = sidebar;
 $('menu').onclick = () => document.body.classList.add('drawer');
@@ -797,7 +904,7 @@ const commands = {
   context:'[text] · Global context', system:'[text] · Server session prompt', thinking:'[on|off|fold] · Reasoning',
   clear:'Clear view without deleting history', quit:'Lock this browser tab'
 };
-const suggestions = $('suggestions'), composer = $('prompt');
+const suggestions = $('suggestions');
 let activeTurn = null, stopping = false, highlighted = -1;
 function updateSend() {
   const send = $('send');

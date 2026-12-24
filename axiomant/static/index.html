@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#101719">
   <title>Axiomant</title>
+  <link rel="stylesheet" href="/vendor/codemirror/codemirror.css">
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/vendor/codemirror/codemirror.js"></script>
+  <script defer src="/vendor/codemirror/placeholder.js"></script>
   <script defer src="/app.js"></script>
   <script defer src="/references.js"></script>
   <script defer src="/compact.js"></script>
@@ -101,14 +104,13 @@
           <select id="inputMode" aria-label="Generation mode" hidden></select>
           <button type="button" id="mediaOptions" hidden></button>
         </div>
-        <form id="compose">
+        <form id="compose" novalidate>
           <button type="button" id="plus" aria-label="Add or open tools" aria-haspopup="dialog" aria-keyshortcuts="Alt+A" title="Add or open tools (Alt+A)"></button>
           <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
           <button type="button" id="mic" aria-label="Start voice chat" title="Start voice chat" aria-haspopup="dialog"></button>
           <button type="button" id="shield" hidden aria-haspopup="dialog"></button>
           <button id="send" class="accent" aria-label="Send message">↑</button>
         </form>
-        <section id="composerPreview" class="markdown" aria-label="Markdown preview" hidden></section>
       </div>
     </footer>
   </main>
