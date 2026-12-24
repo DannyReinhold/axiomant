@@ -453,11 +453,14 @@ class MCPManager:
             ):
                 return
 
-            ping = asyncio.create_task(client.session.send_ping())
+            # Some MCP servers (including GitHub's hosted server) do not
+            # implement JSON-RPC ping. Use tools/list as the health check;
+            # it also keeps the advertised tool registry current.
+            probe = asyncio.create_task(client.list_tools())
             wake = asyncio.create_task(wake_event.wait())
             try:
                 done, _ = await asyncio.wait(
-                    (ping, wake),
+                    (probe, wake),
                     timeout=timeout,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
@@ -466,15 +469,13 @@ class MCPManager:
                     return
                 if not done:
                     raise asyncio.TimeoutError
-                await ping
-                if self._clock() - refreshed >= 300:
-                    listed = await asyncio.wait_for(client.list_tools(), timeout)
-                    with self._state_lock:
-                        if self._invalidated(state, generation, client) or not self._is_current(state, generation):
-                            return
-                        state.tools = list(listed.tools)
-                        self._rebuild_tools_locked()
-                        refreshed = self._clock()
+                listed = probe.result()
+                with self._state_lock:
+                    if self._invalidated(state, generation, client) or not self._is_current(state, generation):
+                        return
+                    state.tools = list(listed.tools)
+                    self._rebuild_tools_locked()
+                    refreshed = self._clock()
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError as exc:
@@ -484,10 +485,10 @@ class MCPManager:
                     f"health check failed: {type(exc).__name__}: {exc}"
                 ) from exc
             finally:
-                for task in (ping, wake):
+                for task in (probe, wake):
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(ping, wake, return_exceptions=True)
+                await asyncio.gather(probe, wake, return_exceptions=True)
 
     def _is_current(self, state: ServerState, generation: int) -> bool:
         with self._state_lock:
