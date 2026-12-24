@@ -2,9 +2,9 @@
 // Media drafts never follow a model switch into a different provider or text chat.
 const inputModes = new Map();
 const modeNames = {references:'Reference photos', start:'Start frame', frames:'Start + end frames',
-  edit:'Edit video', extend:'Extend video', voice_reference:'Own voice (MP3/WAV)'};
+  edit:'Edit video', extend:'Extend video', voice_reference:'Own voice (MP3/WAV/OGG)'};
 const photoTypes = 'image/jpeg,image/png,image/webp';
-const voiceTypes = 'audio/mpeg,audio/wav';
+const voiceTypes = 'audio/mpeg,audio/wav,audio/ogg';
 const voiceMode = () => inputMode() === 'voice_reference';
 function mediaSpec() {
   return catalog?.find(m => m.id === picker.value && Object.keys(m.mediaInputs || {}).length);
@@ -40,7 +40,7 @@ function inferMode(files) {
 function inputIssue(files) {
   const mode = inputMode(), limit = mediaSpec().mediaInputs[mode];
   if (videoMode() && files.some(f => f.type !== 'video/mp4')) return 'Select one MP4 video.';
-  if (voiceMode() && files.some(f => !voiceTypes.split(',').includes(f.type))) return 'Select one MP3 or WAV voice reference.';
+  if (voiceMode() && files.some(f => !voiceTypes.split(',').includes(f.type))) return 'Select one MP3, WAV or OGG voice reference.';
   if (!videoMode() && !voiceMode() && files.some(f => !photoTypes.split(',').includes(f.type))) return 'Use JPEG, PNG or WebP photos.';
   if (mode === 'frames' && files.length === 1) return 'Add the end frame or choose Start frame.';
   if (!limit || files.length > limit) return `Remove extra inputs · ${limit || 0} allowed in this mode.`;
@@ -53,7 +53,7 @@ function inputLabel(i) {
 }
 function inputHint(files) {
   if (!mediaSpec()) return files.length ? 'Temporary upload · 24 h' : '';
-  if (!files.length) return inputMode() ? (videoMode() ? 'Add one MP4 · 20 MiB max' : voiceMode() ? 'Add one MP3 or WAV · up to 30 seconds' : 'Drop, paste or choose photos · 20 MiB total') : '';
+  if (!files.length) return inputMode() ? (videoMode() ? 'Add one MP4 · 20 MiB max' : voiceMode() ? 'Add one MP3, WAV or OGG · up to 30 seconds' : 'Drop, paste or choose photos · 20 MiB total') : '';
   const names = inputMode() === 'references' && files.some(f => f.photo);
   return `${files.length} selected${names ? ' + profile names' : ''} → ${mediaSpec().provider} on Send · Click to remove`;
 }

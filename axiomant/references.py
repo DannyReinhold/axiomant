@@ -7,7 +7,7 @@ import uuid
 
 from PIL import Image, ImageOps
 
-from . import uploads
+from . import audio_tools, uploads
 from .migrations import upgrade
 
 
@@ -138,9 +138,10 @@ def prepare(cfg, spec, request):
                 if data[4:8] != b'ftyp' or data[8:12] not in (b'isom', b'iso2', b'mp41', b'mp42', b'avc1'):
                     raise ValueError('Choose an MP4 video.')
             elif voice_reference:
-                if not (data.startswith(b'ID3') or (len(data) > 1 and data[0] == 255 and data[1] & 224 == 224)
+                if not (data.startswith(b'OggS') or data.startswith(b'ID3')
+                        or (len(data) > 1 and data[0] == 255 and data[1] & 224 == 224)
                         or (len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WAVE')):
-                    raise ValueError('Choose an MP3 or WAV voice reference.')
+                    raise ValueError('Choose an MP3, WAV or OGG voice reference.')
             else:
                 data, _ = picture(data)
         elif not video and not voice_reference and isinstance(item.get('photo'), str):
@@ -158,7 +159,8 @@ def prepare(cfg, spec, request):
         if total > uploads.MAX_BYTES:
             raise ValueError('Processed inputs exceed 20 MiB.')
         if voice_reference:
-            mime = 'audio/wav' if data[:4] == b'RIFF' else 'audio/mpeg'
+            mime = ('audio/ogg' if data.startswith(b'OggS') else
+                    'audio/wav' if data[:4] == b'RIFF' else 'audio/mpeg')
         else:
             mime = 'video/mp4' if video else ('image/png' if data.startswith(b'\x89PNG') else 'image/jpeg')
         result.assets.append((mime, data))

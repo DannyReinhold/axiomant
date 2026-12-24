@@ -7,6 +7,7 @@ Run with:  python -m pytest   (no LLM or network required)
 from __future__ import annotations
 
 import io
+from contextlib import contextmanager
 import json
 import sys
 import time
@@ -918,3 +919,24 @@ def test_config_example_toml_parses_with_reminders_section():
     assert "reminders" in data
     assert data["reminders"]["enabled"] is True
     assert data["reminders"]["poll_interval"] > 0
+
+def test_reads_and_writes_share_the_reminder_lock(tmp_path, monkeypatch):
+    from axiomant import reminders
+
+    store = ReminderStore(tmp_path)
+    reminder = store.add('locked read', time.time() + 100)
+    calls = []
+    original = reminders.file_lock
+
+    @contextmanager
+    def recording_lock(path, timeout=10.0):
+        calls.append(path)
+        with original(path, timeout):
+            yield
+
+    monkeypatch.setattr(reminders, 'file_lock', recording_lock)
+    assert store.get(reminder.id).id == reminder.id
+    store.save(reminder)
+    assert store.list()[0].id == reminder.id
+    lock = store._lock_path(reminder.id)
+    assert calls.count(lock) == 3
