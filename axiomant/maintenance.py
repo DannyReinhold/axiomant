@@ -18,7 +18,7 @@ def build():
                 schemas={k: len(v) for k, v in migrations.STEPS.items()})
 
 
-def diagnostics(cfg, deep=True):
+def diagnostics(cfg, deep=True, macos=None):
     dbs = migrations.status(cfg, verify=deep)
     dirs = [cfg.chat_dir, cfg.reminders_dir, cfg.files_dir, cfg.uploads_dir]
     ancestors = []
@@ -31,7 +31,8 @@ def diagnostics(cfg, deep=True):
     ok = writable and not pending and bool(cfg.catalog)
     return dict(**build(), healthy=ok, writable=writable, models=len(cfg.catalog), databases=dbs,
                 freeBytes=shutil.disk_usage(ancestors[0]).free,
-                connectors=[c.name for c in cfg.mcp_servers if c.enabled])
+                connectors=[c.name for c in cfg.mcp_servers if c.enabled],
+                macos=macos)
 
 
 def parsers(add):

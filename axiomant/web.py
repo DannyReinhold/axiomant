@@ -437,7 +437,14 @@ class Workspace:
                     if self.turns:
                         raise HTTPException(409, 'Wait for running chats before taking a snapshot')
                     backups.create(self.cfg, backups.default_root())
-            report = maintenance.diagnostics(self.cfg)
+            advisory_path = Path.home() / 'axiomant-ops' / 'macos-advisory.json'
+            advisory = None
+            if advisory_path.is_file():
+                try:
+                    advisory = json.loads(advisory_path.read_text())
+                except (OSError,ValueError):
+                    advisory = {'status':'unavailable','summary':'Advisory result unavailable.'}
+            report = maintenance.diagnostics(self.cfg, macos=advisory)
             report['backups'] = sorted((p.parent.name for p in backups.default_root().glob('*/manifest.json')), reverse=True)[:10]
             report['sizes'] = {key: path.stat().st_size if path.exists() else 0
                                for key, path in migrations.paths(self.cfg).items()}

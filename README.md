@@ -987,3 +987,10 @@ multi-file snapshot. Restore never replaces live data. Inspect the staging
 folder, back up the current installation and stop services before moving
 `home`, `files`, `projects` to their configured locations. Check absolute paths,
 permissions and old SQLite sidecars. Run migrations and doctor before restart.
+
+### macOS advisory CI
+
+The macOS test job is informational: its result remains visible in GitHub CI,
+but it does not block a merge or VPS deployment. Ubuntu, Windows and the
+dependency-floor jobs remain required release checks. The deployment gate
+records the latest macOS result separately; the maintenance panel displays it.

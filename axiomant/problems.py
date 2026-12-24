@@ -95,3 +95,16 @@ def from_exception(exc, cfg):
         if other:
             message += f' Or choose “{other.label}” via {NAMES.get(other.provider, other.provider)}.'
     return message
+
+
+
+def macos_status(checks):
+    """Return advisory macOS status for the operator; never a release gate."""
+    matches = [c for c in checks if c.get('name') == 'macos']
+    if not matches:
+        return {'status':'pending','summary':'macOS advisory test has not reported yet.'}
+    current = matches[-1]
+    result = current.get('conclusion') or current.get('status') or 'pending'
+    summary = ('macOS advisory test passed; it does not gate this deployment.' if result == 'success'
+               else f'macOS advisory test: {result}. Review the CI log for real macOS issues; it does not gate this deployment.')
+    return {'status':result,'summary':summary}

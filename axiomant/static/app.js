@@ -694,6 +694,7 @@ async function maintenancePanel(action = 'status') {
     $('feedback').textContent = action === 'backup' ? 'Backup created and verified' : '';
     fields.append(element('strong', `Axiomant ${report.version} · ${report.build.slice(0,10)}`),
       element('p', `${report.healthy ? 'Ready' : 'Check installation'} · Python ${report.python} · ${(report.freeBytes/2**30).toFixed(1)} GiB free`));
+    if (report.macos) fields.append(element('h3','macOS advisory'),element('small',report.macos.summary));
     for (const [kind, db] of Object.entries(report.databases)) {
       fields.append(element('h3', `${kind} · ${(report.sizes[kind]/2**20).toFixed(1)} MiB`),
         element('small', db.exists ? `Schema ${db.current}/${db.target}` : 'Not initialized'));
