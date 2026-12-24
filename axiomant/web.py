@@ -455,6 +455,7 @@ class Workspace:
         if body.get('op') == 'references':
             return references.manage(self.cfg, body)
         if body.get('op') == 'markdown_preview':
+            # Retained for API compatibility; the composer now renders locally.
             text = body.get('text')
             if not isinstance(text, str) or len(text) > 30000:
                 raise ValueError('Invalid markdown preview')
@@ -670,7 +671,9 @@ def create_app(workspace, token):
 
     async def asset(request):
         name = request.url.path[1:] or "index.html"
-        if name not in ("index.html", "app.js", "references.js", "compact.js", "voice.js", "style.css"):
+        if name not in ("index.html", "app.js", "references.js", "compact.js", "voice.js", "style.css",
+                         "vendor/codemirror/codemirror.js", "vendor/codemirror/codemirror.css",
+                         "vendor/codemirror/placeholder.js"):
             raise HTTPException(404)
         return FileResponse(STATIC / name, headers={
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -696,7 +699,8 @@ def create_app(workspace, token):
                              Route("/references/{key}", photo),
                              Route("/voice/{action}", audio, methods=["POST"]),
                              Route("/upload", upload, methods=["POST"]),
-                             Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
+                             Route("/files/{name}", generated), Route("/", asset),
+                             Route("/vendor/{file:path}", asset), Route("/{file}", asset)])
 
 
 def serve(cfg, port, *, allow_stdio=False, force_confirm=False):

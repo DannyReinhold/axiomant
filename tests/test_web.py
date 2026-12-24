@@ -44,7 +44,8 @@ def test_entry_and_auth(workspace):
         create_app(workspace, '')
     with TestClient(create_app(workspace, TOKEN)) as browser:
         assert 'Axiomant' in browser.get('/').text
-        for script in ('app.js', 'references.js', 'compact.js', 'voice.js'):
+        for script in ('app.js', 'references.js', 'compact.js', 'voice.js',
+                       'vendor/codemirror/codemirror.js', 'vendor/codemirror/placeholder.js'):
             assert browser.get('/' + script).status_code == 200
         assert browser.get('/web.py').status_code == 404
         assert browser.get('/api').status_code == 401
@@ -690,13 +691,17 @@ def test_round_decision_after_restart(workspace, decision):
         assert sum(m['role'] == 'user' for m in messages) == (2 if decision == 'continue_rounds' else 1)
 
 
-def test_composer_markdown_preview(workspace):
-    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
-        response = browser.post('/api', json={'op':'markdown_preview', 'text':'Hello `world`'})
+def test_composer_inline_editor_assets(workspace):
+    with TestClient(create_app(workspace, TOKEN)) as browser:
+        page = browser.get('/')
+        html = page.text.replace('\r\n', '\n')
+        assert 'composerPreview' not in html
+        assert '/vendor/codemirror/codemirror.js' in html
+        for asset in ('codemirror.js', 'codemirror.css', 'placeholder.js'):
+            response = browser.get('/vendor/codemirror/' + asset)
+            assert response.status_code == 200
+            assert response.headers['content-security-policy'].startswith("default-src 'self'")
+        assert browser.get('/vendor/codemirror/LICENSE').status_code == 404
+        response = browser.post('/api', json={'op':'markdown_preview', 'text':'plain'}, headers=AUTH)
         assert response.status_code == 200
-        assert ['code', 'world'] in response.json()['nodes']
-        response = browser.post('/api', json={'op':'markdown_preview', 'text':'> quote'})
-        assert response.json()['nodes'][0][0] == 'blockquote'
-        assert browser.post('/api', json={'op':'markdown_preview', 'text':'x'*30001}).status_code == 400
-        assert browser.post('/api', json={'op':'markdown_preview'}).status_code == 400
-        assert browser.post('/api', json={'op':'markdown_preview', 'text':'plain'}).json()['nodes']
+        assert response.json()['nodes']

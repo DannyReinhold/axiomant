@@ -36,4 +36,4 @@ dev = ["axiomant[web]", "pytest>=7", "ruff>=0.9", "build>=1"]
 include = ["axiomant*"]
 
 [tool.setuptools.package-data]
-axiomant = ["models.toml", "static/*"]
+axiomant = ["models.toml", "static/*", "static/vendor/*/*"]

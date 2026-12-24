@@ -189,12 +189,18 @@ dialog.compact::backdrop{background:#04090b80}
 #modelList summary{list-style:none}#modelList summary::-webkit-details-marker{display:none}
 #modelList .model-choice{color:#eff5f5}
 #prompt::placeholder{white-space:nowrap;text-overflow:ellipsis;color:var(--dim)}
-#composerPreview{margin:6px 2px 2px;padding:8px 12px;border:1px solid var(--edge);border-radius:14px;background:#142023;max-height:32dvh;overflow:auto;font-size:.92rem;line-height:1.5}
-#composerPreview[hidden]{display:none}
-#composerPreview p{margin:.35em 0}
-#composerPreview pre{margin:.45em 0;padding:10px;max-height:24dvh;white-space:pre-wrap;overflow-wrap:anywhere}
-#composerPreview code{font-family:ui-monospace,monospace}
-#composerPreview blockquote{margin:.45em 0}
+/* Complete code fences and quotes are replaced in place by the editor. */
+.CodeMirror.composer-editor{flex:1;min-width:0;height:auto;min-height:44px;max-height:24dvh;background:transparent;color:var(--text);font:inherit;line-height:24px}
+.composer-editor .CodeMirror-scroll{min-height:44px;max-height:24dvh;overflow-y:auto;overflow-x:hidden}
+.composer-editor .CodeMirror-sizer{border-right-width:0!important;padding:10px 3px}
+.composer-editor .CodeMirror-lines{padding:0}
+.composer-editor .CodeMirror pre.CodeMirror-line,.composer-editor .CodeMirror pre.CodeMirror-line-like{padding:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.composer-editor .CodeMirror-cursor{border-left-color:var(--text)}
+.composer-editor .CodeMirror-selected{background:#47796e80}
+.composer-editor .CodeMirror-placeholder{color:var(--dim);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.composer-code-preview{display:block;background:#0a1113;border-radius:8px;padding:8px 10px;margin:4px 0;font: .86rem/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:#d7e5e2}
+.composer-code-preview:before{content:attr(data-language);display:block;color:var(--dim);font:600 .72rem/1.4 ui-monospace,monospace;margin-bottom:4px}
+.composer-quote-preview{display:block;border-left:3px solid #47796e;padding:2px 0 2px 10px;margin:4px 0;color:#bdd4ce;white-space:pre-wrap}
 #defaultStatus{color:var(--mint);font-size:.8rem;overflow-wrap:anywhere;max-height:15dvh;overflow:auto}
 .model-default[aria-pressed=true]{color:var(--mint);background:#233936}
 .model-default,.star{width:44px;padding:0;color:var(--dim)}
