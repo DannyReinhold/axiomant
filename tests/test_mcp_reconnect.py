@@ -22,10 +22,6 @@ class FakeSession:
     def __init__(self, client):
         self.client = client
 
-    async def send_ping(self):
-        self.client.pings += 1
-        if self.client.fail_health:
-            raise ConnectionError("health failed")
 
 
 class FakeClient:
@@ -35,7 +31,8 @@ class FakeClient:
         self.fail_connect = fail_connect
         self.fail_health = fail_health
         self.tool_name = tool_name
-        self.pings = 0
+        self.health_checks = 0
+        self.list_calls = 0
         self.enters = 0
         self.exits = 0
         self.calls = 0
@@ -52,6 +49,9 @@ class FakeClient:
         self.exits += 1
 
     async def list_tools(self):
+        self.list_calls += 1
+        if self.fail_health:
+            raise ConnectionError("health failed")
         return SimpleNamespace(tools=[SimpleNamespace(
             name=self.tool_name, description=self.name,
             input_schema={"type": "object", "properties": {}},
@@ -153,37 +153,37 @@ def test_stale_error_does_not_hide_connected_status_or_tools():
     assert "mcp_server_tool" in manager.tool_map
 
 
-def test_invalidation_interrupts_blocked_ping_and_reconnects_once(monkeypatch):
+def test_invalidation_interrupts_blocked_health_check_and_reconnects_once(monkeypatch):
     cfg = config(health_interval=0.01, health_timeout=30.0, reconnect_initial=0.01)
     manager = manager_for(monkeypatch, cfg)
     original = manager._make_client
-    ping_started = threading.Event()
+    probe_started = threading.Event()
 
     def clients(config):
         client = original(config)
         if len(manager.created) == 1:
-            async def blocked_ping():
-                client.pings += 1
-                ping_started.set()
+            async def blocked_probe():
+                client.health_checks += 1
+                probe_started.set()
                 try:
                     await asyncio.Event().wait()
                 except asyncio.CancelledError:
-                    client.ping_cancelled = True
+                    client.probe_cancelled = True
                     raise
-            client.session.send_ping = blocked_ping
+            client.list_tools = blocked_probe
         return client
 
     monkeypatch.setattr(manager, "_make_client", clients)
     try:
         manager.start(connect_timeout=0.2)
         first = manager.created[0]
-        assert ping_started.wait(1.0)
+        assert probe_started.wait(1.0)
         manager._invalidate_call(
             manager._states["server"], 1, first, "call lost"
         )
         assert wait_for(lambda: len(manager.created) >= 2)
         assert wait_for(lambda: manager._states["server"].status == "connected")
-        assert first.ping_cancelled
+        assert first.probe_cancelled
         assert first.exits == 1
         assert manager.created[-1].exits == 0
         assert len([task for task in manager._supervisor_tasks if not task.done()]) == 1
@@ -244,14 +244,15 @@ def test_close_waits_for_blocked_tool_call_cancellation(monkeypatch):
     assert all(client.exits <= 1 for client in manager.created if client.enters)
 
 
-def test_zero_health_interval_disables_pings_but_not_invalidation(monkeypatch):
+def test_zero_health_interval_disables_health_checks_but_not_invalidation(monkeypatch):
     cfg = config(health_interval=0.0, health_timeout=30.0, reconnect_initial=0.01)
     manager = manager_for(monkeypatch, cfg)
     try:
         manager.start(connect_timeout=0.2)
         first = manager.created[0]
         time.sleep(0.05)
-        assert first.pings == 0
+        assert first.list_calls == 1
+        assert first.health_checks == 0
         manager._invalidate_call(manager._states["server"], 1, first, "call lost")
         assert wait_for(lambda: len(manager.created) >= 2)
         assert first.exits == 1
@@ -527,3 +528,20 @@ def test_application_mcp_error_does_not_trigger_reconnect():
         manager._started = True
         manager.stop()
         loop.close()
+
+
+def test_health_check_does_not_require_json_rpc_ping(monkeypatch):
+    """GitHub MCP rejects ping; tools/list must keep the connection alive."""
+    cfg = config(health_interval=0.01, health_timeout=0.2)
+    manager = manager_for(monkeypatch, cfg)
+    try:
+        manager.start(connect_timeout=0.2)
+        assert wait_for(lambda: manager._states['server'].status == 'connected')
+        first = manager.created[0]
+        assert wait_for(lambda: first.list_calls >= 3)
+        assert first.exits == 0
+        assert first.fail_health is False
+        assert len(manager.created) == 1
+        assert 'mcp_server_tool' in manager.tool_map
+    finally:
+        manager.stop()
