@@ -103,7 +103,7 @@ $('scroll').addEventListener('scroll', markVisibleRead);
 window.addEventListener('focus', markVisibleRead);
 $('panel').addEventListener('close', markVisibleRead);
 
-const picker = $('promptModel');
+const picker = $('model');
 let catalog = null, pendingModel = '', defaultModel = '', chatModel = '';
 
 const fileDrafts = new Map();
@@ -185,49 +185,23 @@ async function uploadAttachments(files, status = $('fileStatus')) {
   return names;
 }
 
-function modelHint() {
-  showAttachments();
+function showModels() {
+  picker.value = pendingModel || chatModel || defaultModel;
+  picker.disabled = posting;
   const spec = catalog?.find(m => m.id === picker.value);
+  const label = spec?.name || picker.value || 'Model';
+  const missing = !spec && picker.value !== defaultModel;
+  $('modelName').textContent = missing ? 'Unavailable · ' + label : label;
+  picker.title = `Choose model (Alt+M) · ${picker.value}`;
+  picker.setAttribute('aria-label', `Choose model: ${label}`);
+  showAttachments();
   const kind = spec?.output || 'text';
   updateMediaButton(spec);
   const prompts = {speech:'Enter the words to speak', music:'Describe the music',
     image:'Describe an image', video:'Describe a video'};
   $('prompt').placeholder = prompts[kind] || (project ? `Message in ${project}...` : 'Message Axiomant...');
-  $('capabilities').textContent = spec ? spec.capabilities +
-    (kind === 'text' ? '' : '  /  This turn only. Provider charges may apply.') : '';
+  $('mediaBar').hidden = $('inputMode').hidden && $('mediaOptions').hidden;
 }
-
-function showModels() {
-  const selected = pendingModel || chatModel || defaultModel;
-  const defaultKind = catalog?.find(m => m.id === defaultModel)?.output || 'text';
-  const options = [new Option(`[${defaultKind}] ${defaultModel} (global default)`, defaultModel)];
-  const groups = new Map();
-  for (const m of catalog || []) {
-    if (m.id === defaultModel) continue;
-    if (!groups.has(m.output)) {
-      const group = document.createElement('optgroup');
-      group.label = m.output.toUpperCase();
-      groups.set(m.output, group);
-      options.push(group);
-    }
-    const label = [m.provider, m.name || m.id].filter(Boolean).join(' / ');
-    groups.get(m.output).append(new Option(label, m.id));
-  }
-  if (selected !== defaultModel && !catalog?.some(m => m.id === selected)) {
-    const missing = new Option(`${selected} (unavailable)`, selected);
-    missing.disabled = true;
-    options.push(missing);
-  }
-  picker.replaceChildren(...options);
-  picker.value = picker.title = selected;
-  picker.disabled = posting;
-  modelHint();
-}
-
-picker.onchange = () => {
-  pendingModel = picker.title = picker.value;
-  modelHint();
-};
 
 function select(next, scope = project) {
   if (posting) return;
@@ -235,7 +209,7 @@ function select(next, scope = project) {
   project = chats.find(c => c.id === next)?.project ?? scope;
   $('project').value = project;
   $('edit').hidden = !next;
-  $('shellAuto').hidden = $('mcpAuto').hidden = true;
+  $('shield').hidden = true;
   id = next;
   showAttachments();
   activeTurn = null;
@@ -243,7 +217,7 @@ function select(next, scope = project) {
   updateSend();
   pendingModel = chatModel = '';
   picker.disabled = true;
-  $('mediaOptions').hidden = true;
+  $('mediaBar').hidden = true;
   $('prompt').value = drafts.get(draftKey()) || '';
   $('suggestions').hidden = true;
   document.body.classList.remove('drawer');
@@ -362,7 +336,6 @@ function render(data) {
   $('project').title = projects[project] || 'Default working directory';
 
   defaultVision = data.vision;
-  $('model').textContent = `Default: ${data.model}`;
   if (data.models || defaultModel !== data.model || chatModel !== data.chatModel || picker.disabled) {
     if (data.models) catalog = data.models;
     defaultModel = data.model;
@@ -379,10 +352,9 @@ function render(data) {
   updateSend();
   $('error').textContent = data.error || '';
   $('activity').hidden = !data.active;
-  $('activity').textContent = data.active === id ? '●  ' + data.status + '…' : '●  View running chat →';
+  showActivity(data);
   $('activity').onclick = () => { if (!activeTurn) select(data.active); };
-  $('shellAuto').hidden = !data.shell.automatic;
-  $('mcpAuto').hidden = !data.mcpPolicy.automatic;
+  showPolicy(data);
   // Unchanged polls omit the transcript and its associated decision.
   if (data.items || activeTurn || !id) {
     $('roundLimit').hidden = !data.roundLimit;
@@ -465,6 +437,7 @@ async function post(body) {
     const result = await api('', body);
     posting = false;
     if (body.prompt) {
+      rememberModel(body.model);
       fileDrafts.delete(fileKey());
       inputModes.delete(fileKey());
       if (!id) {
@@ -617,7 +590,6 @@ function approvalSettings(info, chatId) {
   }
   fields.append(element('small','Interactive web turns only. Pending requests still need an answer.'));
 }
-$('mcpAuto').onclick = $('shellAuto').onclick = () => $(id ? 'edit' : 'settings').click();
 $('edit').onclick = () => openPanel('Manage chat', info => {
   approvalSettings(info, id);
   const key = id, chat = chats.find(c => c.id === key);
@@ -656,8 +628,8 @@ $('projects').onclick = () => openPanel('Projects', info => {
     fields.append(button(`${key}  ·  ${directory}`, () => { panel.close(); switchProject(key); }, 'row'));
   }
 });
-$('model').onclick = () => openPanel('Global default model', info => {
-  fields.append(element('small', `New chats start with ${info.model}. Use Next reply to change just this chat.`));
+$('defaults').onclick = () => openPanel('Global default model', info => {
+  fields.append(element('small', `New chats start with ${info.model}. Choose a model in the header to change just this chat.`));
   if (info.models.length) {
     const models = choose(info.models.map(m => [`[${m.output}] ${m.provider} · ${m.name || m.id} (${m.id})`, m.id]));
     if (info.models.some(m => m.id === info.model)) models.value = info.model;
@@ -746,7 +718,11 @@ function updateSend() {
   const send = $('send');
   send.type = activeTurn ? 'button' : 'submit';
   send.disabled = posting || stopping;
-  send.textContent = activeTurn ? '■' : '↑';
+  const symbol = activeTurn ? 'stop' : 'send';
+  if (send.dataset.symbol !== symbol) {
+    send.dataset.symbol = symbol;
+    send.replaceChildren(icon(symbol));
+  }
   send.title = stopping ? 'Stopping…' : activeTurn ? 'Stop response' : 'Send message';
   send.setAttribute('aria-label', send.title);
 }
@@ -780,8 +756,7 @@ function showCommands() {
 }
 $('commands').onclick = showCommands;
 $('slash').onclick = () => {
-  if (composer.value && composer.value !== '/') return showCommands();
-  composer.value = '/'; composer.focus(); composer.oninput();
+  showCommands();
 };
 composer.oninput = () => {
   updateSend();
@@ -814,8 +789,7 @@ async function runCommand(line) {
     '/quit':'lock', '/q':'lock', '/exit':'lock', '/help':'commands', '/':'commands'};
   suggestions.hidden = true;
   if (cmd === '/model') {
-    composer.value = ''; updateSend(); picker.focus();
-    if (!picker.disabled && picker.showPicker) picker.showPicker();
+    composer.value = ''; updateSend(); picker.click();
     return;
   }
   if (shortcuts[cmd] || cmd === '/clear' || cmd === '/new') {
@@ -981,7 +955,9 @@ function updateMediaButton(spec) {
     return value == null || key === 'instructions' ? [] : [displaySetting(key, value)];
   });
   const title = {speech:'Voice & preview', image:'Image settings', video:'Video settings', music:'Music settings'};
-  b.textContent = [title[spec.output], ...summary].join(' · ') + '  ›';
+  b.title = [title[spec.output], ...summary].join(' · ');
+  b.setAttribute('aria-label', b.title);
+  b.replaceChildren(icon('settings'), element('span', summary.join(' · ') || title[spec.output]));
   b.onclick = () => mediaDialog(spec);
 }
 function mediaDialog(spec, preset = null) {

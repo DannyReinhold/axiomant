@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
   <script defer src="/references.js"></script>
+  <script defer src="/compact.js"></script>
 </head>
 <body>
   <dialog id="gate">
@@ -43,15 +44,28 @@
     </div>
   </aside>
   <section id="alerts" aria-live="assertive" aria-label="Reminder alerts"></section>
+  <dialog id="addMenu" class="compact" aria-label="Add or open tools">
+    <button id="attach">Attach files</button>
+    <button id="uploadPhoto">Choose photos</button>
+    <button id="takePhoto">Camera</button>
+    <button id="references">Reference library</button>
+    <button id="presets">Media presets</button>
+    <button id="slash">Commands</button>
+  </dialog>
+  <dialog id="modelsMenu" class="compact" aria-labelledby="modelsTitle">
+    <div class="bar"><h2 id="modelsTitle">Choose a model</h2><button id="closeModels" aria-label="Close">×</button></div>
+    <input id="modelSearch" type="search" aria-label="Search models" placeholder="Search models or providers…" autocomplete="off">
+    <div id="modelList"></div>
+    <small>Switching providers shares the chat context with the selected chat model. Media uses only this turn. Charges may apply.</small>
+    <button id="defaults">Global default</button>
+  </dialog>
   <main>
-    <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" title="Change the global default for new chats"></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
+    <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" aria-haspopup="dialog" aria-keyshortcuts="Alt+M" disabled><span id="modelName">Model</span></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
     <section id="scroll">
       <div id="welcome"><b>Λ</b><h1>What are we working on?</h1><p>Start a conversation or pick up a recent chat.</p></div>
       <div id="messages"></div>
     </section>
     <footer>
-      <button id="shellAuto" hidden>Shell: auto-approve - Change</button>
-      <button id="mcpAuto" hidden>MCP: auto-approve - Change</button>
       <div id="error" role="alert"></div>
       <button id="activity" hidden></button>
       <section id="roundLimit" hidden>
@@ -65,29 +79,24 @@
         <button id="deny">Decline</button> <button id="allow" class="accent">Allow once</button>
         <button id="allowChat" hidden>Allow for this chat</button>
       </section>
-      <label class="model-row">Next reply
-        <select id="promptModel" aria-label="Model for next reply" disabled></select>
-      </label>
-      <div class="media-actions">
-        <button type="button" id="mediaOptions" hidden></button>
-        <button type="button" id="references" title="Reference library">References</button>
-        <button type="button" id="presets" title="Shared media presets">Presets</button>
-      </div>
-      <small id="capabilities"></small>
       <div id="suggestions" aria-label="Slash commands" hidden></div>
       <input type="file" id="files" multiple hidden>
-      <div id="inputRow" hidden>
-        <select id="inputMode" aria-label="Generation mode"></select>
-        <button type="button" id="addInput">+ Photo</button>
-      </div>
+      <input type="file" id="photos" accept="image/*" multiple hidden>
+      <input type="file" id="camera" accept="image/*" capture="environment" hidden>
       <div id="attachments"></div>
       <small id="fileStatus" role="status"></small>
-      <form id="compose">
-        <button type="button" id="attach" aria-label="Attach files" title="Attach files · 5 files / 20 MiB · 24 h"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11 11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"/></svg></button>
-        <button type="button" id="slash" aria-label="Show commands" title="Commands">/</button>
-        <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
-        <button id="send" class="accent" aria-label="Send message">↑</button>
-      </form>
+      <div id="composerBox">
+        <div id="mediaBar" hidden>
+          <select id="inputMode" aria-label="Generation mode" hidden></select>
+          <button type="button" id="mediaOptions" hidden></button>
+        </div>
+        <form id="compose">
+          <button type="button" id="plus" aria-label="Add or open tools" aria-haspopup="dialog" aria-keyshortcuts="Alt+A" title="Add or open tools (Alt+A)"></button>
+          <textarea rows="1" id="prompt" placeholder="Message Axiomant…" aria-label="Message" maxlength="30000" required></textarea>
+          <button type="button" id="shield" hidden aria-haspopup="dialog"></button>
+          <button id="send" class="accent" aria-label="Send message">↑</button>
+        </form>
+      </div>
     </footer>
   </main>
 </body>
