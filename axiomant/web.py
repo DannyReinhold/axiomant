@@ -566,7 +566,7 @@ def create_app(workspace, token):
 
     async def asset(request):
         name = request.url.path[1:] or "index.html"
-        if name not in ("index.html", "app.js", "references.js", "style.css"):
+        if name not in ("index.html", "app.js", "references.js", "compact.js", "style.css"):
             raise HTTPException(404)
         return FileResponse(STATIC / name, headers={
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",

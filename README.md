@@ -139,7 +139,7 @@ At the limit, one answer-only request summarizes progress. The web chat then
 asks whether to continue with a fresh budget or finish. It never automatically
 starts another batch. The choice survives a reload.
 
-Paste images into the composer or use the paperclip to attach up to five
+Paste images into the composer or use **+ → Attach files** to attach up to five
 files (20 MiB total). Upload starts on Send. PNG, JPEG, GIF, WebP and BMP
 images are sent to the selected vision chat model for that turn only. Other
 files are referenced by server path; inspecting them requires suitable tools.
@@ -160,7 +160,10 @@ server resources still apply; concurrent tools may edit the same files. Chats ar
 and chat directory**, not synced across separate installations. Run without
 `--no-shell` or `--no-mcp` to enable those configured tools. Web mode asks before each shell command and MCP tool call by default, even
 with `--yes`. **Settings > Shell commands** and **Settings > MCP tools** set
-independent global defaults. Override either in the chat's **...** menu, or
+independent global defaults. The shield beside Send shows effective permissions:
+green means no automatic approvals, amber **AUTO** means one category is automatic,
+and red **AUTO** means both. Tap the shield to manage permissions or require
+approval for all unlocked categories in the selected scope. Override either in the chat's **...** menu, or
 choose **Allow for this chat** on a prompt to approve that category in this
 chat. These choices persist across devices and restarts. Select **Ask every
 time** to revoke, or **Use global default** to remove a chat override.
@@ -175,7 +178,7 @@ Unanswered requests expire after two minutes. Paths are on the server.
 
 The browser supports both panels and slash commands:
 
-- Type `/` or tap the **/** button for command completion. Use arrow keys and
+- Type `/` or open **+ → Commands** for command completion. Use arrow keys and
   Tab or tap a command, add arguments and send. `/help` opens the command
   guide. Commands are not added to chat history or forwarded as prompts;
   `/compact` explicitly asks the model to summarize existing messages. Unknown
@@ -213,16 +216,18 @@ The browser supports both panels and slash commands:
   disable the web scheduler and its model tools. If a terminal is running
   against the same store it can also claim reminders under its own tool
   policy; use `axiomant chat --no-reminders` for web-only dispatch.
-- **Next reply** above the composer chooses the model for one prompt. Once
+- The **model button in the header** chooses the model for one prompt. Once
   you send, that model becomes the chat's default on all devices. `/model`
-  opens the picker; `/model <selector>` stages a catalog choice without
+  or `Alt+M` opens the picker; `/model <selector>` stages a catalog choice without
   changing the global default. Switching providers sends the chat context to
   the selected provider. New responses show the model that generated them.
-- The **Default** button in the header or `/models` changes the global model
-  for new chats. Use a catalog entry to make it available across restarts,
+- Use `/models` or the header button to search by name, ID, provider or type.
+  Use **i** for capabilities and pricing where available. Stars and the four
+  most recently used catalog IDs are saved in this browser. **Global default**
+  inside the picker changes the model for new chats. Use a catalog entry to make it available across restarts,
   or enter a custom model ID on the current endpoint. Reminders targeting an
   existing chat use its model. If a stored model is no longer available,
-  select a replacement in **Next reply** before continuing.
+  select a replacement in the header model picker before continuing.
 - **Settings** edits display, generation, compaction, reminder interval and
   other runtime options and saves them to the server config. Manage API
   keys, model endpoint URLs and tool permissions on the server.
@@ -365,7 +370,7 @@ chat messages and files remain on disk.
 
 ## Generated images, video, speech and music
 
-`axiomant models` and the **Next reply** selector distinguish inputs from
+`axiomant models` and the header model picker distinguish inputs from
 outputs. `text+image -> text` means image understanding, **not** image creation.
 Capabilities describe the implemented adapter, not every feature offered by
 that provider. Older custom entries without `output` default to text chat.
@@ -386,7 +391,7 @@ restart it. Media generation uses the provider URL and key declared in the
 catalog, not the current chat endpoint. These services require account access
 and can incur charges. Model selection does not test a paid generation.
 
-Choose the model in **Next reply** and describe the desired result. For speech,
+Choose the model in the header model picker and describe the desired result. For speech,
 type the exact words to read aloud. The media request sends only this prompt and explicitly selected media inputs,
 not the previous conversation, tools or system instructions. As with
 text models, the selection sticks to this chat, so switch back to a text
@@ -397,7 +402,12 @@ API before playback. The server limits individual provider responses to 128 MiB.
 
 ### Web media controls
 
-Select a speech model under **Next reply**, then click **Voice & preview**.
+**+** (`Alt+A`) opens attachments, photos, camera on touch devices, the
+reference library, media presets and commands. A media model adds a compact
+settings row to the composer. Input mode is shown for models that accept files.
+The running time indicates how long the current turn has been observed in this view.
+
+Select a speech model in the header model picker, then click the voice settings button.
 Search or browse the included voices, choose one and edit the sample text
 (up to 160 characters). OpenAI and Qwen also offer speed and delivery
 instructions. **Preview voice** sends the sample to the selected provider
@@ -413,22 +423,22 @@ reset on reload. They do not change the global catalog or scheduled turns.
 
 ### Reference library and media inputs (web)
 
-Choose **References → + New profile** to save a person, object or place.
+Choose **+ → Reference library → + New profile** to save a person, object or place.
 Give each subject a short, distinct name (aliases work). Add 1–12 still JPEG,
 PNG or WebP photos (up to 24 megapixels each; 5 photos / 20 MiB per save).
 Use **Edit** to rename the profile, add photos, click a photo to remove or
 restore it before saving, or delete the entire profile. Editing invalidates
 previous selections for that profile; reselect photos after changes.
 
-For a video with two people, choose **Muse Video 2** under **Next reply**.
-Open **References**, select one clear photo from each profile, and click
+For a video with two people, choose **Muse Video 2** in the header model picker.
+Open **+ → Reference library**, select one clear photo from each profile, and click
 **Apply**. Check the numbered thumbnails and refer to both names in your
 prompt. In **Reference photos** mode, the provider receives the selected
 images in order and the prompt includes an index-to-profile-name mapping.
 These are visual hints, not identity guarantees. Provider restrictions on
 people, input dimensions, duration and number of photos may still apply.
 
-- Use the paperclip, drag and drop or paste for one-off photos. Mixing those
+- Use **+ → Choose photos**, drag and drop or paste for one-off photos. Mixing those
   with library photos is supported. A turn is capped at 5 inputs / 20 MiB
   after processing; Qwen Image 3 Pro is limited to 3 references.
 - Image generators use the same picker. OpenRouter Grok Video, Seedance Flash
@@ -451,7 +461,7 @@ remove history, or delete outputs or backups. Only use photos with permission.
 
 ### Shared media presets
 
-Select **Presets** above the composer or type `/presets` in the browser.
+Select **+ → Media presets** or type `/presets` in the browser.
 Choose **Use** to stage a model and its settings without submitting your draft.
 The starter library includes German narrator, Audiobook, Desktop wallpaper,
 Smartphone wallpaper, Short video and Cinematic video. **Customize** lets you

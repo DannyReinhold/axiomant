@@ -12,14 +12,13 @@ const inputMode = () => inputModes.get(fileKey()) || '';
 const videoMode = () => ['edit','extend'].includes(inputMode());
 function showInputMode() {
   const spec = mediaSpec();
-  $('inputRow').hidden = !spec;
+  $('inputMode').hidden = !spec;
   $('files').accept = !spec ? '' : videoMode() ? 'video/mp4' : photoTypes;
   if (!spec) return;
   const mode = $('inputMode');
   mode.replaceChildren(new Option('Text only', ''), ...Object.entries(spec.mediaInputs).map(([k,n]) =>
     new Option(modeNames[k] + (k === 'references' ? ` · up to ${n}` : ''), k)));
   mode.value = inputMode();
-  $('addInput').textContent = videoMode() ? '+ MP4' : '+ Photo';
 }
 $('inputMode').onchange = e => {
   const mode = e.target.value;
@@ -30,7 +29,6 @@ $('inputMode').onchange = e => {
   inputModes.set(fileKey(), mode);
   showAttachments();
 };
-$('addInput').onclick = () => $('attach').click();
 function inferMode(files) {
   const modes = mediaSpec().mediaInputs;
   const mode = modes.references ? 'references' : files.length === 2 && modes.frames ? 'frames' : 'start';
