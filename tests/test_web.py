@@ -688,3 +688,15 @@ def test_round_decision_after_restart(workspace, decision):
         assert 'roundLimit' not in browser.get(url).json()
         messages = restarted.chat(key).messages
         assert sum(m['role'] == 'user' for m in messages) == (2 if decision == 'continue_rounds' else 1)
+
+
+def test_composer_markdown_preview(workspace):
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        response = browser.post('/api', json={'op':'markdown_preview', 'text':'Hello `world`'})
+        assert response.status_code == 200
+        assert ['code', 'world'] in response.json()['nodes']
+        response = browser.post('/api', json={'op':'markdown_preview', 'text':'> quote'})
+        assert response.json()['nodes'][0][0] == 'blockquote'
+        assert browser.post('/api', json={'op':'markdown_preview', 'text':'x'*30001}).status_code == 400
+        assert browser.post('/api', json={'op':'markdown_preview'}).status_code == 400
+        assert browser.post('/api', json={'op':'markdown_preview', 'text':'plain'}).json()['nodes']

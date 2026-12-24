@@ -240,6 +240,7 @@ function select(next, scope = project) {
   picker.disabled = true;
   $('mediaBar').hidden = true;
   $('prompt').value = drafts.get(draftKey()) || '';
+  scheduleComposerPreview();
   $('suggestions').hidden = true;
   document.body.classList.remove('drawer');
   $('welcome').hidden = !!id;
@@ -473,6 +474,8 @@ async function post(body) {
         settingsByChat.delete(settingsKey(body.model));
       }
       $('prompt').value = '';
+      $('composerPreview').hidden = true;
+      $('composerPreview').replaceChildren();
       select(result.id);
     } else {
       $('review').hidden = true;
@@ -488,6 +491,33 @@ async function post(body) {
     $('prompt').readOnly = $('mediaOptions').disabled = false;
   }
 }
+
+let composerPreviewTimer = 0, composerPreviewGeneration = 0;
+async function updateComposerPreview() {
+  const generation = ++composerPreviewGeneration;
+  const text = $('prompt').value;
+  const box = $('composerPreview');
+  if (!text.trim() || text.startsWith('/')) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  try {
+    const data = await api('', {op:'markdown_preview', text});
+    if (generation !== composerPreviewGeneration) return;
+    box.replaceChildren();
+    renderMarkdown(box, data.nodes);
+    box.hidden = false;
+  } catch (err) {
+    if (generation === composerPreviewGeneration) box.hidden = true;
+  }
+}
+function scheduleComposerPreview() {
+  clearTimeout(composerPreviewTimer);
+  composerPreviewTimer = setTimeout(updateComposerPreview, 120);
+}
+$('prompt').addEventListener('input', scheduleComposerPreview);
+$('prompt').addEventListener('change', updateComposerPreview);
 
 $('gate').showModal();
 $('gate').oncancel = e => e.preventDefault();
