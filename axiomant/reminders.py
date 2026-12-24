@@ -294,7 +294,8 @@ class ReminderStore:
         with self._lock:
             out: list[Reminder] = []
             for path in self.dir.glob("*.json"):
-                r = self._read(path)
+                with file_lock(self._lock_path(path.stem)):
+                    r = self._read(path)
                 if r is not None:
                     out.append(r)
 
@@ -314,7 +315,10 @@ class ReminderStore:
             return None
         direct = self._path(ref) if self._VALID_ID.fullmatch(ref) else None
         if direct is not None and direct.is_file():
-            return self._read(direct)
+            # Read under the same lock as writers. On Windows, replacing a file
+            # while another handle is open can fail with WinError 5.
+            with file_lock(self._lock_path(ref)):
+                return self._read(direct)
         matches = [r for r in self.list() if r.id.startswith(ref)]
         if len(matches) == 1:
             return matches[0]
