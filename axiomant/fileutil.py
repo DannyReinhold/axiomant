@@ -69,7 +69,8 @@ def atomic_write_text(path: Path, text: str, *, locked: bool = False) -> None:
     def write() -> None:
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
         try:
-            with open(tmp, "x", encoding="utf-8", newline="") as f:
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                           "w", encoding="utf-8", newline="") as f:
                 f.write(text)
                 f.flush()
                 os.fsync(f.fileno())

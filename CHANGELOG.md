@@ -1,0 +1,6 @@
+# 0.2.0
+
+- Versioned SQLite and config upgrades, diagnostics, recovery snapshots and health endpoints.
+- Web maintenance panel, live MCP registry refresh and connector diagnostics.
+- Compact chat UI, reference profiles, image inputs and media controls since 0.1.0.
+- Python 3.10+; before upgrading see README Operations and take an offline backup.

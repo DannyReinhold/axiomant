@@ -203,6 +203,14 @@ class MCPManager:
         with self._state_lock:
             return {name: state.status for name, state in self._states.items()}
 
+    def unavailable(self, name):
+        with self._state_lock:
+            for server, state in self._states.items():
+                if name.startswith('mcp_' + _sanitize(server) + '_'):
+                    status = state.status if not self._connected(state) else 'tool not advertised'
+                    return f'ERROR: MCP tool unavailable on {server}: {status}. Check /mcp.'
+        return None
+
     def _start_supervisor_locked(self, state: ServerState, generation: int) -> None:
         connect = self._connect
         try:
@@ -424,6 +432,7 @@ class MCPManager:
                 await wake_event.wait()
             wake_event.clear()
             return
+        refreshed = self._clock()
         while not self._async_stop.is_set() and self._is_current(state, generation):
             # Clear first, then inspect state: an invalidation either remains
             # visible in state or leaves the event set for the wait below.
@@ -458,6 +467,14 @@ class MCPManager:
                 if not done:
                     raise asyncio.TimeoutError
                 await ping
+                if self._clock() - refreshed >= 300:
+                    listed = await asyncio.wait_for(client.list_tools(), timeout)
+                    with self._state_lock:
+                        if self._invalidated(state, generation, client) or not self._is_current(state, generation):
+                            return
+                        state.tools = list(listed.tools)
+                        self._rebuild_tools_locked()
+                        refreshed = self._clock()
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError as exc:

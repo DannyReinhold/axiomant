@@ -383,6 +383,13 @@ def _read_text(path: Path) -> str:
 
 
 def _write(path: Path, text: str, *, locked: bool = False) -> None:
+    from .config import CONFIG_VERSION
+    for document in (text, _read_text(path)):
+        schema = tomllib.loads(document).get('axiomant_schema', 0)
+        if type(schema) is not int or not 0 <= schema <= CONFIG_VERSION:
+            raise ValueError('Unsupported config schema')
+    if path.exists():
+        atomic_write_text(path.with_name(path.name + '.previous'), _read_text(path), locked=True)
     atomic_write_text(path, text, locked=locked)
 
 

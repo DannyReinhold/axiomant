@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "axiomant"
-version = "0.1.0"
+version = "0.2.0"
 description = "Rich terminal AI assistant: chat management, visible thinking, shell tool calling and MCP server support"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -289,6 +289,8 @@ class Agent:
         # The last tool result still needs a model response. Give it exactly
         # one answer-only request; do not persist the instruction in history.
         for _round in range(max_rounds + 1):
+            if _round and self.mcp and not self._tools_unavailable:
+                tools = self.tools()
             final_only = _round == max_rounds
             if final_only:
                 tools = []
@@ -738,8 +740,9 @@ class Agent:
             return text, ToolResult("topic", text), ok
 
         # -- MCP tools -----------------------------------------------------------
-        if self.mcp is not None and name in self.mcp.tool_map:
-            server_name, tool_name = self.mcp.tool_map[name]
+        mapped = self.mcp.tool_map.get(name) if self.mcp is not None else None
+        if mapped:
+            server_name, tool_name = mapped
             try:
                 args = json.loads(raw_args) if raw_args.strip() else {}
                 if not isinstance(args, dict):
@@ -763,6 +766,11 @@ class Agent:
                 pretty_args = raw_args
             detail = f"{server_name}.{tool_name} {pretty_args}"
             return output, ToolResult(name, output, detail, kind="mcp"), ok
+
+        if name.startswith('mcp_') and self.mcp and hasattr(self.mcp, 'unavailable'):
+            message = self.mcp.unavailable(name)
+            if message:
+                return message, ToolResult(name, message), False
 
         # -- unknown ------------------------------------------------------------------
         available = shell_tool.tool_name(self.cfg.shell.shell) if self.cfg.shell.enabled else ""
