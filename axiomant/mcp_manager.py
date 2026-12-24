@@ -677,8 +677,24 @@ class MCPManager:
         except Exception as exc:
             return str(exc).splitlines()[0]
 
+    def github_publisher(self):
+        """Bind local uploads to one verified hosted GitHub connection, even across reconnects."""
+        required = {'get_commit', 'push_files', 'get_file_contents'}
+        with self._state_lock:
+            for state in self._states.values():
+                cfg = state.config
+                if cfg.command or cfg.url.rstrip('/') != 'https://api.githubcopilot.com/mcp':
+                    continue
+                leases = {tool: self._lease(key) for key, (server, tool) in self._tool_map.items()
+                          if server == cfg.name and tool in required}
+                if leases.keys() == required and all(isinstance(v, _Lease) for v in leases.values()):
+                    return lambda tool, args: self._call_lease(leases[tool], args)
+        return None
+
     def call(self, exposed_name: str, arguments: dict) -> str:
-        lease = self._lease(exposed_name)
+        return self._call_lease(self._lease(exposed_name), arguments)
+
+    def _call_lease(self, lease: _Lease | str, arguments: dict) -> str:
         if isinstance(lease, str):
             return lease
         state, client, generation, loop = lease.state, lease.client, lease.generation, lease.loop

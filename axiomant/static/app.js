@@ -374,6 +374,7 @@ function render(data) {
   showError(data.error || '');
   $('activity').hidden = !data.active;
   showActivity(data);
+  if ($('modelsMenu').open) updateDefaultButtons();
   $('activity').onclick = () => { if (!activeTurn) select(data.active); };
   showPolicy(data);
   // Unchanged polls omit the transcript and its associated decision.
@@ -669,19 +670,6 @@ $('projects').onclick = () => openPanel('Projects', info => {
   for (const [key, directory] of Object.entries(info.projects)) {
     fields.append(button(`${key}  ·  ${directory}`, () => { panel.close(); switchProject(key); }, 'row'));
   }
-});
-$('defaults').onclick = () => openPanel('Global default model', info => {
-  fields.append(element('small', `New chats start with ${info.model}. Choose a model in the header to change just this chat.`));
-  if (info.models.length) {
-    const models = choose(info.models.map(m => [`[${m.output}] ${m.provider} · ${m.name || m.id} (${m.id})`, m.id]));
-    if (info.models.some(m => m.id === info.model)) models.value = info.model;
-    const persist = input('checkbox', ''); persist.required = false;
-    form('Set global model', () => manage({op:'model', id:'catalog', value:models.value, persist:persist.checked}, () => panel.close()),
-      field('Catalog · changes provider and endpoint', models), field('Remember after restart', persist));
-  }
-  const custom = input('text', 'Model ID', info.model);
-  form('Use on current endpoint', () => manage({op:'model', id:'endpoint', value:custom.value}, () => panel.close()),
-    field('Custom model ID · this server session', custom));
 });
 async function maintenancePanel(action = 'status') {
   const gen = ++panelGeneration;

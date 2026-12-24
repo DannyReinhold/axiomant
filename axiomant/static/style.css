@@ -145,7 +145,7 @@ footer{max-height:74dvh;overflow:auto;flex:none}
 .glyph{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:middle}
 #model,#mediaOptions:not([hidden]){display:flex;align-items:center;gap:6px;color:var(--mint);background:#203532;padding:6px 10px;min-width:0}
 #model{max-width:50%;font-size:.86rem}
-#modelName,#mediaOptions span,#defaults{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#modelName,#mediaOptions span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #model .glyph{width:16px}
 #menu,#edit,#closeModels{width:44px;flex:none;padding:0}
 #prompt:placeholder-shown{field-sizing:fixed;height:44px}
@@ -189,9 +189,10 @@ dialog.compact::backdrop{background:#04090b80}
 #modelList summary{list-style:none}#modelList summary::-webkit-details-marker{display:none}
 #modelList .model-choice{color:#eff5f5}
 #prompt::placeholder{white-space:nowrap;text-overflow:ellipsis;color:var(--dim)}
-.star{width:44px;padding:0;color:var(--dim)}
+#defaultStatus{color:var(--mint);font-size:.8rem;overflow-wrap:anywhere;max-height:15dvh;overflow:auto}
+.model-default[aria-pressed=true]{color:var(--mint);background:#233936}
+.model-default,.star{width:44px;padding:0;color:var(--dim)}
 .star[aria-pressed=true]{color:#ffce91}
-#defaults{color:var(--mint);background:#233936;flex:none}
 #modelsMenu>small{font-size:.75rem;line-height:1.4}
 @media(max-width:740px){
  #addMenu,#modelsMenu{inset:auto 0 0;width:100%;max-width:100%;border-radius:22px 22px 0 0;padding:12px 16px max(14px,env(safe-area-inset-bottom));max-height:89dvh}

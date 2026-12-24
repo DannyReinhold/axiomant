@@ -80,6 +80,26 @@ function rememberModel(key) {
   saveIds('recent',recent);
 }
 const modelSearch = $('modelSearch'), modelList = $('modelList');
+let savingDefault = false;
+function updateDefaultButtons() {
+  const busy = savingDefault || posting || picker.disabled || activeTurn || chats.some(c => c.running);
+  for (const b of modelList.querySelectorAll('.model-default')) b.disabled = !!busy;
+}
+async function setDefault(m) {
+  if (savingDefault || posting || picker.disabled || activeTurn || chats.some(c => c.running)) return;
+  savingDefault = true;
+  updateDefaultButtons();
+  const status = $('defaultStatus');
+  status.textContent = 'Saving global default…';
+  try {
+    await api('', {op:'model', id:'catalog', value:m.id, persist:true});
+    // Refresh both model and vision support together. Never clear a staged choice.
+    await refresh();
+    status.textContent = `Default for new chats: ${m.name || m.id}`;
+    if (modelsMenu.open) drawModels();
+  } catch (err) { status.textContent = err.message; }
+  finally { savingDefault = false; updateDefaultButtons(); }
+}
 function modelRow(m) {
   const row = element('div','','model-choice');
   const active = m.id === picker.value;
@@ -119,20 +139,11 @@ function modelRow(m) {
     star.setAttribute('aria-label',star.title);
     star.setAttribute('aria-pressed',String(favorites.has(m.id)));
     row.append(star);
-    const makeDefault = button('', async () => {
-      if (posting || picker.disabled) return;
-      makeDefault.disabled = true;
-      try {
-        await api('', {op:'model', id:'catalog', value:m.id, persist:true});
-        defaultModel = m.id;
-        pendingModel = chatModel = '';
-        showModels(); modelsMenu.close(); composer.focus();
-      } catch (err) { showError(err.message); }
-      finally { makeDefault.disabled = false; }
-    }, 'model-info');
+    const makeDefault = button('', () => setDefault(m), 'model-default');
     makeDefault.append(icon('globe'));
     makeDefault.title = `Set global default: ${m.name || m.id} · new chats use this model`;
     makeDefault.setAttribute('aria-label',makeDefault.title);
+    makeDefault.setAttribute('aria-pressed',String(m.id === defaultModel));
     row.append(makeDefault);
   }
   row.append(description);
@@ -163,9 +174,11 @@ function drawModels() {
       modelList.append(box);
     }
   }
+  updateDefaultButtons();
 }
 picker.onclick = () => {
   if (posting) return;
+  if (!savingDefault) $('defaultStatus').textContent = 'Use the globe to save the default for new chats and restarts.';
   modelSearch.value = '';
   drawModels(); modelsMenu.showModal(); modelList.scrollTop = 0;
   if (matchMedia('(pointer:fine)').matches) modelSearch.focus();
