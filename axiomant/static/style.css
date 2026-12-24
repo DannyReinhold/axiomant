@@ -189,6 +189,12 @@ dialog.compact::backdrop{background:#04090b80}
 #modelList summary{list-style:none}#modelList summary::-webkit-details-marker{display:none}
 #modelList .model-choice{color:#eff5f5}
 #prompt::placeholder{white-space:nowrap;text-overflow:ellipsis;color:var(--dim)}
+#composerPreview{margin:6px 2px 2px;padding:8px 12px;border:1px solid var(--edge);border-radius:14px;background:#142023;max-height:32dvh;overflow:auto;font-size:.92rem;line-height:1.5}
+#composerPreview[hidden]{display:none}
+#composerPreview p{margin:.35em 0}
+#composerPreview pre{margin:.45em 0;padding:10px;max-height:24dvh;white-space:pre-wrap;overflow-wrap:anywhere}
+#composerPreview code{font-family:ui-monospace,monospace}
+#composerPreview blockquote{margin:.45em 0}
 #defaultStatus{color:var(--mint);font-size:.8rem;overflow-wrap:anywhere;max-height:15dvh;overflow:auto}
 .model-default[aria-pressed=true]{color:var(--mint);background:#233936}
 .model-default,.star{width:44px;padding:0;color:var(--dim)}

@@ -454,6 +454,11 @@ class Workspace:
             return report
         if body.get('op') == 'references':
             return references.manage(self.cfg, body)
+        if body.get('op') == 'markdown_preview':
+            text = body.get('text')
+            if not isinstance(text, str) or len(text) > 30000:
+                raise ValueError('Invalid markdown preview')
+            return {'nodes': markdown_nodes(text)}
         if 'op' in body:
             with self.lock:
                 if body['op'] in ('continue_rounds', 'finish_rounds'):
