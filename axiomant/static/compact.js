@@ -43,14 +43,15 @@ $('plus').onclick = () => {
   if (posting || picker.disabled) return;
   const video = videoMode();
   $('attach').lastChild.textContent = video ? 'Attach MP4' : 'Attach files';
-  $('uploadPhoto').hidden = video;
-  $('takePhoto').hidden = video || !matchMedia('(pointer:coarse)').matches;
-  $('references').hidden = video;
+  const voice = voiceMode();
+  $('uploadPhoto').hidden = video || voice;
+  $('takePhoto').hidden = video || voice || !matchMedia('(pointer:coarse)').matches;
+  $('references').hidden = video || voice;
   addMenu.showModal();
 };
 for (const [trigger, source] of [['takePhoto','camera'],['uploadPhoto','photos']]) {
   $(trigger).onclick = () => {
-    $(source).accept = mediaSpec() ? photoTypes : 'image/*';
+    $(source).accept = mediaSpec() && !videoMode() && !voiceMode() ? photoTypes : 'image/*';
     $(source).click();
   };
   $(source).onchange = $('files').onchange;

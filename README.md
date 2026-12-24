@@ -388,10 +388,11 @@ that provider. Older custom entries without `output` default to text chat.
 | `gpt-4o-mini-tts` | Speech, MP3 (alloy voice) | `OPENAI_API_KEY` |
 | `openai/gpt-image-2`, `openai/gpt-image-2.6-flare`, `google/gemini-nano-banana-3`, `meta/muse-image-2`, `qwen/qwen-image-3-pro`, `black-forest-labs/flux-3-1-image` | Image (PNG, JPEG or WebP) | `OPENROUTER_API_KEY` |
 | `meta/muse-video-2`, `x-ai/grok-imagine-video-1.5`, `bytedance/seedance-2.6-flash`, `google/veo-3.1-lite` | 4-second 720p MP4 | `OPENROUTER_API_KEY` |
-| `qwen/qwen-audio-3.1-tts-flash`, `elevenlabs/eleven-v4` | Speech, MP3 | `OPENROUTER_API_KEY` |
+| `qwen/qwen-audio-3.1-tts-flash`, `elevenlabs/eleven-v4`, `mistralai/voxtral-mini-tts-3-1` | Speech, MP3 | `OPENROUTER_API_KEY` |
 | `google/lyria-4`, `google/lyria-3-clip-preview` | Music, full song or short clip | `OPENROUTER_API_KEY` |
 | `grok-imagine-video-1.5` | 5 second MP4 | `XAI_API_KEY` |
 | `music_v1` | 30 second MP3 | `ELEVENLABS_API_KEY` |
+| `voxtral-mini-tts-3-1` (direct Mistral) | Speech, MP3; optional voice cloning | `MISTRAL_API_KEY` |
 
 Set the relevant variable in the environment of the **server process** and
 restart it. Media generation uses the provider URL and key declared in the
@@ -421,6 +422,17 @@ instructions. **Preview voice** sends the sample to the selected provider
 and may incur a charge. It never submits the chat draft, creates a chat or
 saves a file. The tab caches the last 12 samples for replay. Select **Apply to
 chat** to use those settings for the actual prompt.
+
+Voxtral Mini TTS 3.1 is available in two provider variants. The OpenRouter
+entry (`mistralai/voxtral-mini-tts-3-1`) offers the preset voices listed by
+OpenRouter and an optional saved Mistral voice ID. OpenRouter's Voxtral
+endpoint does **not** accept `input_references`, so an audio file cannot be
+used for cloning through that entry. The direct Mistral entry
+(`voxtral-mini-tts-3-1`) requires `MISTRAL_API_KEY` and accepts either a saved
+`voice_id` or one MP3/WAV reference clip of up to 30 seconds. Choose **Own
+voice (MP3/WAV)** in the media input menu to use zero-shot cloning. This uses
+a short recording; it does not fine-tune the model weights. Use a quiet
+single-speaker recording with permission to reproduce the voice.
 
 Image and video models expose a settings button for supported parameters
 such as aspect ratio, quality, resolution and duration. Direct Eleven Music

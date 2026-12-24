@@ -63,7 +63,12 @@ class ModelSpec:
     @property
     def inputs(self) -> list[str]:
         # Modalities exposed by this adapter, not every native provider feature.
-        return (["text", "image"] if self.supports_vision else ["text"]) + (["video"] if "edit" in self.media_inputs else [])
+        inputs = ["text", "image"] if self.supports_vision else ["text"]
+        if "edit" in self.media_inputs:
+            inputs.append("video")
+        if "voice_reference" in self.media_inputs:
+            inputs.append("audio")
+        return inputs
 
     @property
     def capabilities(self) -> str:

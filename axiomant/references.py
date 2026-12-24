@@ -125,6 +125,7 @@ def prepare(cfg, spec, request):
     result = Inputs(mode, [], [], [])
     total = 0
     video = mode in ('edit', 'extend')
+    voice_reference = mode == 'voice_reference'
     for index, item in enumerate(items, 1):
         if not isinstance(item, dict):
             raise ValueError('Invalid media input')
@@ -136,9 +137,13 @@ def prepare(cfg, spec, request):
             if video:
                 if data[4:8] != b'ftyp' or data[8:12] not in (b'isom', b'iso2', b'mp41', b'mp42', b'avc1'):
                     raise ValueError('Choose an MP4 video.')
+            elif voice_reference:
+                if not (data.startswith(b'ID3') or (len(data) > 1 and data[0] == 255 and data[1] & 224 == 224)
+                        or (len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WAVE')):
+                    raise ValueError('Choose an MP3 or WAV voice reference.')
             else:
                 data, _ = picture(data)
-        elif not video and isinstance(item.get('photo'), str):
+        elif not video and not voice_reference and isinstance(item.get('photo'), str):
             with library(cfg) as db:
                 row = db.execute('''SELECT name,revision,image FROM photos JOIN profiles
                                  ON profiles.id=profile WHERE photos.id=?''', (item['photo'],)).fetchone()
@@ -152,7 +157,10 @@ def prepare(cfg, spec, request):
         total += len(data)
         if total > uploads.MAX_BYTES:
             raise ValueError('Processed inputs exceed 20 MiB.')
-        mime = 'video/mp4' if video else ('image/png' if data.startswith(b'\x89PNG') else 'image/jpeg')
+        if voice_reference:
+            mime = 'audio/wav' if data[:4] == b'RIFF' else 'audio/mpeg'
+        else:
+            mime = 'video/mp4' if video else ('image/png' if data.startswith(b'\x89PNG') else 'image/jpeg')
         result.assets.append((mime, data))
         role = {'start': 'Start', 'frames': 'Start' if index == 1 else 'End',
                 'edit': 'Edit', 'extend': 'Extend'}.get(mode, f'#{index}')

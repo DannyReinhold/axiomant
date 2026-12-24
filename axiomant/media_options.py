@@ -1,8 +1,9 @@
 """Model-specific, server-validated generation controls shared by preview and send."""
 from dataclasses import replace
+import re
 
-# Built-in IDs, not voice clones. OpenAI speech guide and OpenRouter's
-# /audio/speech/models (2026-12-23). No provider lookup needed at startup.
+# Built-in preset IDs from OpenAI and OpenRouter speech catalogs. Custom
+# Mistral voice IDs are validated separately and are not restricted to this list.
 VOICES = {
     "gpt-4o-mini-tts": """
         alloy ash ballad coral echo fable nova onyx sage shimmer verse marin cedar
@@ -52,6 +53,20 @@ VOICES = {
         xieshurou_v3.1 xunanchuan_v3.1 xuxiaoqiao_v3.1 xuyanchu_v3.1 xuyuyuan_v3.1 yeqinghe_v3.1
         yezhiqing_v3.1 yunhuanhuan_v3.1 yuxiaoyun_v3.1
         """.split(),
+    "mistralai/voxtral-mini-tts-3-1": """
+        voice_3150 voice_478 voice_447 voice_485 en_paul_sad en_paul_neutral en_paul_happy
+        en_paul_frustrated en_paul_excited en_paul_confident en_paul_cheerful en_paul_angry
+        voice_3149 voice_3147 voice_591 voice_590 voice_1788 voice_1787 voice_1786
+        gb_oliver_neutral gb_jane_sarcasm gb_jane_confused gb_oliver_sad gb_oliver_excited
+        gb_oliver_curious gb_oliver_confident gb_oliver_cheerful gb_oliver_angry gb_jane_shameful
+        gb_jane_sad gb_jane_neutral gb_jane_jealousy gb_jane_frustrated gb_jane_curious
+        gb_jane_confident voice_479 voice_3143 voice_481 voice_483 voice_592 voice_3137
+        voice_589 voice_3141 fr_marie_sad fr_marie_neutral fr_marie_happy fr_marie_excited
+        fr_marie_curious fr_marie_angry
+        voice_3153 voice_3139 voice_3146 voice_482 voice_3133 voice_3136 voice_3135
+        voice_3145 voice_3134 voice_3154 voice_480 voice_3155 voice_3132 voice_3138
+        voice_3140 voice_3144 voice_3142
+        """.split(),
     "elevenlabs/eleven-v4": """
         adam alice bella bill brian callum charlie chris daniel eric george harry jessica laura liam lily
         matilda river roger sarah will
@@ -63,15 +78,34 @@ def _select(label, values, default=None):
     return dict(label=label, values=list(values), default=default)
 
 
+VOXTRAL_DIRECT = 'voxtral-mini-tts-3-1'
+VOXTRAL_OPENROUTER = 'mistralai/voxtral-mini-tts-3-1'
+VOXTRAL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}')
+
+
+def voxtral_voice(value):
+    """Validate a preset slug or an opaque saved-Mistral-voice ID."""
+    if not isinstance(value, str):
+        raise ValueError('Invalid Mistral voice ID')
+    value = value.strip()
+    if not value or len(value) > 200 or not value.isprintable() or not VOXTRAL_ID.fullmatch(value):
+        raise ValueError('Invalid Mistral voice ID')
+    return value
+
+
 def controls(spec):
     """Return public fields only. None means omit the parameter (provider default)."""
     fields = {}
     key = spec.id
     if spec.output == 'speech' and key in VOICES:
         fields['voice'] = _select('Voice', VOICES[key], VOICES[key][0])
-        if key != 'elevenlabs/eleven-v4':
+        if key == VOXTRAL_OPENROUTER:
+            fields['custom_voice_id'] = dict(label='Saved Mistral voice ID (optional; overrides preset)', maxLength=200, default='', input='text')
+        if key not in ('elevenlabs/eleven-v4', VOXTRAL_OPENROUTER):
             fields['speed'] = _select('Speed', [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2], 1)
             fields['instructions'] = dict(label='Delivery instructions', maxLength=400, default='')
+    elif spec.output == 'speech' and spec.id == VOXTRAL_DIRECT:
+        fields['voice_id'] = dict(label='Mistral voice ID (preset or saved custom voice)', maxLength=200, default='', input='text')
     elif spec.output == 'image':
         if key == 'gpt-image-2':
             fields['size'] = _select('Size', ['1024x1024', '1536x1024', '1024x1536', 'auto'])
@@ -117,4 +151,27 @@ def with_options(spec, options):
             valid = isinstance(value, str) and len(value) <= field['maxLength']
         if not valid:
             raise ValueError('Invalid ' + field['label'])
-    return replace(spec, extra_body={**spec.extra_body, **options}) if options else spec
+    if not options:
+        return spec
+    values = dict(spec.extra_body)
+    if spec and spec.id in (VOXTRAL_DIRECT, VOXTRAL_OPENROUTER):
+        custom_name = 'voice_id' if spec.id == VOXTRAL_DIRECT else 'custom_voice_id'
+        custom = options.get(custom_name, '')
+        if not isinstance(custom, str):
+            raise ValueError('Invalid Mistral voice ID')
+        custom = custom.strip()
+        if spec.id == VOXTRAL_OPENROUTER:
+            preset = options.get('voice', spec.extra_body.get('voice', ''))
+            if not isinstance(preset, str):
+                raise ValueError('Invalid Mistral voice ID')
+            values['voice'] = voxtral_voice(custom or preset.strip())
+            values.pop('custom_voice_id', None)
+        elif custom:
+            values['voice_id'] = voxtral_voice(custom)
+        else:
+            values.pop('voice_id', None)
+        values.update({k: v for k, v in options.items()
+                       if k not in (custom_name, 'custom_voice_id', 'voice', 'voice_id')})
+    else:
+        values.update(options)
+    return replace(spec, extra_body=values)

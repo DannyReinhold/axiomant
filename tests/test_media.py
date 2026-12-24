@@ -7,6 +7,8 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from dataclasses import replace
+
 from axiomant import media
 from axiomant.agent import Agent
 from axiomant.catalog import load_catalog, resolve_model, save_selected_id
@@ -230,6 +232,7 @@ def test_router_rejects_foreign_video_url_and_truncated_music(cfg, monkeypatch):
     ('gpt-4o-mini-tts', 'marin', 13),
     ('qwen/qwen-audio-3.1-tts-flash', 'Emily_v3.1', 153),
     ('elevenlabs/eleven-v4', 'sarah', 21),
+    ('mistralai/voxtral-mini-tts-3-1', 'en_paul_neutral', 66),
 ])
 def test_voice_audition_and_send(cfg, monkeypatch, model, voice, total):
     monkeypatch.setenv('OPENROUTER_API_KEY', 'router')
@@ -246,7 +249,9 @@ def test_voice_audition_and_send(cfg, monkeypatch, model, voice, total):
         fields = next(m['options'] for m in models if m['id'] == model)
         assert len(fields['voice']['values']) == total
         options = {'voice': voice}
-        if model != 'elevenlabs/eleven-v4':
+        if model == 'mistralai/voxtral-mini-tts-3-1':
+            options['custom_voice_id'] = 'custom-voice-123'
+        if model not in ('elevenlabs/eleven-v4', 'mistralai/voxtral-mini-tts-3-1'):
             options.update(speed=0.9, instructions='Warm, friendly')
         else:
             assert 'speed' not in fields and 'instructions' not in fields
@@ -255,12 +260,17 @@ def test_voice_audition_and_send(cfg, monkeypatch, model, voice, total):
         preview = browser.post('/api', headers=AUTH, json=sample)
         assert preview.content == MP3 and preview.headers['content-type'] == 'audio/mpeg'
         assert not ws.store.list() and not cfg.files_dir.exists()
-        assert requests == [dict(options, model=model, input='Sample', response_format='mp3')]
+        expected = dict(options, model=model, input='Sample', response_format='mp3')
+        expected.pop('custom_voice_id', None)
+        if model == 'mistralai/voxtral-mini-tts-3-1':
+            expected['voice'] = 'custom-voice-123'
+        assert requests == [expected]
         response = browser.post('/api', headers=AUTH, json=dict(prompt='Real', model=model, options=options))
         ws.wait(response.json()['id'], 3)
         assert requests[-1] == dict(requests[0], input='Real')
         assert ws.chat(response.json()['id']).messages[-1]['media'].endswith('.mp3')
-        assert resolve_model(ws.cfg.catalog, model).extra_body['voice'] != voice
+        if model != 'mistralai/voxtral-mini-tts-3-1':
+            assert resolve_model(ws.cfg.catalog, model).extra_body['voice'] != voice
         assert ws.cfg.llm.model == 'text-default'
 
 
@@ -482,6 +492,89 @@ def test_input_payloads(cfg, tmp_path, monkeypatch, model, mode, count):
         assert len(body['input_references']) == count
     else:
         assert [f['frame_type'] for f in body['frame_images']] == ['first_frame','last_frame'][:count]
+
+
+def test_voxtral_direct_voice_id_and_openrouter_custom_id(cfg, monkeypatch):
+    from axiomant.media_options import with_options
+    monkeypatch.setenv('MISTRAL_API_KEY', 'mistral-key')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'router-key')
+    direct = resolve_model(cfg.catalog, 'voxtral-mini-tts-3-1')
+    router = resolve_model(cfg.catalog, 'mistralai/voxtral-mini-tts-3-1')
+    assert with_options(direct, {'voice_id': 'gb_jane_neutral'}).extra_body['voice_id'] == 'gb_jane_neutral'
+    assert with_options(direct, {'voice_id': 'custom-voice-123'}).extra_body['voice_id'] == 'custom-voice-123'
+    assert with_options(router, {'custom_voice_id': 'custom-voice-123'}).extra_body['voice'] == 'custom-voice-123'
+    assert 'custom_voice_id' not in with_options(router, {'custom_voice_id': 'custom-voice-123'}).extra_body
+    for bad in ('https://example.com/voice', '../voice', 'voice id'):
+        with pytest.raises(ValueError):
+            with_options(direct, {'voice_id': bad})
+    requests = []
+    def handle(req):
+        requests.append(req)
+        return httpx.Response(200, json={'audio_data': base64.b64encode(MP3).decode()})
+    mock_http(monkeypatch, handle)
+    name = media.generate(cfg, with_options(direct, {'voice_id': 'gb_jane_neutral'}), 'Hello')
+    assert (cfg.files_dir / name).read_bytes() == MP3
+    body = json.loads(requests[0].content)
+    assert requests[0].url.host == 'api.mistral.ai'
+    assert requests[0].headers['authorization'] == 'Bearer mistral-key'
+    assert body == {'model': 'voxtral-mini-tts-3-1', 'input': 'Hello', 'response_format': 'mp3',
+                    'stream': False, 'voice_id': 'gb_jane_neutral'}
+
+
+def test_voxtral_direct_default_voice(cfg, monkeypatch):
+    monkeypatch.setenv('MISTRAL_API_KEY', 'mistral-key')
+    spec = resolve_model(cfg.catalog, 'voxtral-mini-tts-3-1')
+    requests = []
+    def handle(req):
+        requests.append(req)
+        return httpx.Response(200, json={'audio_data': base64.b64encode(MP3).decode()})
+    mock_http(monkeypatch, handle)
+    name = media.generate(cfg, spec, 'Hello')
+    assert (cfg.files_dir / name).read_bytes() == MP3
+    body = json.loads(requests[0].content)
+    assert body['voice_id'] == 'gb_jane_neutral'
+    assert 'ref_audio' not in body
+
+
+def test_voxtral_voice_reference_is_base64_not_openrouter_input(cfg, tmp_path, monkeypatch):
+    from axiomant import references, uploads
+    monkeypatch.setenv('MISTRAL_API_KEY', 'mistral-key')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'router-key')
+    cfg.uploads_dir = tmp_path / 'uploads'
+    spec = resolve_model(cfg.catalog, 'voxtral-mini-tts-3-1')
+    spec = replace(spec, extra_body={})
+    upload = uploads.save(cfg.uploads_dir, 'voice.mp3', MP3)
+    inputs = references.prepare(cfg, spec, dict(mode='voice_reference', items=[dict(upload=upload)]))
+    assert inputs.assets == [('audio/mpeg', MP3)]
+    requests = []
+    def handle(req):
+        requests.append(req)
+        return httpx.Response(200, json={'audio_data': base64.b64encode(MP3).decode()})
+    mock_http(monkeypatch, handle)
+    name = media.generate(cfg, spec, 'Hello', inputs)
+    assert (cfg.files_dir / name).read_bytes() == MP3
+    body = json.loads(requests[0].content)
+    assert body['ref_audio'] == base64.b64encode(MP3).decode()
+    assert 'input_references' not in body and 'voice_id' not in body
+    # The same audio mode is not available on OpenRouter, whose Voxtral endpoint rejects references.
+    router = resolve_model(cfg.catalog, 'mistralai/voxtral-mini-tts-3-1')
+    with pytest.raises(ValueError):
+        references.prepare(cfg, router, dict(mode='voice_reference', items=[dict(upload=upload)]))
+
+
+def test_voxtral_rejects_conflicting_voice_and_invalid_audio(cfg, tmp_path, monkeypatch):
+    from axiomant import references, uploads
+    monkeypatch.setenv('MISTRAL_API_KEY', 'mistral-key')
+    cfg.uploads_dir = tmp_path / 'uploads'
+    spec = resolve_model(cfg.catalog, 'voxtral-mini-tts-3-1')
+    upload = uploads.save(cfg.uploads_dir, 'voice.mp3', MP3)
+    inputs = references.prepare(cfg, spec, dict(mode='voice_reference', items=[dict(upload=upload)]))
+    custom = replace(spec, extra_body={'voice_id': 'custom-voice-123'})
+    with pytest.raises(media.MediaError, match='not both'):
+        media.generate(cfg, custom, 'Hello', inputs)
+    bad = uploads.save(cfg.uploads_dir, 'not-audio.mp3', b'not audio')
+    with pytest.raises(ValueError, match='MP3 or WAV'):
+        references.prepare(cfg, spec, dict(mode='voice_reference', items=[dict(upload=bad)]))
 
 
 def test_reject_invalid_media_inputs(cfg, tmp_path):

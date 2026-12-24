@@ -24,7 +24,7 @@ class MediaError(LLMError):
 
 
 FORMATS = {'image': 'png', 'speech': 'mp3', 'music': 'mp3', 'video': 'mp4'}
-MIME = {'jpg': 'image/jpeg', 'webp': 'image/webp', 'png': 'image/png', 'mp3': 'audio/mpeg', 'mp4': 'video/mp4'}
+MIME = {'jpg': 'image/jpeg', 'webp': 'image/webp', 'png': 'image/png', 'mp3': 'audio/mpeg', 'wav': 'audio/wav', 'mp4': 'video/mp4'}
 MAX_BYTES = 128 * 1024 * 1024
 
 
@@ -33,7 +33,7 @@ def generator(cfg):
 
 
 def valid_name(name):
-    return isinstance(name, str) and bool(re.fullmatch(r'[0-9a-f]{32}\.(png|jpg|webp|mp3|mp4)', name))
+    return isinstance(name, str) and bool(re.fullmatch(r'[0-9a-f]{32}\.(png|jpg|webp|mp3|wav|mp4)', name))
 
 
 def file_path(directory: Path, name: str) -> Path:
@@ -54,6 +54,8 @@ def _signature(ext, data):
         return data.startswith(b'RIFF') and data[8:12] == b'WEBP'
     if ext == 'mp4':
         return data[4:8] == b'ftyp'
+    if ext == 'wav':
+        return len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WAVE'
     return data.startswith(b'ID3') or (len(data) > 1 and data[0] == 255 and data[1] & 224 == 224)
 
 
@@ -66,7 +68,7 @@ def _chunks(client, method, url, deadline, **kwargs):
         if not response.is_success:
             host = urlsplit(str(url)).hostname or ''
             provider = next((p for p, h in (('openai', 'api.openai.com'), ('openrouter', 'openrouter.ai'),
-                                            ('elevenlabs', 'api.elevenlabs.io')) if h == host), 'xai' if 'grok' in host else 'Media provider')
+                                            ('elevenlabs', 'api.elevenlabs.io'), ('mistral', 'api.mistral.ai')) if h == host), 'xai' if 'grok' in host else 'Media provider')
             raise MediaError(problems.from_response(
                 provider, response, f'Media provider returned HTTP {response.status_code}. Check model access, quota and input.'))
         size = 0
@@ -162,8 +164,10 @@ def _generate(client, spec, prompt, key, deadline, inputs=None):
     if router and base != 'https://openrouter.ai/api/v1':
         raise MediaError('Unexpected OpenRouter media endpoint')
     edits = inputs and spec.provider == 'openai' and spec.output == 'image'
-    if inputs and not edits:
+    if inputs and not edits and spec.provider != 'mistral':
         _add_inputs(body, spec, inputs)
+    if spec.provider == 'mistral' and spec.output != 'speech':
+        raise MediaError('Unsupported Mistral media input')
     if spec.output == 'image':
         if router:
             body.update(n=1, response_format='b64_json')
@@ -180,9 +184,38 @@ def _generate(client, spec, prompt, key, deadline, inputs=None):
         data = json.loads(b''.join(chunks))
         yield base64.b64decode(data['data'][0]['b64_json'], validate=True)
     elif spec.output == 'speech':
-        body = {'voice': 'alloy', **spec.extra_body}
-        body.update(model=spec.id, input=prompt, response_format='mp3')
-        yield from _chunks(client, 'POST', base + '/audio/speech', deadline, headers=auth, json=body)
+        if spec.provider == 'mistral':
+            if spec.id != 'voxtral-mini-tts-3-1':
+                raise MediaError('Unsupported Mistral speech model')
+            body = dict(spec.extra_body, model=spec.id, input=prompt,
+                        response_format=spec.extra_body.get('response_format', 'mp3'), stream=False)
+            voice_id = body.pop('voice_id', '')
+            if inputs:
+                if len(inputs.assets) != 1 or inputs.assets[0][0] not in ('audio/mpeg', 'audio/wav'):
+                    raise MediaError('Choose one MP3 or WAV voice reference')
+                if voice_id:
+                    raise MediaError('Use either a voice reference or a saved voice ID, not both')
+                mime, data = inputs.assets[0]
+                body['ref_audio'] = base64.b64encode(data).decode('ascii')
+            elif not voice_id:
+                # Mistral requires a voice. The catalog leaves this unset so an
+                # uploaded reference can be used without a conflicting default.
+                body['voice_id'] = 'gb_jane_neutral'
+            else:
+                body['voice_id'] = voice_id
+            try:
+                result = json.loads(b''.join(_chunks(client, 'POST', base + '/audio/speech', deadline,
+                                                      headers=auth, json=body)))
+            except (ValueError, TypeError, KeyError, IndexError):
+                raise MediaError('Mistral returned an invalid speech response') from None
+            audio = result.get('audio_data')
+            if not isinstance(audio, str):
+                raise MediaError('Mistral returned no audio')
+            yield base64.b64decode(audio, validate=True)
+        else:
+            body = {'voice': 'alloy', **spec.extra_body}
+            body.update(model=spec.id, input=prompt, response_format='mp3')
+            yield from _chunks(client, 'POST', base + '/audio/speech', deadline, headers=auth, json=body)
     elif router and spec.output == 'music':
         body = dict(spec.extra_body, model=spec.id, modalities=['audio', 'text'], stream=True,
                     messages=[{'role': 'user', 'content': prompt}])
@@ -237,8 +270,9 @@ def preview_speech(spec, text: str) -> bytes:
                     raise MediaError('Preview too large. Try a shorter sample.')
     except httpx.HTTPError:
         raise MediaError('Voice preview failed or timed out') from None
-    if not _signature('mp3', audio):
-        raise MediaError('Expected an MP3 preview')
+    preview_format = spec.extra_body.get('response_format', 'mp3') if spec.provider == 'mistral' else 'mp3'
+    if preview_format not in ('mp3', 'wav') or not _signature(preview_format, audio):
+        raise MediaError('Expected an MP3 or WAV preview')
     return bytes(audio)
 
 
@@ -251,6 +285,10 @@ def generate(cfg, spec, prompt: str, inputs=None) -> str:
         raise MediaError(f'Set {spec.api_key_env or "the catalog API key"} to use {spec.id}')
     directory = cfg.files_dir
     ext = FORMATS[spec.output]
+    if spec.provider == 'mistral' and spec.output == 'speech':
+        ext = spec.extra_body.get('response_format', 'mp3')
+        if ext not in ('mp3', 'wav'):
+            raise MediaError('Unsupported speech output format')
     deadline = time.monotonic() + cfg.llm.request_timeout
     tmp = None
     try:
@@ -262,9 +300,10 @@ def generate(cfg, spec, prompt: str, inputs=None) -> str:
                     f.write(chunk)
             f.seek(0)
             header = f.read(16)
-            if spec.provider == 'openrouter' and spec.output == 'image':
+            if (spec.provider == 'openrouter' and spec.output == 'image') or (spec.provider == 'mistral' and spec.output == 'speech'):
                 # Some providers choose the encoding and reject output_format.
-                ext = next((fmt for fmt in ('png', 'jpg', 'webp') if _signature(fmt, header)), ext)
+                choices = ('mp3', 'wav') if spec.provider == 'mistral' else ('png', 'jpg', 'webp')
+                ext = next((fmt for fmt in choices if _signature(fmt, header)), ext)
             if not _signature(ext, header):
                 raise MediaError('Media provider returned an unexpected file format')
         name = f'{uuid.uuid4().hex}.{ext}'

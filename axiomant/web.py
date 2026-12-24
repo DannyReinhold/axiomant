@@ -238,7 +238,9 @@ class Workspace:
         if not self.preview_lock.acquire(blocking=False):
             raise HTTPException(409, 'A preview is already being generated')
         try:
-            return media.preview_speech(spec, body.get('text'))
+            sound = media.preview_speech(spec, body.get('text'))
+            media_type = media.MIME['wav' if spec.provider == 'mistral' and spec.extra_body.get('response_format') == 'wav' else 'mp3']
+            return Response(content=sound, media_type=media_type, headers={'Cache-Control': 'no-store'})
         finally:
             self.preview_lock.release()
 
@@ -653,8 +655,7 @@ def create_app(workspace, token):
                 raise HTTPException(400)
             try:
                 if isinstance(body, dict) and body.get('op') == 'voice_preview':
-                    audio = await run_in_threadpool(workspace.preview, body)
-                    return Response(audio, media_type='audio/mpeg', headers={'Cache-Control': 'no-store'})
+                    return await run_in_threadpool(workspace.preview, body)
                 result = await run_in_threadpool(workspace.action, body)
             except media.MediaError as exc:
                 raise HTTPException(502, str(exc)) from exc
