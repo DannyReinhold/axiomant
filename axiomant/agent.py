@@ -18,7 +18,7 @@ from .events import ToolResult, TurnSink
 from .config import AppConfig
 from .compaction import compact_history, estimate_tokens, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError, is_tool_calling_rejection
-from . import media, reminders
+from . import github_push, media, reminders
 from . import shell_tool
 from . import screenshot_tool
 from .storage import Chat, messages_for_api
@@ -148,6 +148,8 @@ class Agent:
             if self.cfg.topics_enabled:
                 out.extend(context_tools.build_topic_tool_schemas())
         if self.mcp is not None:
+            if self._github_publisher():
+                out.extend(github_push.schemas())
             out.extend(self.mcp.openai_tools)
         return out
 
@@ -607,6 +609,12 @@ class Agent:
         text = f"ERROR: invalid arguments: {exc}"
         return text, ToolResult(name, text), False
 
+    def _github_publisher(self):
+        if (self.cfg.shell.enabled and not self.cfg.mcp_disabled and self.chat and self.chat.project
+                and self.db and hasattr(self.mcp, 'github_publisher')):
+            return self.mcp.github_publisher()
+        return None
+
     def _execute_tool(self, name: str, raw_args: str) -> tuple[str, ToolResult, bool]:
         renderer = self._renderer
         assert renderer is not None
@@ -749,6 +757,27 @@ class Agent:
             except (json.JSONDecodeError, ValueError) as exc:
                 text, ok = f"ERROR: {exc}", False
             return text, ToolResult("topic", text), ok
+
+        if name in (github_push.COMMIT, github_push.FILES):
+            publisher = self._github_publisher()
+            if not publisher:
+                return self._argument_error(name, ValueError('Requires active project, shell and GitHub MCP'))
+            try:
+                root = self.db.project_directory(self.chat.project)
+                base, payload = github_push.prepare(root, name, json.loads(raw_args))
+            except ValueError as exc:
+                return self._argument_error(name, exc)
+            except Exception:
+                return self._argument_error(name, ValueError('Cannot prepare local Git snapshot'))
+            paths = [item['path'] for item in payload['files']]
+            label = (f"{name}: {payload['owner']}/{payload['repo']} → {payload['branch']} "
+                     f"(base {base}) {json.dumps(paths)}")
+            # Publishing local data requires both local access and outbound permission.
+            if not self._approve_tool(label, kind='shell') or not self._approve_tool(label, kind='mcp'):
+                return self._declined_tool(name, label)
+            renderer.tool_start(name)
+            output = github_push.publish(publisher, base, payload)
+            return output, ToolResult(name, output, label, kind='mcp'), not output.startswith('ERROR')
 
         # -- MCP tools -----------------------------------------------------------
         mapped = self.mcp.tool_map.get(name) if self.mcp is not None else None

@@ -11,7 +11,8 @@ const paths = {
   takePhoto:'M2 7h5l2-3h6l2 3h5v13H2z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   references:'M3 21v-2a7 6 0 0 1 14 0v2 M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M18 4q6 4 0 7m0 3q4 2 4 6',
   presets:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
-  slash:'M15 3 9 21M6 8l-4 4 4 4m12-8 4 4-4 4', menu:'M3 6h18M3 12h18M3 18h18'
+  slash:'M15 3 9 21M6 8l-4 4 4 4m12-8 4 4-4 4', menu:'M3 6h18M3 12h18M3 18h18',
+  globe:'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z M2 12h20 M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z'
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -79,6 +80,26 @@ function rememberModel(key) {
   saveIds('recent',recent);
 }
 const modelSearch = $('modelSearch'), modelList = $('modelList');
+let savingDefault = false;
+function updateDefaultButtons() {
+  const busy = savingDefault || posting || picker.disabled || activeTurn || chats.some(c => c.running);
+  for (const b of modelList.querySelectorAll('.model-default')) b.disabled = !!busy;
+}
+async function setDefault(m) {
+  if (savingDefault || posting || picker.disabled || activeTurn || chats.some(c => c.running)) return;
+  savingDefault = true;
+  updateDefaultButtons();
+  const status = $('defaultStatus');
+  status.textContent = 'Saving global default…';
+  try {
+    await api('', {op:'model', id:'catalog', value:m.id, persist:true});
+    // Refresh both model and vision support together. Never clear a staged choice.
+    await refresh();
+    status.textContent = `Default for new chats: ${m.name || m.id}`;
+    if (modelsMenu.open) drawModels();
+  } catch (err) { status.textContent = err.message; }
+  finally { savingDefault = false; updateDefaultButtons(); }
+}
 function modelRow(m) {
   const row = element('div','','model-choice');
   const active = m.id === picker.value;
@@ -118,6 +139,12 @@ function modelRow(m) {
     star.setAttribute('aria-label',star.title);
     star.setAttribute('aria-pressed',String(favorites.has(m.id)));
     row.append(star);
+    const makeDefault = button('', () => setDefault(m), 'model-default');
+    makeDefault.append(icon('globe'));
+    makeDefault.title = `Set global default: ${m.name || m.id} · new chats use this model`;
+    makeDefault.setAttribute('aria-label',makeDefault.title);
+    makeDefault.setAttribute('aria-pressed',String(m.id === defaultModel));
+    row.append(makeDefault);
   }
   row.append(description);
   return row;
@@ -147,10 +174,11 @@ function drawModels() {
       modelList.append(box);
     }
   }
+  updateDefaultButtons();
 }
 picker.onclick = () => {
   if (posting) return;
-  $('defaults').textContent = 'Global default · ' + (catalog?.find(m => m.id === defaultModel)?.name || defaultModel);
+  if (!savingDefault) $('defaultStatus').textContent = 'Use the globe to save the default for new chats and restarts.';
   modelSearch.value = '';
   drawModels(); modelsMenu.showModal(); modelList.scrollTop = 0;
   if (matchMedia('(pointer:fine)').matches) modelSearch.focus();
@@ -163,7 +191,6 @@ modelSearch.onkeydown = e => {
   if (e.key === 'Enter' && modelSearch.value.trim()) { e.preventDefault(); first?.click(); }
 };
 $('closeModels').onclick = () => modelsMenu.close();
-$('defaults').addEventListener('click', () => modelsMenu.close(), true);
 
 function showPolicy(data) {
   const shield = $('shield');

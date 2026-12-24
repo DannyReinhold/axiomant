@@ -1,5 +1,7 @@
 # Unreleased
 
+- Publish a local commit or tracked project files through GitHub MCP without copying file bodies through the model.
+- Set the global default model directly from the model picker with a globe button; the separate defaults panel is gone.
 - Voice chat with pause detection, spoken replies and four voices.
 - Persistent approvals for test screenshots, reminders and memory actions, per chat or globally.
 - Clear messages for missing credits, rejected keys, rate limits, long chats, outages and restarts.
