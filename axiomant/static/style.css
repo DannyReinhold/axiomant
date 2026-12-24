@@ -98,7 +98,7 @@ button.cmd{display:grid;grid-template-columns:7rem 1fr;align-items:center;text-a
 .preset-controls button:not(.danger):not(.accent):hover{background:#345150}
 .preset-controls button{flex:1;padding:8px 10px}
 
-#allowChat{color:#ffce91;background:#392d21;margin:4px 0}
+#allowChat,#allowAlways{color:#ffce91;background:#392d21;margin:4px 0}
 #scope{display:flex;background:var(--card);border-radius:12px;padding:3px}
 #scope button{flex:1;font-size:.8rem;padding:4px;min-height:34px;color:var(--dim)}
 #scope button[aria-pressed=true]{background:#28443d;color:var(--mint)}
@@ -204,3 +204,18 @@ dialog.compact::backdrop{background:#04090b80}
 @media(max-height:520px){#modelsMenu{max-height:96dvh;top:auto;bottom:0}#modelsMenu>small{display:none}#addMenu{bottom:0}#welcome{padding-top:2vh}}
 @media(prefers-reduced-motion:no-preference){dialog.compact[open]{animation:reveal .14s ease-out}}
 @keyframes reveal{from{opacity:.4;transform:translateY(8px)}}
+/* Voice chat */
+#mic{color:var(--mint)}
+#error a{color:var(--mint)}
+#fields>label{display:block;margin:10px 0}
+#voiceBox{text-align:center;width:min(400px,94%)}
+#voiceBox[open]{display:grid;gap:14px;justify-items:center}
+#voiceBox>button{min-width:190px}
+#voiceState{margin:4px 0 0;font-size:1.25rem}
+#voiceNote{margin:0;min-height:3em;max-height:28dvh;overflow:auto;overflow-wrap:anywhere}
+#voicePick{margin-left:8px}
+#orb{width:112px;height:112px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#c9fff0,var(--mint) 45%,#1d5a4b);transition:transform .08s,opacity .3s}
+#voiceBox[data-phase=listening] #orb{transform:scale(calc(1 + var(--level,0)*.35))}
+#voiceBox[data-phase=paused] #orb{opacity:.35}
+@media(prefers-reduced-motion:no-preference){#voiceBox:is([data-phase=thinking],[data-phase=transcribing],[data-phase=speaking]) #orb{animation:breathe 1.5s ease-in-out infinite}}
+@keyframes breathe{50%{transform:scale(1.12)}}

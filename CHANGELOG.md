@@ -1,3 +1,9 @@
+# Unreleased
+
+- Voice chat with pause detection, spoken replies and four voices.
+- Persistent approvals for test screenshots, reminders and memory actions, per chat or globally.
+- Clear messages for missing credits, rejected keys, rate limits, long chats, outages and restarts.
+
 # 0.2.0
 
 - Versioned SQLite and config upgrades, diagnostics, recovery snapshots and health endpoints.

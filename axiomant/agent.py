@@ -113,6 +113,7 @@ class Agent:
         self.mcp = mcp
         self.confirm_fn = confirm_fn
         self.confirm_interactive = confirm_interactive
+        self.voice_turn = False
         self.detailed_review = detailed_review
         self.reminder_store = reminder_store
         self.db = getattr(store, "db", None)
@@ -133,7 +134,7 @@ class Agent:
     # ------------------------------------------------------------------ tools
 
     def tools(self) -> list[dict]:
-        if media.generator(self.cfg):
+        if self.voice_turn or media.generator(self.cfg):
             return []
         out: list[dict] = []
         if self.cfg.shell.enabled:
@@ -235,6 +236,11 @@ class Agent:
 
         spec = media.generator(self.cfg)
         system_prompt = "" if spec else build_system_prompt(self.cfg, chat=chat, store=self.store)
+        if self.voice_turn:
+            system_prompt += ('\nThis is a spoken conversation. Reply in the user’s language, naturally and '
+                              'concisely, in a few sentences without Markdown. Tools are unavailable.')
+        elif self.confirm_interactive and self.detailed_review and not spec:
+            system_prompt += '\nSave automated browser test screenshots directly in ~/axiomant/test-screenshots/ (create if needed).'
         chat.messages.append({"role": "user", "content": user_text})
         inputs, self.media_input = self.media_input, None
         if spec and inputs:
@@ -416,6 +422,8 @@ class Agent:
                     stats["tok_est"] = False
             renderer.set_stats(stats)
 
+            if self.voice_turn and tool_calls:
+                raise LLMError('Tools are disabled in voice chat')
             if final_only and (tool_calls or not ''.join(text_parts).strip()):
                 self._record_round_limit(chat, renderer, max_rounds)
                 return
@@ -427,6 +435,8 @@ class Agent:
                 if thinking_parts and self.cfg.store_thinking:
                     message["thinking"] = "".join(thinking_parts)
                 message["model"] = chat.model
+                if self.voice_turn:
+                    message['voice_turn'] = self.voice_turn
                 if final_only:
                     message['round_limit'] = max_rounds
                 chat.messages.append(message)
@@ -663,7 +673,8 @@ class Agent:
                 args = json.loads(raw_args) if raw_args.strip() else {}
                 if not isinstance(args, dict) or set(args) != {"path"} or not isinstance(args.get("path"), str):
                     raise ValueError("expected exactly one string argument: path")
-                if self.detailed_review and not self._approve_tool(f"{name}: {raw_args}"):
+                scope = 'test_screenshot' if screenshot_tool.test_image(args['path']) else ''
+                if self.detailed_review and not self._approve_tool(f"{name}: {raw_args}", kind=scope):
                     return self._declined_tool(name, raw_args)
                 image = screenshot_tool.load_screenshot(args["path"])
             except (json.JSONDecodeError, ValueError) as exc:
@@ -687,7 +698,7 @@ class Agent:
             except (json.JSONDecodeError, ValueError) as exc:
                 return self._argument_error(name, exc)
             label = f"{name}: {raw_args}" if self.detailed_review else name
-            if not self._approve_tool(label):
+            if not self._approve_tool(label, kind=name):
                 return self._declined_tool(name, raw_args)
             renderer.tool_start(f"reminder: {name}")
             text, ok = reminders.execute_reminder_tool(name, args, self.reminder_store)
@@ -702,7 +713,7 @@ class Agent:
                     raise ValueError("arguments must be a JSON object")
             except (json.JSONDecodeError, ValueError) as exc:
                 return self._argument_error(name, exc)
-            if name in ("remember", "forget_memory") and not self._approve_tool(name + ": " + raw_args):
+            if name in ("remember", "forget_memory") and not self._approve_tool(name + ": " + raw_args, kind=name):
                 return self._declined_tool(name, raw_args)
             renderer.tool_start(f"memory: {name}")
             text, ok = context_tools.execute_memory_tool(

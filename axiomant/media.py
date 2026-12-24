@@ -15,6 +15,7 @@ import uuid
 
 import httpx
 
+from . import problems
 from .llm import LLMError
 
 
@@ -63,7 +64,11 @@ def _chunks(client, method, url, deadline, **kwargs):
         raise MediaError('Media generation timed out')
     with client.stream(method, url, timeout=remaining, **kwargs) as response:
         if not response.is_success:
-            raise MediaError(f'Media provider returned HTTP {response.status_code}. Check model access, quota and input.')
+            host = urlsplit(str(url)).hostname or ''
+            provider = next((p for p, h in (('openai', 'api.openai.com'), ('openrouter', 'openrouter.ai'),
+                                            ('elevenlabs', 'api.elevenlabs.io')) if h == host), 'xai' if 'grok' in host else 'Media provider')
+            raise MediaError(problems.from_response(
+                provider, response, f'Media provider returned HTTP {response.status_code}. Check model access, quota and input.'))
         size = 0
         for chunk in response.iter_bytes(65536):
             cancellation.check()

@@ -17,6 +17,10 @@ from .fileutil import file_lock
 from .migrations import upgrade, version
 
 
+WEB_POLICIES = ('shell', 'mcp', 'test_screenshot', 'schedule_reminder', 'list_reminders',
+                'cancel_reminder', 'remember', 'forget_memory')
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -341,18 +345,24 @@ class Database:
             return chat.revision
 
     def web_tool_policy(self, kind: str, chat_id: str = "") -> dict:
-        if kind not in ("shell", "mcp"):
+        if kind not in WEB_POLICIES:
             raise ValueError("Invalid approval category")
-        key, global_key = f"web.{kind}.chat:{chat_id}", f"web.{kind}.default"
-        rows = self.read("SELECT key,value FROM app_state WHERE key IN (?,?)", (global_key, key))
-        values = {row["key"]: row["value"] for row in rows}
-        default = values.get(global_key, "ask")
-        override = values.get(key, "inherit")
-        return dict(default=default, override=override,
-                    automatic=(default if override == "inherit" else override) == "auto")
+        return self.web_policies(chat_id)[kind]
+
+    def web_policies(self, chat_id=''):
+        keys = [f'web.{k}.{suffix}' for k in WEB_POLICIES for suffix in ('default', 'chat:' + chat_id)]
+        rows = self.read('SELECT key,value FROM app_state WHERE key IN (' + ','.join('?' for _ in keys) + ')', tuple(keys))
+        values = {r['key']:r['value'] for r in rows}
+        result = {}
+        for kind in WEB_POLICIES:
+            default = values.get(f'web.{kind}.default', 'ask')
+            override = values.get(f'web.{kind}.chat:{chat_id}', 'inherit')
+            result[kind] = dict(default=default, override=override,
+                                automatic=(default if override == 'inherit' else override) == 'auto')
+        return result
 
     def set_web_tool_policy(self, kind: str, chat_id: str, mode: str) -> None:
-        if kind not in ("shell", "mcp"):
+        if kind not in WEB_POLICIES:
             raise ValueError("Invalid approval category")
         if mode not in ("ask", "auto") and not (chat_id and mode == "inherit"):
             raise ValueError("Invalid tool approval policy")
@@ -367,8 +377,8 @@ class Database:
 
     def delete_chat(self, chat_id: str) -> bool:
         with self.transaction() as db:
-            db.execute("DELETE FROM app_state WHERE key IN (?,?)",
-                       ("web.shell.chat:" + chat_id, "web.mcp.chat:" + chat_id))
+            db.executemany("DELETE FROM app_state WHERE key=?",
+                           [(f"web.{kind}.chat:{chat_id}",) for kind in WEB_POLICIES])
             return db.execute("DELETE FROM chats WHERE id=?", (chat_id,)).rowcount > 0
 
     def set_chat_topic(self, chat_id: str, topic: str, source: str = "user") -> Chat | None:

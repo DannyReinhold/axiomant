@@ -44,6 +44,17 @@ def media_type(data: bytes) -> str:
     raise ScreenshotError("Unsupported or invalid image; expected PNG, JPEG, GIF, WebP or BMP")
 
 
+def test_image(path):
+    # Only direct children of this private test folder, never links or arbitrary /tmp files.
+    folder = Path.home() / 'axiomant' / 'test-screenshots'
+    try:
+        candidate = Path(path).expanduser()
+        return (candidate.parent == folder and folder.resolve(strict=True) == folder
+                and not candidate.is_symlink() and candidate.is_file() and candidate.stat().st_nlink == 1)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def load_screenshot(path: str) -> dict[str, Any]:
     """Load an image into a stored multimodal user message."""
     if not isinstance(path, str) or not path.strip():

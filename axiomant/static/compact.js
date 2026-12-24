@@ -4,7 +4,7 @@ const paths = {
   plus:'M12 4v16M4 12h16', send:'M12 20V4M5 11l7-7 7 7', stop:'M6 6h12v12H6z',
   shield:'M12 2L3 6v5q0 7 9 11 9-4 9-11V6Z M8 12l3 3 5-6',
   warning:'M12 2L3 6v5q0 7 9 11 9-4 9-11V6Z M12 8v5m0 3v.1',
-  down:'M6 9l6 6 6-6', star:'M12 2l3 6.5 7 1-5 5 1 7-6-3.5-6 3.5 1-7-5-5 7-1Z',
+  down:'M6 9l6 6 6-6', mic:'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0Z M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8', star:'M12 2l3 6.5 7 1-5 5 1 7-6-3.5-6 3.5 1-7-5-5 7-1Z',
   settings:'M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z',
   attach:'M20 11 11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9',
   uploadPhoto:'M3 3h18v18H3z M3 17l5-5 4 4 4-5 5 6 M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
@@ -169,7 +169,9 @@ function showPolicy(data) {
   const shield = $('shield');
   const auto = [data.shell.automatic && 'Shell',data.mcpPolicy.automatic && 'MCP'].filter(Boolean);
   shield.hidden = false;
-  const title = auto.length ? `Auto-approval: ${auto.join(' + ')}. Manage permissions` : 'No auto-approval. Manage permissions';
+  const minor = Object.keys(otherPolicies).filter(k => data.policies[k].automatic).map(k => otherPolicies[k]);
+  const title = (auto.length ? `Auto-approval: ${auto.join(' + ')}. ` : 'Shell and MCP ask first. ') +
+    (minor.length ? `Always allowed: ${minor.join(', ')}. ` : '') + 'Manage permissions';
   if (shield.title === title) return;
   shield.title = title;
   shield.setAttribute('aria-label',title);
@@ -183,12 +185,12 @@ $('shield').onclick = () => openPanel('Permissions', info => {
     const key = scope.value === 'chat' ? id : '';
     fields.replaceChildren(field('Scope',scope));
     approvalSettings(info,key);
-    const kinds = ['shell','mcp'].filter(k => !info[k === 'shell' ? k : 'mcpPolicy'].locked);
+    const kinds = Object.keys(info.policies).filter(k => !info.policies[k].locked);
     if (kinds.length) fields.append(button('Require approval for all', async () => {
       fields.inert = true;
       try {
         const target = key ? {scope:'chat',id:key} : {scope:'global'};
-        for (const kind of kinds) await api('',{op:kind+'_policy',...target,mode:'ask'});
+        for (const kind of kinds) await api('',{op:'tool_policy',kind,...target,mode:'ask'});
         panel.close();
       } catch (err) { $('feedback').textContent = err.message; }
       finally { fields.inert = false; refresh(); }

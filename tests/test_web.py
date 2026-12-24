@@ -44,7 +44,7 @@ def test_entry_and_auth(workspace):
         create_app(workspace, '')
     with TestClient(create_app(workspace, TOKEN)) as browser:
         assert 'Axiomant' in browser.get('/').text
-        for script in ('app.js', 'references.js', 'compact.js'):
+        for script in ('app.js', 'references.js', 'compact.js', 'voice.js'):
             assert browser.get('/' + script).status_code == 200
         assert browser.get('/web.py').status_code == 404
         assert browser.get('/api').status_code == 401
