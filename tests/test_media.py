@@ -573,7 +573,7 @@ def test_voxtral_rejects_conflicting_voice_and_invalid_audio(cfg, tmp_path, monk
     with pytest.raises(media.MediaError, match='not both'):
         media.generate(cfg, custom, 'Hello', inputs)
     bad = uploads.save(cfg.uploads_dir, 'not-audio.mp3', b'not audio')
-    with pytest.raises(ValueError, match='MP3 or WAV'):
+    with pytest.raises(ValueError, match='MP3, WAV or OGG'):
         references.prepare(cfg, spec, dict(mode='voice_reference', items=[dict(upload=bad)]))
 
 

@@ -15,7 +15,7 @@ import uuid
 
 import httpx
 
-from . import problems
+from . import audio_tools, problems
 from .llm import LLMError
 
 
@@ -191,11 +191,17 @@ def _generate(client, spec, prompt, key, deadline, inputs=None):
                         response_format=spec.extra_body.get('response_format', 'mp3'), stream=False)
             voice_id = body.pop('voice_id', '')
             if inputs:
-                if len(inputs.assets) != 1 or inputs.assets[0][0] not in ('audio/mpeg', 'audio/wav'):
-                    raise MediaError('Choose one MP3 or WAV voice reference')
+                if len(inputs.assets) != 1 or inputs.assets[0][0] not in ('audio/mpeg', 'audio/wav', 'audio/ogg'):
+                    raise MediaError('Choose one MP3, WAV or OGG voice reference')
                 if voice_id:
                     raise MediaError('Use either a voice reference or a saved voice ID, not both')
                 mime, data = inputs.assets[0]
+                if mime == 'audio/ogg':
+                    try:
+                        data = audio_tools.ogg_to_wav(data)
+                    except ValueError as exc:
+                        raise MediaError(str(exc)) from None
+                    mime = 'audio/wav'
                 body['ref_audio'] = base64.b64encode(data).decode('ascii')
             elif not voice_id:
                 # Mistral requires a voice. The catalog leaves this unset so an

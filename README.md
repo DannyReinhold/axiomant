@@ -429,9 +429,12 @@ OpenRouter and an optional saved Mistral voice ID. OpenRouter's Voxtral
 endpoint does **not** accept `input_references`, so an audio file cannot be
 used for cloning through that entry. The direct Mistral entry
 (`voxtral-mini-tts-3-1`) requires `MISTRAL_API_KEY` and accepts either a saved
-`voice_id` or one MP3/WAV reference clip of up to 30 seconds. Choose **Own
-voice (MP3/WAV)** in the media input menu to use zero-shot cloning. This uses
-a short recording; it does not fine-tune the model weights. Use a quiet
+`voice_id` or one MP3/WAV/OGG reference clip of up to 30 seconds. Choose **Own
+voice (MP3/WAV/OGG)** in the media input menu to use zero-shot cloning. OGG is
+converted on the server to mono 24 kHz PCM WAV with `ffmpeg`; install it on the
+server or set `AXIOMANT_FFMPEG` to its executable path. Conversion happens
+immediately before the Mistral request, and a conversion failure prevents that
+request. This uses a short recording; it does not fine-tune the model weights. Use a quiet
 single-speaker recording with permission to reproduce the voice.
 
 Image and video models expose a settings button for supported parameters

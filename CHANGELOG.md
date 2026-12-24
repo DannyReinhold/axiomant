@@ -1,5 +1,7 @@
 # Unreleased
 
+- Accept OGG voice references for direct Mistral Voxtral and convert them to
+  bounded mono WAV with optional server-side `ffmpeg` support.
 - Add Voxtral Mini TTS 3.1 through OpenRouter and direct Mistral, including
   preset voices, saved Mistral voice IDs and direct zero-shot voice references.
 - Publish a local commit or tracked project files through GitHub MCP without copying file bodies through the model.
