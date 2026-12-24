@@ -1,5 +1,7 @@
 # Unreleased
 
+- Code blocks and quotes in the composer are styled in place while typing and
+  stay fully editable by mouse and keyboard.
 - Accept OGG voice references for direct Mistral Voxtral and convert them to
   bounded mono WAV with optional server-side `ffmpeg` support.
 - Add Voxtral Mini TTS 3.1 through OpenRouter and direct Mistral, including

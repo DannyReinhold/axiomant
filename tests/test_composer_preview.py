@@ -9,13 +9,14 @@ def read_source(name):
     return (STATIC / name).read_text(encoding='utf-8').replace('\r\n', '\n')
 
 
-def test_composer_replaces_only_complete_code_fences_and_quotes():
+def test_composer_styles_blocks_without_replacing_their_text():
     script = read_source('app.js')
-    assert 'collapsed:true, replacedWith:composerPreviewNode' in script
-    assert "text.startsWith('/')" in script
+    assert 'composerEditor.addLineClass(' in script
+    assert "lines[0].startsWith('/')" in script
     assert "composerSource.dispatchEvent(new Event('input'" in script
     assert "composerNativeValue.set.call(composerSource, composerEditor.getValue())" in script
-    assert 'composerEditor.markText(block.from, block.to' in script
+    # Block widgets made the text underneath unreachable by mouse and keyboard.
+    assert 'replacedWith' not in script
     assert 'composerEditor.addLineWidget' not in script
 
 
@@ -24,8 +25,8 @@ def test_composer_does_not_render_a_second_markdown_copy():
     styles = read_source('style.css')
     assert 'id="composerPreview"' not in page
     assert '#composerPreview' not in styles
-    assert '.composer-code-preview' in styles
-    assert '.composer-quote-preview' in styles
+    assert '.composer-code' in styles
+    assert '.composer-quote' in styles
 
 
 def test_composer_editor_is_packaged_with_its_license():

@@ -234,7 +234,6 @@ function select(next, scope = project) {
   picker.disabled = true;
   $('mediaBar').hidden = true;
   $('prompt').value = drafts.get(draftKey()) || '';
-  scheduleComposerPreview();
   $('suggestions').hidden = true;
   document.body.classList.remove('drawer');
   $('welcome').hidden = !!id;
@@ -485,7 +484,7 @@ async function post(body) {
 }
 
 // Keep the Markdown source as the only value used by drafts, commands and send.
-// Complete code fences and block quotes are replaced visually in place.
+// Code fences and block quotes are styled in place and stay editable.
 const composerSource = $('prompt');
 const composerNativeValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
 const composerEditor = CodeMirror.fromTextArea(composerSource, {
@@ -531,78 +530,76 @@ Object.defineProperty(composerSource, 'value', {
   }
 });
 const composer = composerSource;
-let composerPreviewTimer = 0;
-const composerBlocks = new Map();
+const composerDecorations = new WeakMap();
 
-function composerBlockRanges(text) {
-  if (!text.trim() || text.startsWith('/')) return [];
-  const lines = text.split('\n'), ranges = [];
-  let fence = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i], opening = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      const closing = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
-      if (closing && closing[1][0] === fence.char && closing[1].length >= fence.length) {
-        ranges.push({from:{line:fence.line,ch:0}, to:{line:i,ch:line.length}, kind:'code', language:fence.info});
-        fence = null;
-      }
-    } else if (opening) {
-      fence = {line:i, char:opening[1][0], length:opening[1].length, info:opening[2].trim()};
+// One entry per styled line. Markers stay in the text: they are only hidden
+// while the cursor is outside their block, so every line remains editable.
+function composerLineStyles(lines, isActive) {
+  const styles = new Map();
+  if (lines[0].startsWith('/')) return styles;
+  const add = (kind, from, to, marker) => {
+    const active = isActive(from, to);
+    for (let i = from; i <= to; i++) {
+      const classes = [`composer-${kind}`];
+      if (i === from) classes.push('composer-first');
+      if (i === to) classes.push('composer-last');
+      styles.set(i, {classes, ...marker(i, active)});
     }
-  }
-  const fencedLines = new Set();
-  for (const range of ranges)
-    for (let i = range.from.line; i <= range.to.line; i++) fencedLines.add(i);
-  let quote = null;
-  const flushQuote = end => {
-    if (!quote) return;
-    if (end > quote.start && lines.slice(quote.start, end).every(line => /^ {0,3}>/.test(line))) {
-      ranges.push({from:{line:quote.start,ch:0}, to:{line:end-1,ch:lines[end-1].length}, kind:'quote'});
-    }
-    quote = null;
   };
   for (let i = 0; i < lines.length; i++) {
-    if (!fencedLines.has(i) && /^ {0,3}>/.test(lines[i])) {
-      if (!quote) quote = {start:i};
-    } else flushQuote(i);
-  }
-  flushQuote(lines.length);
-  return ranges.sort((a,b) => a.from.line - b.from.line);
-}
-
-function composerPreviewNode(block, lines) {
-  if (block.kind === 'code') {
-    const node = element('pre', lines.slice(block.from.line + 1, block.to.line).join('\n'), 'composer-code-preview');
-    if (block.language) node.dataset.language = block.language;
-    return node;
-  }
-  const node = element('blockquote', '', 'composer-quote-preview');
-  for (const line of lines.slice(block.from.line, block.to.line + 1))
-    node.append(element('div', line.replace(/^ {0,3}> ?/, '')));
-  return node;
-}
-
-function clearComposerBlocks() {
-  for (const marker of composerBlocks.values()) marker.clear();
-  composerBlocks.clear();
-}
-function updateComposerPreview() {
-  clearTimeout(composerPreviewTimer);
-  clearComposerBlocks();
-  const lines = composerEditor.getValue().split('\n');
-  composerEditor.operation(() => {
-    for (const block of composerBlockRanges(lines.join('\n'))) {
-      const marker = composerEditor.markText(block.from, block.to, {
-        collapsed:true, replacedWith:composerPreviewNode(block, lines), clearOnEnter:false, atomic:true
+    const opening = lines[i].match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+    if (opening && !(opening[2][0] === '`' && opening[3].includes('`'))) {
+      const start = i, fence = opening[2];
+      const closes = line => {
+        const match = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+        return match && match[1][0] === fence[0] && match[1].length >= fence.length;
+      };
+      let end = start + 1;
+      while (end < lines.length && !closes(lines[end])) end++;
+      const closed = end < lines.length;
+      i = closed ? end : lines.length - 1;
+      add('code', start, i, (line, active) => {
+        if (line !== start && !(closed && line === end)) return {};
+        const label = line === start && opening[3].trim();
+        return {fence:true, to:label ? opening[1].length + fence.length : lines[line].length,
+                mark:active ? 'dim' : label ? 'collapse' : 'hide'};
       });
-      composerBlocks.set(`${block.from.line}:${block.to.line}`, marker);
+    } else if (/^ {0,3}>/.test(lines[i])) {
+      const start = i;
+      while (i + 1 < lines.length && /^ {0,3}>/.test(lines[i + 1])) i++;
+      add('quote', start, i, (line, active) => ({
+        to:lines[line].match(/^ {0,3}> ?/)[0].length, mark:active ? 'dim' : 'hide', quote:true
+      }));
     }
-  });
-  composerEditor.refresh();
+  }
+  return styles;
 }
-function scheduleComposerPreview() {
-  clearTimeout(composerPreviewTimer);
-  composerPreviewTimer = setTimeout(updateComposerPreview, 120);
+
+function updateComposerPreview() {
+  const selections = composerEditor.hasFocus() ? composerEditor.listSelections() : [];
+  const styles = composerLineStyles(composerEditor.getValue().split('\n'), (from, to) =>
+    selections.some(range => range.from().line <= to && range.to().line >= from));
+  composerEditor.operation(() => composerEditor.eachLine(handle => {
+    const line = composerEditor.getLineNumber(handle), style = styles.get(line);
+    const old = composerDecorations.get(handle), key = JSON.stringify(style);
+    if (!style && !old) return;
+    // Leave unchanged lines alone; redrawing them can interrupt mobile input.
+    const range = old?.mark?.find();
+    if (old?.key === key && (!old.mark || range && range.from.ch === 0 && range.to.ch === style.to)) return;
+    if (old) {
+      old.mark?.clear();
+      for (const [where, name] of old.classes) composerEditor.removeLineClass(handle, where, name);
+      composerDecorations.delete(handle);
+    }
+    if (!style) return;
+    const classes = style.classes.flatMap(name => [['background', name], ['wrap', name]]);
+    if (style.fence) classes.push(['wrap', 'composer-fence']);
+    for (const [where, name] of classes) composerEditor.addLineClass(handle, where, name);
+    const mark = style.mark && composerEditor.markText({line, ch:0}, {line, ch:style.to},
+      style.mark === 'collapse' ? {collapsed:true}
+        : {className:`composer-marker-${style.mark}${style.quote ? ' composer-quote-marker' : ''}`});
+    composerDecorations.set(handle, {key, classes, mark});
+  }));
 }
 let composerSyncing = false;
 composerEditor.on('change', () => {
@@ -612,18 +609,9 @@ composerEditor.on('change', () => {
   composerSource.dispatchEvent(new Event('input', {bubbles:true}));
   composerSyncing = false;
   composer.oninput?.();
-  scheduleComposerPreview();
 });
-composerEditor.on('cursorActivity', () => {
-  const cursor = composerEditor.getCursor();
-  const editing = [...composerBlocks.values()].some(marker => {
-    const range = marker.find();
-    return range && CodeMirror.cmpPos(cursor, range.from) >= 0 && CodeMirror.cmpPos(cursor, range.to) <= 0;
-  });
-  if (editing) { clearComposerBlocks(); composerEditor.refresh(); }
-  else scheduleComposerPreview();
-});
-composerEditor.on('blur', scheduleComposerPreview);
+for (const event of ['changes', 'cursorActivity', 'focus', 'blur'])
+  composerEditor.on(event, updateComposerPreview);
 updateComposerPreview();
 
 $('gate').showModal();
