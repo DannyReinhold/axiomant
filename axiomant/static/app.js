@@ -11,7 +11,7 @@ async function api(path, body) {
     method: body ? 'POST' : 'GET',
     headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
     body: JSON.stringify(body), redirect: 'error', cache: 'no-store',
-    signal: AbortSignal.timeout(preview ? 65000 : body?.op === 'command' ? 620000 : 15000)
+    signal: AbortSignal.timeout(body?.op === 'maintenance' ? 180000 : preview ? 65000 : body?.op === 'command' ? 620000 : 15000)
   });
   if (!response.ok) {
     if (response.status === 401) $('gate').showModal();
@@ -641,7 +641,31 @@ $('defaults').onclick = () => openPanel('Global default model', info => {
   form('Use on current endpoint', () => manage({op:'model', id:'endpoint', value:custom.value}, () => panel.close()),
     field('Custom model ID · this server session', custom));
 });
+async function maintenancePanel(action = 'status') {
+  const gen = ++panelGeneration;
+  $('panelTitle').textContent = 'System & maintenance';
+  fields.replaceChildren();
+  $('feedback').textContent = 'Checking storage…';
+  try {
+    const report = await api('', {op:'maintenance', action});
+    if (gen !== panelGeneration) return;
+    $('feedback').textContent = action === 'backup' ? 'Backup created and verified' : '';
+    fields.append(element('strong', `Axiomant ${report.version} · ${report.build.slice(0,10)}`),
+      element('p', `${report.healthy ? 'Ready' : 'Check installation'} · Python ${report.python} · ${(report.freeBytes/2**30).toFixed(1)} GiB free`));
+    for (const [kind, db] of Object.entries(report.databases)) {
+      fields.append(element('h3', `${kind} · ${(report.sizes[kind]/2**20).toFixed(1)} MiB`),
+        element('small', db.exists ? `Schema ${db.current}/${db.target}` : 'Not initialized'));
+      for (const entry of db.history) fields.append(element('div',`${entry.applied} UTC · ${entry.step}`));
+    }
+    fields.append(element('h3','Connectors'));
+    for (const server of report.mcp.servers) fields.append(element('div', `${server.name} · ${server.status} · ${server.tools.length} tools`));
+    fields.append(element('h3','Local snapshots'), element('small','Includes configuration, chats, reminders and reference photos. No generated media or project files.'),
+      button('Create backup', () => maintenancePanel('backup'), 'row'));
+    for (const name of report.backups) fields.append(element('div', name));
+  } catch (err) { if (gen === panelGeneration) $('feedback').textContent = err.message; }
+}
 $('settings').onclick = () => openPanel('Settings', info => {
+  fields.append(button('System & maintenance', () => maintenancePanel(), 'row'));
   approvalSettings(info);
   const rounds = info.settings.find(s => s.key === 'llm.max_tool_rounds');
   const limit = input('number', '200', rounds.value);

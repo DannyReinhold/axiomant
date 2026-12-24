@@ -42,7 +42,7 @@ class ModelSpec:
     provider: str = ""
     name: str = ""
     base_url: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     api_key_env: str = ""
     context: int = 0
     max_output: int = 0

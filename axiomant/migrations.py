@@ -1,0 +1,109 @@
+"""Versioned SQLite upgrades. Each caller serializes setup for its own file."""
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import uuid
+
+from . import __version__
+
+
+def readonly(path):
+    return sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=15)
+
+
+def check(db):
+    if [r[0] for r in db.execute('PRAGMA integrity_check')] != ['ok'] or db.execute('PRAGMA foreign_key_check').fetchone():
+        raise ValueError('Database integrity check failed')
+
+
+def snapshot(source, dest):
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dest.touch(mode=0o600, exist_ok=False)
+    try:
+        with closing(readonly(source)) as src, closing(sqlite3.connect(dest)) as dst:
+            src.backup(dst, pages=256)
+            dst.execute('PRAGMA journal_mode=DELETE')
+            check(dst)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+
+
+def initial(db):
+    from .database import SCHEMA
+    # executescript implicitly commits. Run the original simple DDL separately.
+    for statement in SCHEMA.split(';'):
+        if statement.strip():
+            db.execute(statement)
+
+
+def projects(db):
+    for table in ('chats', 'memory'):
+        if 'project' not in {r[1] for r in db.execute(f'PRAGMA table_info({table})')}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN project TEXT NOT NULL DEFAULT ''")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_chat_project ON chats(project,updated_at)')
+    db.execute('CREATE INDEX IF NOT EXISTS idx_memory_project ON memory(project,key,active)')
+
+
+def profiles(db):
+    db.execute('CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT, kind TEXT, revision INTEGER)')
+    db.execute('''CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY,
+               profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
+
+
+STEPS = {'workspace': (initial, projects), 'references': (profiles,)}
+
+
+def paths(cfg):
+    return {'workspace': cfg.chat_dir / 'axiomant.sqlite3',
+            'references': cfg.files_dir / '.references' / 'library.sqlite3'}
+
+
+def version(db, kind):
+    current = db.execute('PRAGMA user_version').fetchone()[0]
+    if current < 0 or current > len(STEPS[kind]):
+        raise ValueError('Unsupported database version; refusing downgrade')
+    if current:
+        history = list(db.execute('SELECT version,kind FROM ax_migrations ORDER BY version'))
+        if [(v, k) for v, k in history] != [(i, kind) for i in range(1, current + 1)]:
+            raise ValueError('Database migration history mismatch')
+    return current
+
+
+def upgrade(db, path: Path, kind):
+    current = version(db, kind)
+    if current == len(STEPS[kind]):
+        return
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        current = version(db, kind)
+        if current < len(STEPS[kind]) and db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+            snapshot(path, path.parent / '.pre-migration' / f'{kind}-{current}-{uuid.uuid4().hex}.sqlite3')
+        db.execute('''CREATE TABLE IF NOT EXISTS ax_migrations(version INTEGER PRIMARY KEY, kind TEXT,
+                   step TEXT, software TEXT, applied TEXT DEFAULT CURRENT_TIMESTAMP)''')
+        for number, step in enumerate(STEPS[kind][current:], current + 1):
+            step(db)
+            db.execute('INSERT INTO ax_migrations(version,kind,step,software) VALUES (?,?,?,?)',
+                       (number, kind, step.__name__, __version__))
+            db.execute(f'PRAGMA user_version={number}')
+        check(db)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def status(cfg, verify=False):
+    result = {}
+    for kind, path in paths(cfg).items():
+        item = result[kind] = dict(current=0, target=len(STEPS[kind]), exists=path.exists(), history=[])
+        if path.exists():
+            with closing(readonly(path)) as db:
+                db.row_factory = sqlite3.Row
+                item['current'] = version(db, kind)
+                if verify:
+                    check(db)
+                if item['current']:
+                    item['history'] = [dict(row) for row in db.execute('SELECT * FROM ax_migrations ORDER BY version')]
+        item['pending'] = [f.__name__ for f in STEPS[kind][item['current']:]]
+    return result

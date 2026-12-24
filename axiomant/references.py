@@ -8,6 +8,7 @@ import uuid
 from PIL import Image, ImageOps
 
 from . import uploads
+from .migrations import upgrade
 
 
 @contextmanager
@@ -20,9 +21,7 @@ def library(cfg):
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('PRAGMA secure_delete=ON')
         db.execute('PRAGMA foreign_keys=ON')
-        db.execute('CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT, kind TEXT, revision INTEGER)')
-        db.execute('''CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY,
-                   profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
+        upgrade(db, path, 'references')
         db.row_factory = sqlite3.Row
         yield db
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .fileutil import file_lock
+from .migrations import upgrade, version
 
 
 def utc_now() -> str:
@@ -143,9 +144,11 @@ class Database:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA busy_timeout=30000")
         try:
+            version(db, "workspace")
             db.execute("PRAGMA journal_mode=WAL")
-        except sqlite3.Error:
-            pass
+        except Exception:
+            db.close()
+            raise
         return db
 
     @contextmanager
@@ -156,13 +159,7 @@ class Database:
     def _initialize(self) -> None:
         with self._schema_lock, file_lock(self.dir / "database.setup.lock"):
             with self._connection() as db:
-                db.executescript(SCHEMA)
-                for table in ("chats", "memory"):
-                    columns = db.execute(f"PRAGMA table_info({table})")
-                    if not any(row["name"] == "project" for row in columns):
-                        db.execute(f"ALTER TABLE {table} ADD COLUMN project TEXT NOT NULL DEFAULT ''")
-                db.execute("CREATE INDEX IF NOT EXISTS idx_chat_project ON chats(project,updated_at)")
-                db.execute("CREATE INDEX IF NOT EXISTS idx_memory_project ON memory(project,key,active)")
+                upgrade(db, self.db_path, 'workspace')
             self._migrate_json()
 
     def _migration_marker(self, db: sqlite3.Connection):

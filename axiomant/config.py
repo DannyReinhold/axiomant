@@ -24,6 +24,7 @@ except ModuleNotFoundError:  # Python < 3.11
 
 APP_NAME = "axiomant"
 DEFAULT_TOOL_ROUNDS = 200
+CONFIG_VERSION = 1
 
 
 def config_dir() -> Path:
@@ -53,7 +54,7 @@ def describe_secret(value: str) -> str:
 @dataclass
 class LLMConfig:
     base_url: str = "http://localhost:12345/v1"
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     model: str = ""
     temperature: float | None = 0.7
     max_tokens: int | None = None
@@ -136,9 +137,9 @@ class MCPServerConfig:
     name: str
     command: str = ""
     args: list[str] = field(default_factory=list)
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     url: str = ""
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
     enabled: bool = True
     reconnect: bool | None = None  # None: HTTP on, stdio off
     reconnect_initial: float = 1.0
@@ -211,6 +212,10 @@ def load_config(args: Any = None) -> AppConfig:
             data = tomllib.loads(raw.decode("utf-8"))
         except Exception as exc:
             raise ValueError(f"could not parse config {cfg_path}: {exc}") from exc
+
+    schema = data.get('axiomant_schema', 0)
+    if type(schema) is not int or not 0 <= schema <= CONFIG_VERSION:
+        raise ValueError('Unsupported config schema; refusing downgrade')
 
     def directory(section, key, default):
         table = data.get(section, {})

@@ -924,3 +924,45 @@ contribution, not a claim of sole human or sole model authorship.
 ## License
 
 MIT
+
+## Operations (0.2.0)
+
+Use `axiomant version --json` (set `AXIOMANT_BUILD` to the installed Git SHA),
+`axiomant doctor --json`, `axiomant db status`, `db history`, `db check`,
+`db migrate --dry-run`, and `db migrate` before switching releases. Back up
+first and stop all writers. Opening a database also upgrades it automatically.
+Legacy schema 0 is adopted without deleting data. Each SQLite file is migrated
+in a transaction with a backup under `.pre-migration` for existing databases.
+A newer schema is rejected by version-aware clients. Old clients before 0.2
+lack this guard. Do not run a previous build on an incompatible schema.
+
+`axiomant config validate`, `config diff` (schema delta) and `config migrate
+--dry-run` inspect the TOML. `config migrate` opts into a version header.
+The editor validates TOML, preserves comments and saves `.previous` before
+replacing configuration. Keep these files private. The web service offers
+`/health/live`, `/health/ready` (503 unavailable, 200 ready or degraded),
+and bearer-protected `POST /maintenance/drain` (409 if busy, otherwise block
+new turns for 60 seconds). Settings → System & maintenance shows diagnostics,
+migrations and backups. With `AXIOMANT_WEB_TOKEN` set, `axiomant mcp status`,
+`mcp diagnose` and `mcp reconnect NAME` query the loopback web service.
+
+```
+axiomant backup create [--include-media | --full] [--root DIRECTORY]
+axiomant backup list
+axiomant backup verify DIRECTORY
+axiomant backup restore DIRECTORY --dry-run
+axiomant backup restore DIRECTORY --to NEW_DIRECTORY
+```
+
+Snapshots live under `$AXIOMANT_BACKUPS` or `AXIOMANT_HOME/backups`. They are
+**not encrypted**. Protect them like tokens. SHA-256 detects corruption, not
+malicious replacement. Use only trusted snapshots. Configuration, user catalog,
+state, reminders, chat and reference databases are included. `--include-media`
+adds generated files, `--full` also includes regular files under the project
+base except caches and `.venv`; links are unsupported. External project paths,
+service environment, server units and keys outside config must be backed up
+separately. Each database snapshot is consistent; stop writers for an aligned
+multi-file snapshot. Restore never replaces live data. Inspect the staging
+folder, back up the current installation and stop services before moving
+`home`, `files`, `projects` to their configured locations. Check absolute paths,
+permissions and old SQLite sidecars. Run migrations and doctor before restart.

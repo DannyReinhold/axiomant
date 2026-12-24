@@ -65,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     def add(name: str, aliases=None, **kw):
         return sub.add_parser(name, aliases=aliases or (), parents=[common], **kw)
 
+    from .maintenance import parsers
+    parsers(add)
     chat = add("chat", help="interactive chat (default)")
     for target in (parser, chat):
         target.add_argument("--classic", action="store_true", default=argparse.SUPPRESS,
@@ -659,7 +661,8 @@ def _cmd_init(cfg: AppConfig, args) -> int:
         )
         return 1
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(SAMPLE_CONFIG, encoding="utf-8")
+    from .config_io import _write
+    _write(path, SAMPLE_CONFIG)
     Console().print(f"[green]wrote[/] sample config → {path}")
     return 0
 
@@ -690,6 +693,9 @@ def main(argv: list[str] | None = None) -> int:
     _force_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command in ("db", "doctor", "version", "backup", "config", "mcp"):
+        from .maintenance import main as maintain
+        return maintain(args)
     try:
         cfg = load_config(args)
     except ValueError as exc:

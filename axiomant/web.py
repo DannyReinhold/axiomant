@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import threading
+import time
 from contextlib import asynccontextmanager, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import replace
@@ -19,7 +20,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancellation, uploads
+from . import cancellation, uploads, maintenance, backups, migrations
 from .agent import Agent
 from . import media, media_options, media_presets, references
 from .dispatcher import ReminderDispatcher
@@ -169,6 +170,7 @@ class Workspace:
         self.preview_lock = threading.Lock()
         self.turns: dict[str, LiveTurn] = {}
         self.closing = False
+        self.draining_until = 0.0
         self.errors = {}
 
     def policy(self, kind, key=''):
@@ -190,7 +192,7 @@ class Workspace:
 
     def dispatch(self):
         with self.lock:
-            if not self.closing and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
+            if not self.closing and time.monotonic() >= self.draining_until and self.cfg.reminders.enabled and not self.dispatcher.closed.is_set():
                 self.dispatcher.dispatch_one(self.store, self.cfg.llm.model, self.launch, busy=set(self.turns))
 
     def turn_config(self, chat, model=None):
@@ -227,7 +229,7 @@ class Workspace:
             self.preview_lock.release()
 
     def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None, media_input=None):
-        if self.closing:
+        if self.closing or time.monotonic() < self.draining_until:
             raise HTTPException(503, "Workspace shutting down")
         if chat.id in self.turns:
             raise HTTPException(409, "This chat is already running")
@@ -409,6 +411,18 @@ class Workspace:
     def action(self, body):
         if not isinstance(body, dict) or not isinstance(body.get("id", ""), str):
             raise HTTPException(400)
+        if body.get('op') == 'maintenance':
+            if body.get('action') == 'backup':
+                with self.lock:
+                    if self.turns:
+                        raise HTTPException(409, 'Wait for running chats before taking a snapshot')
+                    backups.create(self.cfg, backups.default_root())
+            report = maintenance.diagnostics(self.cfg)
+            report['backups'] = sorted((p.parent.name for p in backups.default_root().glob('*/manifest.json')), reverse=True)[:10]
+            report['sizes'] = {key: path.stat().st_size if path.exists() else 0
+                               for key, path in migrations.paths(self.cfg).items()}
+            report['mcp'] = inventory(self)
+            return report
         if body.get('op') == 'references':
             return references.manage(self.cfg, body)
         if 'op' in body:
@@ -490,6 +504,29 @@ def create_app(workspace, token):
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
                                       f"Bearer {token}".encode()):
             raise HTTPException(401, "Invalid access token")
+
+    async def health(request):
+        if request.url.path == '/health/live':
+            return JSONResponse({'status': 'live'})
+        try:
+            report = await run_in_threadpool(maintenance.diagnostics, workspace.cfg, False)
+            ready = (not workspace.closing and workspace.draining_until <= time.monotonic()
+                     and report['healthy'] and report['databases']['workspace']['exists'])
+            degraded = any(s['enabled'] and s['status'] != 'connected' for s in inventory(workspace)['servers'])
+        except Exception:
+            ready = degraded = False
+        status = ('degraded' if degraded else 'ready') if ready else 'unavailable'
+        return JSONResponse({'status': status}, status_code=200 if ready else 503,
+                            headers={'Cache-Control':'no-store'})
+
+    async def drain(request):
+        authenticate(request)
+        with workspace.lock:
+            if workspace.turns:
+                raise HTTPException(409, 'Active turns')
+            # Expire the barrier if the operator aborts before stopping the service.
+            workspace.draining_until = time.monotonic() + 60
+        return Response(status_code=204)
 
     async def photo(request):
         authenticate(request)
@@ -586,7 +623,9 @@ def create_app(workspace, token):
                 await cleanup
             await run_in_threadpool(workspace.close)
 
-    return Starlette(lifespan=lifespan, routes=[Route("/api", api, methods=["GET", "POST"]),
+    return Starlette(lifespan=lifespan, routes=[Route('/health/live', health), Route('/health/ready', health),
+                             Route('/maintenance/drain', drain, methods=['POST']),
+                             Route("/api", api, methods=["GET", "POST"]),
                              Route("/references/{key}", photo),
                              Route("/upload", upload, methods=["POST"]),
                              Route("/files/{name}", generated), Route("/", asset), Route("/{file}", asset)])
@@ -601,6 +640,9 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
         if servers:
             mcp = MCPManager(servers, call_timeout=cfg.mcp_call_timeout)
         workspace = Workspace(cfg, client, mcp, allow_stdio=allow_stdio, force_confirm=force_confirm)
+        if migrations.paths(cfg)['references'].exists():
+            with references.library(cfg):
+                pass
         app = create_app(workspace, token)
         if not cfg.llm.model:
             models = client.models()
