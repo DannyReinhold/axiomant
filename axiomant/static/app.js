@@ -5,18 +5,39 @@ let project = '', projects = {}, folding = {};
 const draftKey = () => id || 'new:' + project;
 let token = '', id = '', version = '', chats = [], timer, generation = 0, posting = false;
 
+// Browser-level failures ("Failed to fetch") and proxy error pages are not useful to people.
+async function reach(url, options) {
+  let response;
+  try { response = await fetch(url, options); } catch (err) {
+    if (err.name === 'TimeoutError') throw new Error('Axiomant did not answer in time. Check the chat before trying again.');
+    if (err.name === 'AbortError') throw err;
+    throw new Error('Cannot reach Axiomant. Check your connection. It may also be restarting for an update.');
+  }
+  if (response.ok) return response;
+  if (response.status === 401) $('gate').showModal();
+  const text = await response.text();
+  throw new Error(!text || /^\s*</.test(text) || text.length > 600
+    ? `Axiomant is temporarily unavailable (HTTP ${response.status}). Try again in a moment.` : text);
+}
+function showError(text) {
+  const box = $('error');
+  if (box.textContent === text) return;
+  box.replaceChildren(...text.split(/(https:\/\/[^\s]+[^\s.,)])/).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const link = element('a', part);
+    link.href = part; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    return link;
+  }));
+}
+
 async function api(path, body) {
   const preview = body?.op === 'voice_preview';
-  const response = await fetch('/api' + path, {
+  const response = await reach('/api' + path, {
     method: body ? 'POST' : 'GET',
     headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
     body: JSON.stringify(body), redirect: 'error', cache: 'no-store',
     signal: AbortSignal.timeout(body?.op === 'maintenance' ? 180000 : preview ? 65000 : body?.op === 'command' ? 620000 : 15000)
   });
-  if (!response.ok) {
-    if (response.status === 401) $('gate').showModal();
-    throw new Error(await response.text());
-  }
   return preview ? response.blob() : response.json();
 }
 
@@ -66,7 +87,7 @@ function showAlerts(next) {
       try {
         await api('', {op:'dismiss', id:a.chat_id, turn:a.turn});
         showAlerts(alerts.filter(item => item.turn !== a.turn));
-      } catch (err) { $('error').textContent = err.message; }
+      } catch (err) { showError(err.message); }
     };
     const close = button('×', dismiss);
     close.setAttribute('aria-label', 'Dismiss reminder');
@@ -96,7 +117,7 @@ async function markVisibleRead() {
       latest.unread = null;
       sidebar();
     }
-  } catch (err) { $('error').textContent = err.message; }
+  } catch (err) { showError(err.message); }
   finally { reading.delete(turn); }
 }
 $('scroll').addEventListener('scroll', markVisibleRead);
@@ -350,7 +371,7 @@ function render(data) {
   activeTurn = data.turn || null;
   stopping = !!data.stopping;
   updateSend();
-  $('error').textContent = data.error || '';
+  showError(data.error || '');
   $('activity').hidden = !data.active;
   showActivity(data);
   $('activity').onclick = () => { if (!activeTurn) select(data.active); };
@@ -373,6 +394,12 @@ function render(data) {
     $('allowChat').hidden = !data.approval.canTrustChat;
     $('allowChat').onclick = () => {
       if (confirmAuto(data.approval.kind, 'this chat')) post({id:data.approval.id, allow:true, scope:'chat'});
+    };
+    const always = $('allowAlways');
+    always.hidden = !data.approval.canTrustChat;
+    always.textContent = 'Always allow: ' + ({shell:'all shell commands', mcp:'all MCP tools'}[data.approval.kind] || otherPolicies[data.approval.kind] || '');
+    always.onclick = () => {
+      if (confirmAuto(data.approval.kind, 'all web chats')) post({id:data.approval.id, allow:true, scope:'global'});
     };
     $('allow').onclick = () => post({id: data.approval.id, allow: true});
     $('deny').onclick = () => post({id: data.approval.id, allow: false});
@@ -416,7 +443,7 @@ async function refresh() {
     if (id && err.message === 'Chat not found') return select('');
     if ($('gate').open) $('loginError').textContent = err.message;
     else {
-      $('error').textContent = err.message + ' — retrying…';
+      showError(err.message + ' — retrying…');
       timer = setTimeout(refresh, 4000);
     }
   }
@@ -453,7 +480,7 @@ async function post(body) {
   } catch (err) {
     posting = picker.disabled = $('send').disabled = false;
     showAttachments();
-    $('error').textContent = err.message;
+    showError(err.message);
     timer = setTimeout(refresh, 4000);
   } finally {
     $('inputMode').disabled = false;
@@ -565,7 +592,10 @@ panel.onclose = () => {
   panelGeneration++;
   fields.replaceChildren();
 };
+const otherPolicies = {test_screenshot:'test screenshots', schedule_reminder:'creating reminders', list_reminders:'listing reminders',
+  cancel_reminder:'cancelling reminders', remember:'saving memories', forget_memory:'forgetting memories'};
 function confirmAuto(kind, scope) {
+  if (otherPolicies[kind]) return true;  // Narrow, clearly labelled actions.
   const warning = kind === 'mcp'
     ? 'ALL MCP tools on current and future connectors can run without asking, including tools that modify data or send information to other services.'
     : 'The model can run arbitrary shell commands as the server account, including deleting files or reading secrets.';
@@ -588,7 +618,19 @@ function approvalSettings(info, chatId) {
       manage({op:kind + '_policy', ...target, mode:mode.value}, () => panel.close());
     }, field(label + (chatId ? ' in this chat' : ' - global web default'), mode));
   }
-  fields.append(element('small','Interactive web turns only. Pending requests still need an answer.'));
+  fields.append(element('h3', 'Other actions'));
+  for (const [kind, label] of Object.entries(otherPolicies)) {
+    const policy = info.policies[kind];
+    if (policy.locked) continue;
+    const choices = [['Ask every time','ask'], ['Always allow','auto']];
+    if (chatId) choices.unshift([`Use global default (${policy.default === 'auto' ? 'always allow' : 'ask'})`, 'inherit']);
+    const mode = choose(choices);
+    mode.value = chatId ? policy.override : policy.default;
+    mode.onchange = () => manage({op:'tool_policy', kind, mode:mode.value,
+      ...(chatId ? {scope:'chat', id:chatId} : {scope:'global'})}, result => Object.assign(policy, result));
+    fields.append(field(label[0].toUpperCase() + label.slice(1), mode));
+  }
+  fields.append(element('small','Test screenshots: only images directly in ~/axiomant/test-screenshots. Applies to interactive web chats. Pending requests still need an answer.'));
 }
 $('edit').onclick = () => openPanel('Manage chat', info => {
   approvalSettings(info, id);
@@ -652,6 +694,7 @@ async function maintenancePanel(action = 'status') {
     $('feedback').textContent = action === 'backup' ? 'Backup created and verified' : '';
     fields.append(element('strong', `Axiomant ${report.version} · ${report.build.slice(0,10)}`),
       element('p', `${report.healthy ? 'Ready' : 'Check installation'} · Python ${report.python} · ${(report.freeBytes/2**30).toFixed(1)} GiB free`));
+    if (report.macos) fields.append(element('h3','macOS advisory'),element('small',report.macos.summary));
     for (const [kind, db] of Object.entries(report.databases)) {
       fields.append(element('h3', `${kind} · ${(report.sizes[kind]/2**20).toFixed(1)} MiB`),
         element('small', db.exists ? `Schema ${db.current}/${db.target}` : 'Not initialized'));
@@ -869,7 +912,7 @@ async function runCommand(line) {
     }
     refresh();
   } catch (err) {
-    $('error').textContent = err.message;
+    showError(err.message);
     timer = setTimeout(refresh, 6000);
   } finally {
     posting = composer.readOnly = false; updateSend();

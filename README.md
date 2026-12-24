@@ -168,6 +168,12 @@ choose **Allow for this chat** on a prompt to approve that category in this
 chat. These choices persist across devices and restarts. Select **Ask every
 time** to revoke, or **Use global default** to remove a chat override.
 
+**Always allow** on a prompt approves that category for all web chats. Test
+screenshots, creating, listing and cancelling reminders, and saving or
+forgetting memories have separate settings under the shield. The screenshot
+setting covers only images directly inside `~/axiomant/test-screenshots`
+(no links or subfolders); other image paths still ask every time.
+
 MCP auto-approval covers **all tools on all current and future connectors**,
 including tools that can send or delete data. Shell auto-approval allows
 arbitrary commands as the server account. Use only for trusted work. Changes
@@ -420,6 +426,21 @@ such as aspect ratio, quality, resolution and duration. Direct Eleven Music
 also offers duration and instrumental mode. Lyria uses prompt instructions.
 Settings are separate per chat and model in the current browser tab, and
 reset on reload. They do not change the global catalog or scheduled turns.
+
+### Voice chat (web)
+
+Choose a text model, then tap the microphone beside Send. Speak normally; a
+short pause sends the message. Axiomant transcribes it, answers with the
+selected chat model, reads the reply aloud and listens again. **Send now**,
+**Stop** and **Interrupt** control the current step. Marin is the default
+voice; Cedar, Coral and Verse are available. The browser needs microphone
+permission and HTTPS (or localhost).
+
+Transcription and speech use OpenAI directly and require `OPENAI_API_KEY`
+with available credits, even if the chat model uses another provider. Audio is
+sent only after speech is detected and is not stored by Axiomant. Transcripts
+and replies are normal chat messages. Tools are disabled for spoken turns.
+Very long replies are read only in part; the full text is in the chat.
 
 ### Reference library and media inputs (web)
 
@@ -966,3 +987,10 @@ multi-file snapshot. Restore never replaces live data. Inspect the staging
 folder, back up the current installation and stop services before moving
 `home`, `files`, `projects` to their configured locations. Check absolute paths,
 permissions and old SQLite sidecars. Run migrations and doctor before restart.
+
+### macOS advisory CI
+
+The macOS test job is informational: its result remains visible in GitHub CI,
+but it does not block a merge or VPS deployment. Ubuntu, Windows and the
+dependency-floor jobs remain required release checks. The deployment gate
+records the latest macOS result separately; the maintenance panel displays it.
