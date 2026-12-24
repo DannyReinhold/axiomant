@@ -11,7 +11,8 @@ const paths = {
   takePhoto:'M2 7h5l2-3h6l2 3h5v13H2z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   references:'M3 21v-2a7 6 0 0 1 14 0v2 M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M18 4q6 4 0 7m0 3q4 2 4 6',
   presets:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
-  slash:'M15 3 9 21M6 8l-4 4 4 4m12-8 4 4-4 4', menu:'M3 6h18M3 12h18M3 18h18'
+  slash:'M15 3 9 21M6 8l-4 4 4 4m12-8 4 4-4 4', menu:'M3 6h18M3 12h18M3 18h18',
+  globe:'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z M2 12h20 M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z'
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -118,6 +119,21 @@ function modelRow(m) {
     star.setAttribute('aria-label',star.title);
     star.setAttribute('aria-pressed',String(favorites.has(m.id)));
     row.append(star);
+    const makeDefault = button('', async () => {
+      if (posting || picker.disabled) return;
+      makeDefault.disabled = true;
+      try {
+        await api('', {op:'model', id:'catalog', value:m.id, persist:true});
+        defaultModel = m.id;
+        pendingModel = chatModel = '';
+        showModels(); modelsMenu.close(); composer.focus();
+      } catch (err) { showError(err.message); }
+      finally { makeDefault.disabled = false; }
+    }, 'model-info');
+    makeDefault.append(icon('globe'));
+    makeDefault.title = `Set global default: ${m.name || m.id} · new chats use this model`;
+    makeDefault.setAttribute('aria-label',makeDefault.title);
+    row.append(makeDefault);
   }
   row.append(description);
   return row;

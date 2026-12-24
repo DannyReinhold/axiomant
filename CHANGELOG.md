@@ -1,5 +1,6 @@
 # Unreleased
 
+- Set the global default model directly from the model picker with a globe button on each catalog row.
 - Voice chat with pause detection, spoken replies and four voices.
 - Persistent approvals for test screenshots, reminders and memory actions, per chat or globally.
 - Clear messages for missing credits, rejected keys, rate limits, long chats, outages and restarts.
