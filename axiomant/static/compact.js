@@ -166,7 +166,6 @@ function drawModels() {
 }
 picker.onclick = () => {
   if (posting) return;
-  $('defaults').textContent = 'Global default · ' + (catalog?.find(m => m.id === defaultModel)?.name || defaultModel);
   modelSearch.value = '';
   drawModels(); modelsMenu.showModal(); modelList.scrollTop = 0;
   if (matchMedia('(pointer:fine)').matches) modelSearch.focus();
@@ -179,7 +178,6 @@ modelSearch.onkeydown = e => {
   if (e.key === 'Enter' && modelSearch.value.trim()) { e.preventDefault(); first?.click(); }
 };
 $('closeModels').onclick = () => modelsMenu.close();
-$('defaults').addEventListener('click', () => modelsMenu.close(), true);
 
 function showPolicy(data) {
   const shield = $('shield');
