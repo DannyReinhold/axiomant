@@ -1,5 +1,7 @@
 # Unreleased
 
+- Add Voxtral Mini TTS 3.1 through OpenRouter and direct Mistral, including
+  preset voices, saved Mistral voice IDs and direct zero-shot voice references.
 - Publish a local commit or tracked project files through GitHub MCP without copying file bodies through the model.
 - Set the global default model directly from the model picker with a globe button; the separate defaults panel is gone.
 - Voice chat with pause detection, spoken replies and four voices.

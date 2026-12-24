@@ -6,8 +6,10 @@ prompts, so it stays in the server log and is never returned to the browser.
 import re
 
 BILLING = {'openai': 'https://platform.openai.com/settings/organization/billing/',
-           'openrouter': 'https://openrouter.ai/settings/credits'}
-NAMES = {'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'xai': 'xAI', 'elevenlabs': 'ElevenLabs'}
+           'openrouter': 'https://openrouter.ai/settings/credits',
+           'mistral': 'https://console.mistral.ai/billing'}
+NAMES = {'openai': 'OpenAI', 'openrouter': 'OpenRouter', 'xai': 'xAI', 'elevenlabs': 'ElevenLabs',
+         'mistral': 'Mistral'}
 CREDITS = ('insufficient_quota', 'no credits', 'insufficient credit', 'credit balance', 'out of credits',
            'exceeded your current quota', 'requires more credits', 'billing_hard_limit', 'billing hard limit')
 CONTEXT = ('context_length', 'context length', 'maximum context', 'context window', 'prompt is too long')

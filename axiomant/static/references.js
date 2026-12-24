@@ -2,8 +2,10 @@
 // Media drafts never follow a model switch into a different provider or text chat.
 const inputModes = new Map();
 const modeNames = {references:'Reference photos', start:'Start frame', frames:'Start + end frames',
-  edit:'Edit video', extend:'Extend video'};
+  edit:'Edit video', extend:'Extend video', voice_reference:'Own voice (MP3/WAV)'};
 const photoTypes = 'image/jpeg,image/png,image/webp';
+const voiceTypes = 'audio/mpeg,audio/wav';
+const voiceMode = () => inputMode() === 'voice_reference';
 function mediaSpec() {
   return catalog?.find(m => m.id === picker.value && Object.keys(m.mediaInputs || {}).length);
 }
@@ -13,7 +15,7 @@ const videoMode = () => ['edit','extend'].includes(inputMode());
 function showInputMode() {
   const spec = mediaSpec();
   $('inputMode').hidden = !spec;
-  $('files').accept = !spec ? '' : videoMode() ? 'video/mp4' : photoTypes;
+  $('files').accept = !spec ? '' : videoMode() ? 'video/mp4' : voiceMode() ? voiceTypes : photoTypes;
   if (!spec) return;
   const mode = $('inputMode');
   mode.replaceChildren(new Option('Text only', ''), ...Object.entries(spec.mediaInputs).map(([k,n]) =>
@@ -31,14 +33,15 @@ $('inputMode').onchange = e => {
 };
 function inferMode(files) {
   const modes = mediaSpec().mediaInputs;
-  const mode = modes.references ? 'references' : files.length === 2 && modes.frames ? 'frames' : 'start';
+  const mode = modes.voice_reference ? 'voice_reference' : modes.references ? 'references' : files.length === 2 && modes.frames ? 'frames' : 'start';
   inputModes.set(fileKey(), mode);
   showInputMode();
 }
 function inputIssue(files) {
   const mode = inputMode(), limit = mediaSpec().mediaInputs[mode];
   if (videoMode() && files.some(f => f.type !== 'video/mp4')) return 'Select one MP4 video.';
-  if (!videoMode() && files.some(f => !photoTypes.split(',').includes(f.type))) return 'Use JPEG, PNG or WebP photos.';
+  if (voiceMode() && files.some(f => !voiceTypes.split(',').includes(f.type))) return 'Select one MP3 or WAV voice reference.';
+  if (!videoMode() && !voiceMode() && files.some(f => !photoTypes.split(',').includes(f.type))) return 'Use JPEG, PNG or WebP photos.';
   if (mode === 'frames' && files.length === 1) return 'Add the end frame or choose Start frame.';
   if (!limit || files.length > limit) return `Remove extra inputs · ${limit || 0} allowed in this mode.`;
   return '';
@@ -50,7 +53,7 @@ function inputLabel(i) {
 }
 function inputHint(files) {
   if (!mediaSpec()) return files.length ? 'Temporary upload · 24 h' : '';
-  if (!files.length) return inputMode() ? (videoMode() ? 'Add one MP4 · 20 MiB max' : 'Drop, paste or choose photos · 20 MiB total') : '';
+  if (!files.length) return inputMode() ? (videoMode() ? 'Add one MP4 · 20 MiB max' : voiceMode() ? 'Add one MP3 or WAV · up to 30 seconds' : 'Drop, paste or choose photos · 20 MiB total') : '';
   const names = inputMode() === 'references' && files.some(f => f.photo);
   return `${files.length} selected${names ? ' + profile names' : ''} → ${mediaSpec().provider} on Send · Click to remove`;
 }
@@ -109,7 +112,7 @@ function photoButton(photo, title, click) {
   return tile;
 }
 function drawReferences(data, chosen = [...attachments()]) {
-  const spec = mediaSpec(), enabled = spec && !videoMode();
+  const spec = mediaSpec(), enabled = spec && !videoMode() && !voiceMode();
   const tiles = new Map();
   const search = input('search', 'Find a person, object or place');
   const list = element('div','');

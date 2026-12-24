@@ -550,6 +550,19 @@ tags = ["openrouter", "qwen", "speech", "media"]
 extra_body = { voice = "Eric_v3.1" }
 
 [[models]]
+id = "mistralai/voxtral-mini-tts-3-1"
+output = "speech"
+provider = "openrouter"
+name = "Voxtral Mini TTS 3.1 (OpenRouter)"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["openrouter", "mistralai", "speech", "media"]
+extra_body = { voice = "en_paul_neutral" }
+
+[[models]]
 id = "elevenlabs/eleven-v4"
 output = "speech"
 provider = "openrouter"
@@ -585,6 +598,21 @@ supports_vision = false
 supports_tools = false
 supports_thinking = false
 tags = ["openrouter", "google", "music", "media"]
+
+# --- Direct Mistral / voice cloning ---
+
+[[models]]
+id = "voxtral-mini-tts-3-1"
+output = "speech"
+provider = "mistral"
+name = "Voxtral Mini TTS 3.1 (Mistral)"
+base_url = "https://api.mistral.ai/v1"
+api_key_env = "MISTRAL_API_KEY"
+media_inputs = { voice_reference = 1 }
+supports_vision = false
+supports_tools = false
+supports_thinking = false
+tags = ["mistral", "speech", "media", "voice-cloning"]
 
 # --- Optional direct providers / separate keys ---
 

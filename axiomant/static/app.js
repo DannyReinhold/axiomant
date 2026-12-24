@@ -265,7 +265,7 @@ async function loadMedia(figure) {
     if (!response.ok) throw new Error('File unavailable');
     const blob = await response.blob();
     if (!figure.isConnected) return;
-    const tag = {'image/png':'img', 'image/jpeg':'img', 'image/webp':'img', 'audio/mpeg':'audio', 'video/mp4':'video'}[blob.type];
+    const tag = {'image/png':'img', 'image/jpeg':'img', 'image/webp':'img', 'audio/mpeg':'audio', 'audio/wav':'audio', 'video/mp4':'video'}[blob.type];
     if (!tag) throw new Error('Unexpected file type');
     const player = element(tag, '');
     if (tag === 'img') player.alt = 'Generated image';
@@ -1055,6 +1055,10 @@ function mediaDialog(spec, preset = null) {
         control.required = true;
         children.push(search);
       }
+    } else if (fieldSpec.input === 'text') {
+      control = input('text', fieldSpec.label, value || '');
+      control.maxLength = fieldSpec.maxLength;
+      control.required = false;
     } else {
       control = element('textarea', '');
       control.rows = 2; control.maxLength = fieldSpec.maxLength;
@@ -1065,7 +1069,8 @@ function mediaDialog(spec, preset = null) {
     controls[name] = control;
     children.push(field(fieldSpec.label, control));
   }
-  if (controls.voice) {
+  const voiceSelected = () => !!(controls.voice?.value || controls.voice_id?.value || controls.custom_voice_id?.value || spec.id === 'voxtral-mini-tts-3-1');
+  if (controls.voice || controls.voice_id || controls.custom_voice_id) {
     const sample = element('textarea', 'Hello! Here is a short example of how this voice sounds.');
     sample.maxLength = 160; sample.rows = 2;
     const player = element('audio', ''); player.controls = true;
@@ -1083,7 +1088,7 @@ function mediaDialog(spec, preset = null) {
     }
     function changed() {
       clearPlayer();
-      listen.disabled = busy || !controls.voice.value || !sample.value.trim();
+      listen.disabled = busy || !voiceSelected() || !sample.value.trim();
       listen.textContent = busy ? 'Generating sample…' : previewCache.has(JSON.stringify(request())) ? 'Replay sample' : 'Preview voice';
     }
     async function preview() {
@@ -1103,7 +1108,7 @@ function mediaDialog(spec, preset = null) {
       } catch (err) { status.textContent = err.message; }
       finally {
         busy = false;
-        listen.disabled = !controls.voice.value || !sample.value.trim();
+        listen.disabled = !voiceSelected() || !sample.value.trim();
         listen.textContent = previewCache.has(JSON.stringify(request())) ? 'Replay sample' : 'Preview voice';
       }
     }
@@ -1123,9 +1128,9 @@ function mediaDialog(spec, preset = null) {
         const search = fields.querySelector('input[type=search]');
         search.value = ''; search.oninput();
       }
-      control.value = fieldSpec.values ? (fieldSpec.default === null ? '' : JSON.stringify(fieldSpec.default)) : fieldSpec.default;
+      control.value = fieldSpec.values ? (fieldSpec.default === null ? '' : JSON.stringify(fieldSpec.default)) : (fieldSpec.default || '');
     }
-    controls.voice?.dispatchEvent(new Event('change'));
+    (controls.voice || controls.voice_id || controls.custom_voice_id)?.dispatchEvent(new Event('change'));
   }));
   const presetName = input('text', 'e.g. Evening narration', preset?.name || '');
   presetName.required = false;
