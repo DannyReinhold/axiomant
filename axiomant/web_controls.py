@@ -187,3 +187,8 @@ def ticket_update_status(ws, ticket_id, project, status):
     ws.store.db.update_ticket_status(ticket_id, project, status)
     return {'ok': True}
 
+
+def ticket_update_description(ws, ticket_id, project, description):
+    ws.store.db.update_ticket_description(ticket_id, project, description)
+    return {'ok': True}
+
