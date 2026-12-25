@@ -70,6 +70,8 @@ def transcript(chat, thinking):
                               ok=msg.get("tool_ok", True)))
         elif text:
             item = dict(role=role, text=text, model=msg.get("model", ""))
+            if role == 'assistant' and isinstance(msg.get('stats'), dict):
+                item['stats'] = msg['stats']
             if role == 'assistant' and msg.get('voice_turn'):
                 item['voiceTurn'] = msg['voice_turn']
             if role == 'assistant' and media.valid_name(msg.get('media')):
@@ -97,6 +99,9 @@ class LiveTurn:
         self.status = "Working"
         self.version = 0
         self.stats = {}
+        # Whole-turn wall clock, summed across tool rounds.
+        self.t_start = time.monotonic()
+        self.turn_s = None
 
     def stop(self):
         with self.condition:
@@ -170,8 +175,24 @@ class LiveTurn:
 
     def set_stats(self, stats):
         with self.condition:
-            self.stats = dict(stats or {})
+            stats = dict(stats or {})
+            if self.turn_s is not None:
+                # The answer is on its way: freeze the whole-turn clock so the
+                # summary survives into the final poll and the saved turn.
+                stats["turn_s"] = self.turn_s
+            else:
+                stats["turn_s"] = time.monotonic() - self.t_start
+            self.stats = stats
             self.version += 1
+
+    def finish_stats(self):
+        """Freeze the final per-round and whole-turn summary of a finished turn."""
+        with self.condition:
+            self.turn_s = time.monotonic() - self.t_start
+            stats = dict(self.stats)
+            if stats:
+                stats["turn_s"] = self.turn_s
+                self.stats = stats
 
 
 class Workspace:
@@ -415,6 +436,15 @@ class Workspace:
                 agent.chat = chat
                 agent.ticket_queue = self.ticket_queue
                 agent.run(prompt, turn)
+                # A successful turn ends with its saved summary; the stats
+                # snapshot is frozen first so the last poll carries it too.
+                if not turn.cancel.is_set():
+                    turn.finish_stats()
+                    summary = dict(turn.stats)
+                    fresh = self.store.get(chat.id)
+                    if summary and fresh and fresh.messages:
+                        fresh.messages[-1]['stats'] = summary
+                        self.store.save(fresh)
         except cancellation.Stopped:
             error = "Stopped by user"
         except media.MediaError as exc:

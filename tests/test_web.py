@@ -705,3 +705,42 @@ def test_composer_inline_editor_assets(workspace):
         response = browser.post('/api', json={'op':'markdown_preview', 'text':'plain'}, headers=AUTH)
         assert response.status_code == 200
         assert response.json()['nodes']
+
+
+class TimingModel:
+    """Streams like the real client: usage + timings + gen span on the final chunk."""
+    def __init__(self):
+        self.calls = 0
+
+    def stream_chat(self, messages, tools):
+        self.calls += 1
+        yield 'ttft', 0.25
+        yield 'content', 'all done here'
+        yield 'gen_span', 0.5
+        yield 'timings', {'predicted_per_second': 14.5}
+        yield 'usage', {'prompt_tokens': 120, 'completion_tokens': 40}
+        yield 'done', 'stop'
+
+
+def test_turn_stats_summary_survives_completion(workspace):
+    """A finished turn keeps its frozen summary: tok/s, prefill, tool time
+    and the whole-turn clock are attached to the saved answer, so the mobile
+    status strip can disappear with the turn instead of hovering over the
+    composer forever."""
+    ws = workspace
+    ws.client = TimingModel()
+    app = create_app(ws, TOKEN)
+    with TestClient(app, headers=AUTH) as browser:
+        key = browser.post('/api', json={'prompt': 'hello'}, headers=AUTH).json()['id']
+        ws.wait(key, 3)
+        assert not ws.errors
+        # Reconnects replay the saved history including the summary.
+        state = browser.get('/api?id=' + key + '&version=unknown', headers=AUTH).json()
+        items = [i for i in state['items'] if i['role'] == 'assistant']
+        assert items and items[-1]['stats']['tok_s'] == 14.5
+        stats = items[-1]['stats']
+        assert stats['ttft'] == 0.25
+        assert stats['turn_s'] > 0
+        saved = ws.store.get(key).messages[-1]
+        assert saved['stats']['tok_s'] == 14.5
+        assert saved['stats']['turn_s'] > 0
