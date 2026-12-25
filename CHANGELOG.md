@@ -19,8 +19,9 @@
 - Voice chat with pause detection, spoken replies and four voices.
 - Persistent approvals for test screenshots, reminders and memory actions, per chat or globally.
 - Clear messages for missing credits, rejected keys, rate limits, long chats, outages and restarts.
-- Trivial whitespace pass so this branch gets a clean CI run; required for the
-  deploy gate because PR #41's dependency-floor job hit a transient CI issue.
+- CI rerun note: the dependency-floor job failed twice on transient pip/network
+  issues only; this branch re-runs the same tree so the deploy gate sees all
+  required checks green.
 
 # 0.2.0
 
