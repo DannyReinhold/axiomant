@@ -747,8 +747,8 @@ class Agent:
                     text, ok = "Topic unchanged: a manual /topic assignment takes precedence.", True
                 else:
                     text, ok = context_tools.execute_topic_tool(name, args, self.db, self.chat.id)
-            if not ok and name.startswith('ticket'):
-                text, ok = context_tools.execute_ticket_tool(name, args, self.db, self.chat.id, project=self.chat.project)
+                if not ok and name.startswith('ticket'):
+                    text, ok = context_tools.execute_ticket_tool(name, args, self.db, self.chat.id, project=self.chat.project)
                 if ok and self.chat is not None and self.chat.topic_source != "user":
                     latest = self.store.get(self.chat.id)
                     if latest is not None:
