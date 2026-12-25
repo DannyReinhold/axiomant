@@ -162,6 +162,20 @@ CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 
 
 class Database:
+    _TICKET_TRANSITIONS = {
+        "draft": {"ready","needs-human"},
+        "ready": {"running","needs-human","blocked"},
+        "running": {"review","needs-human","blocked"},
+        "review": {"done","running"},
+        "needs-human": {"ready","draft"},
+        "blocked": {"ready","needs-human"},
+        "done": set(),
+    }
+
+    def _validate_ticket_transition(self, current: str, target: str) -> None:
+        allowed = self._TICKET_TRANSITIONS.get(current, set())
+        if target not in allowed:
+            raise ValueError(f"Invalid ticket transition {current} -> {target}")
     """Transactional SQLite storage; connections are short-lived and thread-safe."""
 
     def __init__(self, directory: Path):
@@ -620,8 +634,16 @@ class Database:
 
     def update_ticket_status(self, ticket_id: str, project: str, status: str, blocked_reason: str | None = None) -> Ticket | None:
         from datetime import datetime, timezone
-        now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self.transaction() as db:
+            cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?", (ticket_id, project)).fetchone()
+            if cur:
+                self._validate_ticket_transition(cur["status"], status)
+        # validate transition
+        cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?", (ticket_id, project)).fetchone()
+        if cur:
+            self._validate_ticket_transition(cur["status"], status)
+        
             db.execute('UPDATE tickets SET status=?, updated_at=?, blocked_reason=? WHERE id=? AND project=?',
                        (status, now, blocked_reason, ticket_id, project))
         return self.get_ticket(ticket_id, project)
