@@ -162,11 +162,20 @@ function setProject(name) {
   sidebar();
 }
 
+// One suggestion per project and chat, kept away for the rest of the
+// session once ignored, so repeated polls never stack bars up.
+const dismissedSuggestions = new Set();
+let suggestionBar = null;
 function showProjectSuggestion(sug){
+  if (!id) return;
+  const key = id + ':' + sug.project;
+  if (dismissedSuggestions.has(key)) return;
+  if (suggestionBar && suggestionBar.isConnected) return;
   const bar = element('div','', 'project-suggest');
   const isNew = sug.new;
   bar.textContent = `${isNew ? 'Neues Projekt vorschlagen' : 'Project vorschlagen'}: ${sug.project} • ${Math.round(sug.confidence*100)}%`;
   const accept = button(isNew ? 'Projekt erstellen & zuordnen' : 'Zuordnen', ()=>{
+    dismissedSuggestions.add(key);
     if (isNew) {
       // Create project then assign
       post({op:'create_project_and_assign', id:id, project:sug.project});
@@ -174,10 +183,17 @@ function showProjectSuggestion(sug){
       post({op:'project_assign', id:id, project:sug.project});
     }
   });
-  const ignore = button('Ignorieren', ()=>{ bar.remove(); });
+  const ignore = button('Ignorieren', ()=>{
+    dismissedSuggestions.add(key);
+    bar.remove();
+    if (suggestionBar === bar) suggestionBar = null;
+    // Remember the choice server-side so it survives reloads and restarts.
+    post({op:'project_suggestion_dismiss', id:id, project:sug.project});
+  });
   bar.append(accept, ignore);
   $('welcome').prepend(bar);
-  setTimeout(()=>bar.remove(), 60000);
+  suggestionBar = bar;
+  setTimeout(()=>{ bar.remove(); if (suggestionBar === bar) suggestionBar = null; }, 60000);
 }
 function showTitle() {
   const chat = chats.find(c => c.id === id);
@@ -497,14 +513,29 @@ new MutationObserver(records => {
   }
 }).observe($('messages'), {childList:true});
 
-// Turn stats, most interesting first: generation rate, prefill, tool time,
-// then the whole-turn clock when there is room for it.
+// Live stats of the current round, most interesting first: generation
+// rate, prefill, tool time, then the whole-turn clock when there is room.
 function statsSegments(s) {
   const parts = [];
   if (s.tok_s) parts.push(`⚡ ${Number(s.tok_s).toFixed(1)} tok/s${s.tok_est ? ' ~' : ''}`);
   if (s.ttft) parts.push(`⏳ ${Number(s.ttft).toFixed(2)}s prefill`);
   if (s.tool_s) parts.push(`🔧 ${Number(s.tool_s).toFixed(1)}s tools`);
   if (s.turn_s) parts.push(`⏱ ${Number(s.turn_s).toFixed(1)}s turn`);
+  return parts;
+}
+
+// The saved summary under a finished answer: chat-wide averages and totals.
+// tok/s is the average over all generation time, every other value the
+// accumulated total across all turns of the conversation.
+function summarySegments(item) {
+  const s = item.totals || item.stats || {};
+  const parts = [];
+  if (s.tok_s) parts.push(`⚡ ${Number(s.tok_s).toFixed(1)} tok/s avg${s.tok_est ? ' ~' : ''}`);
+  if (s.ttft) parts.push(`⏳ ${Number(s.ttft).toFixed(2)}s prefill ges.`);
+  if (s.tool_s) parts.push(`🔧 ${Number(s.tool_s).toFixed(1)}s tools ges.`);
+  if (item.stats && item.stats.turn_s) parts.push(`⏱ ${Number(item.stats.turn_s).toFixed(1)}s turn`);
+  if (s.prompt_tokens) parts.push(`↑ ${s.prompt_tokens} prompt ges.`);
+  if (s.completion_tokens) parts.push(`↓ ${s.completion_tokens} gen ges.`);
   return parts;
 }
 
@@ -530,10 +561,11 @@ function message(item) {
     mediaObserver.observe(figure);
   } else if (!item.nodes) node.append(text);
   else renderMarkdown(node, item.nodes);
-  // A finished turn keeps its stats as a small summary under the answer, so
-  // the mobile status strip never has to hover over the composer.
-  if (item.stats) {
-    const parts = statsSegments(item.stats);
+  // A finished turn keeps its summary under the answer: chat-wide tok/s
+  // average, every other value as its total. The live strip is hidden as
+  // soon as the turn ends.
+  if (item.stats || item.totals) {
+    const parts = summarySegments(item);
     if (parts.length) {
       const summary = element('div', '');
       summary.className = 'turnstats';

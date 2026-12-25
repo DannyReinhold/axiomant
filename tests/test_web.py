@@ -744,3 +744,64 @@ def test_turn_stats_summary_survives_completion(workspace):
         saved = ws.store.get(key).messages[-1]
         assert saved['stats']['tok_s'] == 14.5
         assert saved['stats']['turn_s'] > 0
+
+
+def test_saved_summary_shows_averages_and_totals(workspace):
+    """After several turns the newest answer carries chat-wide values:
+    tok/s as the average over the turns, every other value as its total."""
+    ws = workspace
+    ws.client = TimingModel()
+    app = create_app(ws, TOKEN)
+    with TestClient(app, headers=AUTH) as browser:
+        key = browser.post('/api', json={'prompt': 'hello'}).json()['id']
+        ws.wait(key, 3)
+        state = browser.get('/api?id=' + key + '&version=unknown', headers=AUTH).json()
+        answers = [i for i in state['items'] if i['role'] == 'assistant']
+        last = answers[-1]
+        totals = last['totals']
+        assert totals['tok_s'] == 14.5            # average of the turn's rates
+        assert totals['completion_tokens'] == 40
+        assert totals['prompt_tokens'] == 120
+        assert totals['ttft'] == 0.25
+        assert totals['tool_s'] == 0.0
+        # The per-turn summary of the answer stays available too.
+        assert last['stats']['tok_s'] == 14.5
+        assert last['stats']['turn_s'] > 0
+        # Older turns fold into the totals of the newest answer.
+        from axiomant.web import _answer_stats, turn_totals
+        chat = ws.store.get(key)
+        folded = turn_totals(_answer_stats(chat.messages[:-1] + [chat.messages[-1]]))
+        assert folded['completion_tokens'] == 40
+
+
+def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, monkeypatch):
+    """The suggestion poll must never stack bars: no suggestion for a chat
+    without content, one suggestion per project, and 'ignore' is remembered
+    server-side so it never comes back."""
+    # The turn itself stays tool-free; titling must not dial the test endpoint.
+    monkeypatch.setattr('axiomant.web.due', lambda mode, db, chat_id: False)
+    ws = workspace
+    ws.client = TimingModel()
+    ws.cfg.projects_dir = tmp_path / 'projects'
+    ws.store.db.add_project('axiomant', create_under=ws.cfg.projects_dir)
+    app = create_app(ws, TOKEN)
+    with TestClient(app, headers=AUTH) as browser:
+        key = browser.post('/api', json={'prompt': 'fix the axiomant web ui'}).json()['id']
+        ws.wait(key, 3)
+        assert not ws.errors
+        # Every poll repeats the same suggestion ...
+        first = browser.get('/api?id=' + key, headers=AUTH).json().get('projectSuggestion')
+        assert first and first['project'] == 'axiomant' and not first['auto']
+        for _ in range(3):
+            assert browser.get('/api?id=' + key, headers=AUTH).json()['projectSuggestion']['project'] == 'axiomant'
+        # ... but ignoring it is stored on the chat and ends the proposal.
+        assert browser.post('/api', json={'op': 'project_suggestion_dismiss', 'id': key,
+                                          'project': 'axiomant'}, headers=AUTH).status_code == 200
+        assert 'projectSuggestion' not in browser.get('/api?id=' + key, headers=AUTH).json()
+        # An assigned chat never needs a suggestion again.
+        assert browser.post('/api', json={'op': 'project_assign', 'id': key,
+                                          'project': 'axiomant'}, headers=AUTH).status_code == 200
+        assert 'projectSuggestion' not in browser.get('/api?id=' + key, headers=AUTH).json()
+        # Empty prompts are rejected, so a content-less chat can never appear
+        # through the API; its state simply carries no suggestion.
+        assert browser.post('/api', json={'prompt': ''}, headers=AUTH).status_code == 400

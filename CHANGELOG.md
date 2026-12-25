@@ -1,5 +1,12 @@
 # Unreleased
 
+- Turn stats: the live strip shows the current round; the saved line under a
+  finished answer shows chat-wide averages and totals (tok/s averaged, every
+  other value accumulated across the conversation). The mobile overlay strip
+  is gone for good.
+- Project suggestions stay a single dismissible bar: never stacked by
+  repeated polls, no suggestion for content-less chats, and "ignore" is
+  remembered on the chat so it never comes back.
 - Project tickets with priorities, statuses, blockers and a time-windowed
   processing queue that works through them automatically; full Tickets & queue
   panel in the web UI.
