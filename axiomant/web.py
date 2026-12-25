@@ -33,6 +33,49 @@ from .web_commands import command
 from .web_mcp import inventory
 from .web_markdown import markdown_nodes
 
+def _answer_stats(messages):
+    """Frozen per-turn summaries of every completed answer in the chat,
+    oldest first. The live turn is not part of the history yet."""
+    out = []
+    for msg in messages:
+        if msg.get('role') == 'assistant':
+            stats = msg.get('stats')
+            if isinstance(stats, dict) and stats:
+                out.append(stats)
+    return out
+
+
+def turn_totals(stats_list):
+    """Averages and totals across all turns of the chat: tok/s is the
+    average over all generation time, every other value the accumulated
+    total. Returns a summary dict, empty when nothing was measured."""
+    gen_s = ttft = prompt = completion = 0.0
+    rates = []
+    measured = False
+    for stats in stats_list:
+        gen = float(stats.get('gen_s') or 0)
+        if not gen and stats.get('tok_s') and stats.get('completion_tokens'):
+            # No generation span recorded: reconstruct it from the rate.
+            gen = float(stats['completion_tokens']) / float(stats['tok_s'])
+        gen_s += gen
+        ttft += float(stats.get('ttft') or 0)
+        prompt += float(stats.get('prompt_tokens') or 0)
+        completion += float(stats.get('completion_tokens') or 0)
+        if stats.get('tok_s'):
+            rates.append(float(stats['tok_s']))
+        measured = True
+    if not measured:
+        return {}
+    total = {'gen_s': gen_s, 'tool_s': sum(float(s.get('tool_s') or 0) for s in stats_list),
+             'ttft': ttft, 'prompt_tokens': int(prompt), 'completion_tokens': int(completion)}
+    if rates:
+        # Mean of the per-turn rates; equal weight per turn keeps slow and
+        # fast answers alike visible instead of hiding them under token counts.
+        total['tok_s'] = sum(rates) / len(rates)
+        total['tok_est'] = all(s.get('tok_est') for s in stats_list if s.get('tok_s'))
+    return total
+
+
 def _iso_now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds')
 
@@ -72,6 +115,8 @@ def transcript(chat, thinking):
             item = dict(role=role, text=text, model=msg.get("model", ""))
             if role == 'assistant' and isinstance(msg.get('stats'), dict):
                 item['stats'] = msg['stats']
+            if role == 'assistant' and isinstance(msg.get('totals'), dict):
+                item['totals'] = msg['totals']
             if role == 'assistant' and msg.get('voice_turn'):
                 item['voiceTurn'] = msg['voice_turn']
             if role == 'assistant' and media.valid_name(msg.get('media')):
@@ -324,6 +369,10 @@ class Workspace:
         name, score, reason = best_project_for_text(text, db, allow_create=self.cfg.project_auto.create_new)
         if not name:
             return None
+        if name in (chat.project_ignored or {}):
+            # Ignored once, ignored forever: a dismissed suggestion must not
+            # come back on every later turn of the same chat.
+            return None
         mode = self.cfg.project_auto.mode
         auto_thr = self.cfg.project_auto.confidence_auto
         suggest_thr = self.cfg.project_auto.confidence_suggest
@@ -444,6 +493,12 @@ class Workspace:
                     fresh = self.store.get(chat.id)
                     if summary and fresh and fresh.messages:
                         fresh.messages[-1]['stats'] = summary
+                        # The newest answer also carries the chat-wide totals:
+                        # tok/s as the average over all turns, everything else
+                        # accumulated across the whole conversation.
+                        totals = turn_totals(_answer_stats(fresh.messages))
+                        if totals:
+                            fresh.messages[-1]['totals'] = totals
                         self.store.save(fresh)
         except cancellation.Stopped:
             error = "Stopped by user"
@@ -568,7 +623,8 @@ class Workspace:
 
     def state(self, key, known, *, include_models=False):
         with self.lock:
-            rows = self.store.db.read("""SELECT id,title,revision,project,model,turn AS unread
+            rows = self.store.db.read("""SELECT id,title,revision,project,model,turn AS unread,
+                CASE WHEN messages IN ('[]','') THEN 0 ELSE 1 END AS has_messages
                 FROM chats LEFT JOIN web_unread ON chat_id=id ORDER BY updated_at DESC,id""")
             alerts = self.store.db.read("SELECT * FROM web_alerts ORDER BY rowid")
             turn = self.turns.get(key)
@@ -615,7 +671,12 @@ class Workspace:
                 data['nextRounds'] = self.cfg.llm.max_tool_rounds
         # project suggestion
         if key:
-            sug = self.project_suggestion(key)
+            row = next((r for r in rows if r['id'] == key), None)
+            # A brand-new chat has no message to judge yet; a project that is
+            # already assigned never needs a suggestion.
+            sug = None
+            if row and row['has_messages'] and not row['project']:
+                sug = self.project_suggestion(key)
             if sug:
                 data['projectSuggestion'] = {'project': sug['project'], 'confidence': sug['confidence'], 'reason': sug.get('reason',''), 'auto': sug.get('auto', False), 'new': sug.get('new', False)}
         if ui.markdown:
@@ -713,8 +774,10 @@ class Workspace:
                         db = self.store.db
                         try:
                             db.add_project(proj, create_under=self.cfg.projects_dir)
-                        except Exception:
-                            pass
+                        except ValueError as exc:
+                            # A name that cannot be created must not silently
+                            # strand the chat; report it instead of pretending.
+                            raise HTTPException(400, str(exc))
                         with self.store.turn_lock(key):
                             chat = self.chat(key)
                             chat.project = proj
@@ -727,6 +790,17 @@ class Workspace:
                         with self.store.turn_lock(key):
                             chat = self.chat(key)
                             chat.project = proj
+                            self.store.save(chat)
+                    return {}
+                if body["op"] == "project_suggestion_dismiss":
+                    key = body.get("id","")
+                    proj = body.get("project","")
+                    if key and proj:
+                        with self.store.turn_lock(key):
+                            chat = self.chat(key)
+                            ignored = dict(chat.project_ignored or {})
+                            ignored[proj] = True
+                            chat.project_ignored = ignored
                             self.store.save(chat)
                     return {}
                 if body["op"] == "presets":

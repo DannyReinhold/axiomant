@@ -45,6 +45,12 @@ def projects(db):
     db.execute('CREATE INDEX IF NOT EXISTS idx_memory_project ON memory(project,key,active)')
 
 
+def project_ignores(db):
+    """Remember ignored project suggestions so they never come back."""
+    if 'project_ignored' not in {r[1] for r in db.execute('PRAGMA table_info(chats)')}:
+        db.execute("ALTER TABLE chats ADD COLUMN project_ignored TEXT NOT NULL DEFAULT ''")
+
+
 def chat_titles(db):
     """Track turns and the title source so generated titles never overwrite manual ones."""
     columns = {r[1] for r in db.execute('PRAGMA table_info(chats)')}
@@ -88,7 +94,7 @@ def profiles(db):
                profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
 
 
-STEPS = {'workspace': (initial, projects, chat_titles, tickets), 'references': (profiles,)}
+STEPS = {'workspace': (initial, projects, chat_titles, project_ignores, tickets), 'references': (profiles,)}
 
 
 def paths(cfg):

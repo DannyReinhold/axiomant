@@ -37,6 +37,7 @@ class Chat:
     topic: str = ""
     topic_source: str = ""
     project: str = ""
+    project_ignored: dict = field(default_factory=dict)
     title_auto: str = ""
     turns: int = 0
 
@@ -46,6 +47,7 @@ class Chat:
             "updated_at": self.updated_at, "model": self.model,
             "messages": self.messages, "revision": self.revision,
             "topic": self.topic, "topic_source": self.topic_source, "project": self.project,
+            "project_ignored": self.project_ignored,
             "title_auto": self.title_auto, "turns": self.turns,
         }
 
@@ -61,6 +63,7 @@ class Chat:
             messages=list(data.get("messages") or []),
             topic=str(data.get("topic") or ""),
             topic_source=str(data.get("topic_source") or ""), project=str(data.get("project") or ""),
+            project_ignored=dict(data.get("project_ignored") or {}),
             title_auto=str(data.get("title_auto") or ""), turns=int(data.get("turns") or 0),
         )
 
@@ -358,6 +361,7 @@ class Database:
             updated_at=row["updated_at"], model=row["model"],
             messages=json.loads(row["messages"]), revision=row["revision"],
             topic=row["topic"], topic_source=row["topic_source"], project=row["project"],
+            project_ignored=json.loads(row["project_ignored"] or "{}"),
             title_auto=row["title_auto"], turns=row["turns"],
         )
 
@@ -428,18 +432,20 @@ class Database:
             chat.updated_at = time.time()
             db.execute(
                 """INSERT INTO chats
-                   (id,title,created_at,updated_at,model,messages,revision,topic,topic_source,project,title_auto,turns)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                   (id,title,created_at,updated_at,model,messages,revision,topic,topic_source,project,project_ignored,title_auto,turns)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET
                    created_at=excluded.created_at,updated_at=excluded.updated_at,
                    model=excluded.model,messages=excluded.messages,revision=excluded.revision,
                    topic=excluded.topic,topic_source=excluded.topic_source,project=excluded.project,
+                   project_ignored=excluded.project_ignored,
                    title=CASE WHEN chats.title_auto='manual' THEN chats.title ELSE excluded.title END,
                    title_auto=CASE WHEN chats.title_auto='manual' THEN 'manual' ELSE excluded.title_auto END,
                    turns=CASE WHEN chats.title_auto='manual' THEN chats.turns ELSE excluded.turns END""",
                 (chat.id, chat.title, chat.created_at, chat.updated_at, chat.model,
                  json.dumps(chat.messages, ensure_ascii=False), chat.revision,
-                 chat.topic, chat.topic_source, chat.project, chat.title_auto, chat.turns),
+                 chat.topic, chat.topic_source, chat.project,
+                 json.dumps(chat.project_ignored, ensure_ascii=False), chat.title_auto, chat.turns),
             )
             return chat.revision
 
