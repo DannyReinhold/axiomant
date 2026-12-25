@@ -104,6 +104,33 @@ class MemoryEntry:
         }
 
 
+
+@dataclass
+class Ticket:
+    id: str
+    project: str
+    title: str
+    description: str = ''
+    status: str = 'draft'
+    priority: int = 0
+    model_hint: str | None = None
+    created_at: str = ''
+    updated_at: str = ''
+    created_by: str = 'model'
+    assignee: str | None = None
+    blocked_reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            'id': self.id, 'project': self.project, 'title': self.title,
+            'description': self.description, 'status': self.status,
+            'priority': self.priority, 'model_hint': self.model_hint,
+            'created_at': self.created_at, 'updated_at': self.updated_at,
+            'created_by': self.created_by, 'assignee': self.assignee,
+            'blocked_reason': self.blocked_reason,
+        }
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media_presets (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
@@ -558,3 +585,52 @@ class Database:
                            (project, row["key"], memory_id))
             db.execute("UPDATE memory SET active=? WHERE id=?", (int(active), memory_id))
         return self.get_memory_by_id(memory_id, project=project)
+
+    def create_ticket(self, project: str, title: str, description: str = '', priority: int = 0, model_hint: str | None = None, created_by: str = 'model') -> Ticket:
+        import uuid
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        tid = uuid.uuid4().hex[:12]
+        with self.transaction() as db:
+            db.execute('INSERT INTO tickets(id,project,title,description,status,priority,model_hint,created_at,updated_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                (tid, project, title, description, 'draft', priority, model_hint, now, now, created_by))
+        return self.get_ticket(tid, project)
+
+    def get_ticket(self, ticket_id: str, project: str = '') -> Ticket | None:
+        rows = self.read('SELECT * FROM tickets WHERE id=? AND project=?', (ticket_id, project))
+        if not rows:
+            return None
+        r = rows[0]
+        return Ticket(id=r['id'], project=r['project'], title=r['title'], description=r['description'], status=r['status'],
+                      priority=r['priority'], model_hint=r['model_hint'], created_at=r['created_at'], updated_at=r['updated_at'],
+                      created_by=r['created_by'], assignee=r['assignee'], blocked_reason=r['blocked_reason'])
+
+    def list_tickets(self, project: str, status: str | None = None, limit: int = 100) -> list[Ticket]:
+        sql = 'SELECT * FROM tickets WHERE project=?'
+        args = [project]
+        if status:
+            sql += ' AND status=?'
+            args.append(status)
+        sql += ' ORDER BY priority DESC, updated_at DESC LIMIT ?'
+        args.append(limit)
+        rows = self.read(sql, tuple(args))
+        return [Ticket(id=r['id'], project=r['project'], title=r['title'], description=r['description'], status=r['status'],
+                      priority=r['priority'], model_hint=r['model_hint'], created_at=r['created_at'], updated_at=r['updated_at'],
+                      created_by=r['created_by'], assignee=r['assignee'], blocked_reason=r['blocked_reason']) for r in rows]
+
+    def update_ticket_status(self, ticket_id: str, project: str, status: str, blocked_reason: str | None = None) -> Ticket | None:
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        with self.transaction() as db:
+            db.execute('UPDATE tickets SET status=?, updated_at=?, blocked_reason=? WHERE id=? AND project=?',
+                       (status, now, blocked_reason, ticket_id, project))
+        return self.get_ticket(ticket_id, project)
+
+    def update_ticket_description(self, ticket_id: str, project: str, description: str) -> Ticket | None:
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        with self.transaction() as db:
+            db.execute('UPDATE tickets SET description=?, updated_at=? WHERE id=? AND project=?',
+                       (description, now, ticket_id, project))
+        return self.get_ticket(ticket_id, project)
+

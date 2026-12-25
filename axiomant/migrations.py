@@ -60,13 +60,35 @@ def chat_titles(db):
                " THEN '' ELSE title_auto END")
 
 
+
+def tickets(db):
+    db.execute('''
+CREATE TABLE IF NOT EXISTS tickets (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft',
+  priority INTEGER NOT NULL DEFAULT 0,
+  model_hint TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT 'model',
+  assignee TEXT,
+  blocked_reason TEXT,
+  CHECK(status IN ('draft','ready','running','review','done','needs-human','blocked'))
+)
+''')
+    db.execute('CREATE INDEX IF NOT EXISTS idx_tickets_project_status ON tickets(project,status,updated_at)')
+
+
 def profiles(db):
     db.execute('CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT, kind TEXT, revision INTEGER)')
     db.execute('''CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY,
                profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
 
 
-STEPS = {'workspace': (initial, projects, chat_titles), 'references': (profiles,)}
+STEPS = {'workspace': (initial, projects, chat_titles, tickets), 'references': (profiles,)}
 
 
 def paths(cfg):
