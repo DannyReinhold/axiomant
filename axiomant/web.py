@@ -84,6 +84,7 @@ class LiveTurn:
         self.cancel = threading.Event()
         self.status = "Working"
         self.version = 0
+        self.stats = {}
 
     def stop(self):
         with self.condition:
@@ -156,7 +157,9 @@ class LiveTurn:
         pass
 
     def set_stats(self, stats):
-        pass
+        with self.condition:
+            self.stats = dict(stats or {})
+            self.version += 1
 
 
 class Workspace:
@@ -502,7 +505,8 @@ class Workspace:
                     stopping = turn.cancel.is_set()
                     data.update(version=version, turn=turn.prefix, stopping=stopping,
                                 status='Stopping' if stopping else turn.status,
-                                approval=None if stopping else turn.pending, chatModel=turn.model)
+                                approval=None if stopping else turn.pending, chatModel=turn.model,
+                                stats=dict(turn.stats))
                     if known != version:
                         # A reconnect needs history; subsequent polls only need the live tail.
                         offset = turn.offset if (known or "").startswith(turn.prefix) else 0

@@ -589,6 +589,28 @@ function render(data) {
   updateSend();
   showError(data.error || '');
   $('activity').hidden = !data.active;
+  // stats
+  const statsEl = $('stats');
+  if (data.stats && data.active) {
+    const s = data.stats;
+    const parts = [];
+    if (s.tok_s) parts.push(`⚡ ${Number(s.tok_s).toFixed(1)} tok/s${s.tok_est ? ' ~' : ''}`);
+    if (s.ttft) parts.push(`⏳ ${Number(s.ttft).toFixed(2)}s prefill`);
+    if (s.tool_s) parts.push(`🔧 ${Number(s.tool_s).toFixed(1)}s tools`);
+    if (s.elapsed) parts.push(`⏱ ${Number(s.elapsed).toFixed(1)}s`);
+    if (s.prompt_tokens) parts.push(`↑ ${s.prompt_tokens} prompt`);
+    if (s.completion_tokens) parts.push(`↓ ${s.completion_tokens} gen`);
+    statsEl.hidden = false;
+    statsEl.innerHTML = parts.map(p => `<span class="seg">${p}</span>`).join(' · ');
+    // mobile toggle via tap
+    if (!statsEl.dataset.bound) {
+      statsEl.addEventListener('click', () => { statsEl.hidden = !statsEl.hidden; });
+      statsEl.dataset.bound = '1';
+    }
+  } else {
+    statsEl.hidden = true;
+  }
+
   showActivity(data);
   if ($('modelsMenu').open) updateDefaultButtons();
   $('activity').onclick = () => { if (!activeTurn) select(data.active); };
