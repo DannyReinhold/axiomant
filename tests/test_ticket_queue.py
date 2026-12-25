@@ -656,7 +656,10 @@ def test_queue_config_set_is_atomic_and_persists(tmp_path):
         assert (ws.ticket_queue.work_start, ws.ticket_queue.work_end) == (21, 6)
         assert ws.ticket_queue.poll_interval == 45.0
         # The change is persisted to config.toml.
-        import tomllib
+        try:
+            import tomllib
+        except ModuleNotFoundError:  # Python 3.10
+            import tomli as tomllib
         saved = tomllib.loads(cfg.config_path.read_text())
         assert saved['queue']['enabled'] is True and saved['queue']['start_hour'] == 21
         assert saved['queue']['end_hour'] == 6 and saved['queue']['poll_interval'] == 45.0
