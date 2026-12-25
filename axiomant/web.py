@@ -897,6 +897,16 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
         self.cfg.queue.poll_interval=float(poll_interval)
         return {'ok': True}
 
+    
+    async def queue_worker_loop(self):
+        import asyncio
+        while True:
+            if self.cfg.queue.enabled and self.ticket_queue.is_running():
+                # dispatch for each project
+                for proj in self.store.db.projects():
+                    self.ticket_queue.dispatch_one(proj)
+            await asyncio.sleep(self.cfg.queue.poll_interval)
+
     async def queue_status(self):
         return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
 
