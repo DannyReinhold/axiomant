@@ -98,6 +98,10 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "max_summary_chars", "int", "cap for the generated summary (characters)"),
     SettingSpec("compaction.summarize_model", "compaction", "summarize_model", "summarize_model",
                 "str", "model used for summarization (empty = current model)"),
+    SettingSpec("titles.model", "titles", "model", "model", "str",
+                "model that writes chat titles (empty = each chat's own model)"),
+    SettingSpec("titles.mode", "titles", "mode", "mode", "str",
+                "when titles change: never, after the first message, or every N messages"),
     SettingSpec("options.store_thinking", "options", "store_thinking", "store_thinking",
                 "bool", "keep thinking text in chat history"),
     SettingSpec("reminders.enabled", "reminders", "enabled", "enabled", "bool",
@@ -166,7 +170,7 @@ def coerce(spec: SettingSpec, raw: str) -> Any:
     return raw
 
 
-def _validate(spec: SettingSpec, value: Any) -> None:
+def _validate(spec: SettingSpec, value: Any, cfg: AppConfig | None = None) -> None:
     if spec.key == "llm.base_url" and not str(value).startswith(("http://", "https://")):
         raise ValueError(
             "llm.base_url must start with http:// or https:// "
@@ -210,6 +214,10 @@ def _validate(spec: SettingSpec, value: Any) -> None:
         raise ValueError("compaction.chars_per_token must be > 0")
     if spec.key == "compaction.max_summary_chars" and int(value) <= 0:
         raise ValueError("compaction.max_summary_chars must be > 0")
+    if spec.key == "titles.mode":
+        v = str(value).strip().lower()
+        if v not in ("never", "first") and (not v.isdigit() or not 2 <= int(v) <= 999):
+            raise ValueError("titles.mode must be never, first or a number >= 2")
 
 
 def _target(cfg: AppConfig, section: str) -> Any:
@@ -223,6 +231,8 @@ def _target(cfg: AppConfig, section: str) -> Any:
         return cfg.compaction
     if section == "reminders":
         return cfg.reminders
+    if section == "titles":
+        return cfg.titles
     return cfg  # options.* and mcp.* live directly on AppConfig
 
 
@@ -239,7 +249,7 @@ def apply_setting(cfg: AppConfig, key: str, raw: str) -> Any:
     if spec is None:
         raise ValueError(f"unknown setting {key!r} - see /config list")
     value = coerce(spec, raw)
-    _validate(spec, value)
+    _validate(spec, value, cfg)
     setattr(_target(cfg, spec.section), spec.attr, value)
     if key == "llm.supports_vision":
         cfg.llm.supports_vision_explicit = True

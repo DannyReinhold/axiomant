@@ -6,14 +6,14 @@ import time
 from starlette.exceptions import HTTPException
 
 from .catalog import apply_spec, missing_key_warning, save_selected_id
-from .config_io import SETTINGS, get_setting, apply_setting, save_setting
+from .config_io import SETTINGS, _BY_KEY, _validate, get_setting, apply_setting, save_setting
 from .llm import LLMClient
 from .media_options import controls as media_controls
 from .reminders import parse_trigger_at
 from .web_mcp import inventory, manage_mcp
 
 
-EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'options') or s.key in {
+EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'titles') or s.key in {
     'llm.temperature', 'llm.max_tokens', 'llm.max_tool_rounds', 'llm.request_timeout',
     'llm.supports_vision', 'llm.system_prompt', 'shell.timeout', 'shell.max_output_chars',
     'ui.show_thinking', 'ui.fold_thinking', 'ui.fold_tools', 'ui.markdown', 'reminders.poll_interval',
@@ -76,6 +76,13 @@ def configure(ws, op, key, value, persist):
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError('Enter a finite number')
     replace = op == 'model' or (key.startswith('llm.') and key != 'llm.max_tool_rounds')
+    if spec := _BY_KEY.get(key):
+        # Titles need a mode other than "never" once a model is chosen.
+        if key == 'titles.model' and str(value).strip() and get_setting(cfg, 'titles.mode') == 'never':
+            raise ValueError('Set the update interval before choosing a title model')
+        if key == 'titles.mode' and str(value).lower() == 'never' and get_setting(cfg, 'titles.model'):
+            raise ValueError("Pick the chat's own model as the title model first")
+        _validate(spec, value, cfg)
     client = LLMClient(cfg.llm) if replace else ws.client
     try:
         if op == 'setting':
@@ -135,11 +142,11 @@ def manage(ws, body):
             with ws.store.turn_lock(key):
                 chat = ws.chat(key)
                 if op == 'delete':
+                    ws.store.drop(key)
                     ws.store.delete(key)
                     ws.errors.pop(key, None)
                 elif value:
-                    chat.title = value[:200]
-                    ws.store.save(chat)
+                    ws.store.rename(key, value[:200])
                 else:
                     raise ValueError('Enter a title')
     else:

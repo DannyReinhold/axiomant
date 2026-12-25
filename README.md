@@ -239,7 +239,11 @@ The browser supports both panels and slash commands:
   continuing.
 - **Settings** edits display, generation, compaction, reminder interval and
   other runtime options and saves them to the server config. Manage API
-  keys, model endpoint URLs and tool permissions on the server.
+  keys, model endpoint URLs and tool permissions on the server. Chat titles
+  can name the topic instead of quoting the first message; they are set under
+  **Titles**: pick the model that writes them (each chat's own model or
+  a specific one) and when they change (never, after the first message, or every
+  N messages). Manual renames stay.
 - **Projects** creates a new directory on the server or links an existing one,
   then opens an empty chat in it. Choose **No project** for unscoped chats.
   Deleting a chat does not cancel its reminders. The shield in the header and

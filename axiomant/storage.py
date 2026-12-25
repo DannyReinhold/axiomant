@@ -22,6 +22,7 @@ class ChatStore:
         self.db = database or Database(self.dir)
         self._lock = self.db._lock
         self.last_error: str | None = None
+        self._loaded = {}
 
     @property
     def db_path(self) -> Path:
@@ -99,12 +100,23 @@ class ChatStore:
         return self.db.delete_chat(chat_id)
 
     def rename(self, chat_id: str, title: str) -> Chat | None:
-        chat = self.get(chat_id)
-        if chat is None:
+        if not self.db.set_title(chat_id, title):
             return None
-        chat.title = title
-        self.save(chat)
+        # Keep a running copy consistent; the agent saves whole chats again later.
+        current = self._loaded.get(chat_id)
+        if current is not None:
+            current.title, current.title_auto = title, ''
+        return self.get(chat_id)
+
+    def load(self, chat_id: str) -> Chat | None:
+        """Cache the running object so renames during a turn stay visible to the agent."""
+        chat = self.get(chat_id)
+        if chat is not None:
+            self._loaded[chat.id] = chat
         return chat
+
+    def drop(self, *chat_ids):
+        self._loaded = {k: c for k, c in self._loaded.items() if k not in chat_ids}
 
     def turn_lock(self, chat_id: str):
         if not self._VALID_ID.fullmatch(chat_id or ""):

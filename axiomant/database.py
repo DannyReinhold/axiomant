@@ -37,6 +37,8 @@ class Chat:
     topic: str = ""
     topic_source: str = ""
     project: str = ""
+    title_auto: str = ""
+    turns: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -44,6 +46,7 @@ class Chat:
             "updated_at": self.updated_at, "model": self.model,
             "messages": self.messages, "revision": self.revision,
             "topic": self.topic, "topic_source": self.topic_source, "project": self.project,
+            "title_auto": self.title_auto, "turns": self.turns,
         }
 
     @classmethod
@@ -58,6 +61,7 @@ class Chat:
             messages=list(data.get("messages") or []),
             topic=str(data.get("topic") or ""),
             topic_source=str(data.get("topic_source") or ""), project=str(data.get("project") or ""),
+            title_auto=str(data.get("title_auto") or ""), turns=int(data.get("turns") or 0),
         )
 
 
@@ -311,7 +315,42 @@ class Database:
             updated_at=row["updated_at"], model=row["model"],
             messages=json.loads(row["messages"]), revision=row["revision"],
             topic=row["topic"], topic_source=row["topic_source"], project=row["project"],
+            title_auto=row["title_auto"], turns=row["turns"],
         )
+
+    def chat_row(self, chat_id: str) -> sqlite3.Row:
+        row = self.read("SELECT title,title_auto,turns FROM chats WHERE id=?", (chat_id,))
+        return row[0] if row else dict(title='', title_auto='', turns=0)
+
+    def title_fallback(self, chat_id: str) -> bool:
+        """True when the current title is a fallback that may be replaced automatically."""
+        return not (self.chat_row(chat_id)['title_auto'] or '').strip()
+
+    def record_turn(self, chat_id: str, title: str, auto: str) -> bool:
+        """Count one finished exchange and adopt an automatic title when due.
+
+        Returns True when the title changed. A renamed chat keeps its title:
+        only an empty title or a previously generated one is replaced.
+        """
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
+            if row is None:
+                raise ValueError("Chat not found")
+            fallback = not row['title_auto'].strip()
+            turns = row['turns'] + 1
+            old = row['revision']
+            db.execute("UPDATE chats SET turns=? WHERE id=?", (turns, chat_id))
+            if not auto.strip() or not fallback or not title or title == row['title']:
+                return False
+            db.execute("UPDATE chats SET title=?,title_auto=?,updated_at=? WHERE id=? AND revision=?",
+                       (title, auto, time.time(), chat_id, old))
+            return bool(title)
+
+    def set_title(self, chat_id: str, title: str) -> bool:
+        """Rename a chat; automatic titles stop replacing it for good."""
+        with self.transaction() as db:
+            return bool(db.execute("UPDATE chats SET title=?,title_auto='manual' WHERE id=?",
+                                   (title, chat_id)).rowcount)
 
     def get_chat(self, chat_id: str) -> Chat | None:
         rows = self.read("SELECT * FROM chats WHERE id=?", (chat_id,))
@@ -332,15 +371,16 @@ class Database:
             chat.updated_at = time.time()
             db.execute(
                 """INSERT INTO chats
-                   (id,title,created_at,updated_at,model,messages,revision,topic,topic_source,project)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)
+                   (id,title,created_at,updated_at,model,messages,revision,topic,topic_source,project,title_auto,turns)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET title=excluded.title,
                    created_at=excluded.created_at,updated_at=excluded.updated_at,
                    model=excluded.model,messages=excluded.messages,revision=excluded.revision,
-                   topic=excluded.topic,topic_source=excluded.topic_source,project=excluded.project""",
+                   topic=excluded.topic,topic_source=excluded.topic_source,project=excluded.project,
+                   title_auto=excluded.title_auto,turns=excluded.turns""",
                 (chat.id, chat.title, chat.created_at, chat.updated_at, chat.model,
                  json.dumps(chat.messages, ensure_ascii=False), chat.revision,
-                 chat.topic, chat.topic_source, chat.project),
+                 chat.topic, chat.topic_source, chat.project, chat.title_auto, chat.turns),
             )
             return chat.revision
 
