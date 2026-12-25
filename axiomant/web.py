@@ -893,6 +893,11 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
     async def queue_status(self):
         return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
 
+    
+    async def ticket_update_description(self, ticket_id, project, description):
+        self.store.db.update_ticket_description(ticket_id, project, description)
+        return {'ok': True}
+
     async def ticket_update_status(self, ticket_id, project, status):
         self.store.db.update_ticket_status(ticket_id, project, status)
         return {'ok': True}
