@@ -880,6 +880,17 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
 
     
     
+    
+    async def render_ticket_ui(self, project):
+        data=await self.frontend_ticket_view(project)
+        # Build simple HTML-like structure for frontend
+        tickets_html=''
+        for t in data['tickets']:
+            tickets_html+=f"<div class='ticket' data-id='{t['id']}'><span class='status'>{t['status']}</span> <span class='title'>{t['title']}</span> <button onclick='updateStatus("{t['id']}","ready")'>Ready</button><button onclick='updateStatus("{t['id']}","done")'>Done</button></div>"
+        queue_html=f"<div class='queue-status'>Running: {data['queue']['running']} Current: {data['queue']['current']}</div>"
+        config_html=f"<div class='queue-config'>Start {data['config']['start_hour']}:00 End {data['config']['end_hour']}:00</div>"
+        return {'html': tickets_html+queue_html+config_html}
+
     async def frontend_ticket_view(self, project):
         tickets=await self.ticket_list(project)
         queue=await self.queue_status()
