@@ -897,20 +897,36 @@ class Workspace:
                 logging.exception('queue worker tick failed')
 
     def release_ticket_claim(self, chat_id, error=None, cancelled=False):
-        """Finalize a ticket exactly once and release its model ownership."""
+        """Finalize a ticket and release its model ownership exactly once.
+
+        Keep the chat claim registered until the database transition and model
+        release complete, so observers never see an empty chat map with a live
+        exclusive-model lock.
+        """
         with self.lock:
-            ticket = self.ticket_claims.pop(chat_id, None)
+            ticket = self.ticket_claims.get(chat_id)
             if ticket is None:
                 return
-            self._ticket_turns.pop(ticket.id, None)
             if error is None and not cancelled:
-                self.store.db.update_ticket_status(
+                updated = self.store.db.update_ticket_status(
                     ticket.id, ticket.project, 'review', expected_status='running')
             else:
-                self.store.db.update_ticket_status(
+                updated = self.store.db.update_ticket_status(
                     ticket.id, ticket.project, 'ready', 'queue turn stopped or failed',
                     expected_status='running')
-        self.ticket_queue.release(ticket, getattr(ticket, 'effective_model', ''))
+            if updated is None:
+                current = self.store.db.get_ticket(ticket.id, ticket.project)
+                if current is None or current.status != 'running':
+                    # Already finalized or manually transitioned: release this
+                    # exact claim without overwriting the newer state.
+                    self.ticket_claims.pop(chat_id, None)
+                    self._ticket_turns.pop(ticket.id, None)
+                    self.ticket_queue.release(ticket, getattr(ticket, 'effective_model', ''))
+                    return
+            self.ticket_queue.release(ticket, getattr(ticket, 'effective_model', ''))
+            self.ticket_claims.pop(chat_id, None)
+            self._ticket_turns.pop(ticket.id, None)
+
 
 def create_app(workspace, token):
     if len(token) < 32 or not token.isascii() or not token.isprintable() or ' ' in token:

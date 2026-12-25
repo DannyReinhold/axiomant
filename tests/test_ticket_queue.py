@@ -1130,3 +1130,52 @@ def test_ticket_tools_do_not_depend_on_memory_setting(tmp_path):
     agent = Agent(cfg, type('Store', (), {'db': db})(), None)
     names = {tool['function']['name'] for tool in agent.tools()}
     assert {'create_ticket', 'queue_next', 'finish_ticket'} <= names
+
+
+def test_claim_map_and_model_lock_are_released_together(tmp_path, monkeypatch):
+    """Observers cannot see an empty chat map with a retained model lock."""
+    import threading
+    from axiomant.catalog import ModelSpec
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    cfg.llm.model = 'e2e'
+    cfg.catalog = [ModelSpec(id='e2e', exclusive=True)]
+    cfg.queue.claim_timeout = 0
+    ws = Workspace(cfg, QuietModel())
+    original_release = ws.ticket_queue.release
+    release_started = threading.Event()
+    finish_release = threading.Event()
+
+    def controlled_release(ticket, model_id=''):
+        release_started.set()
+        assert finish_release.wait(5)
+        return original_release(ticket, model_id)
+
+    monkeypatch.setattr(ws.ticket_queue, 'release', controlled_release)
+    try:
+        (tmp_path / 'proj').mkdir()
+        ws.store.db.add_project('p', str(tmp_path / 'proj'))
+        ticket = ws.store.db.create_ticket('p', 'atomic', 'work')
+        ws.store.db.update_ticket_status(ticket.id, 'p', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        started = ws.queue_worker_tick()
+        assert len(started) == 1
+        assert release_started.wait(5)
+        # While model release is in progress, the chat claim must remain visible.
+        assert ws.ticket_claims
+        finish_release.set()
+        ws.wait(started[0]['chat'], 5)
+        deadline = time.monotonic() + 5
+        while (ws.ticket_claims or ws.ticket_queue.active_model_uses) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ws.ticket_claims == {}
+        assert ws.ticket_queue.active_model_uses == {}
+    finally:
+        finish_release.set()
+        ws.close()
