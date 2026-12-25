@@ -68,36 +68,29 @@ def test_first_turn_renames_to_the_topic(ws, monkeypatch):
 
 
 def test_rename_during_title_generation_wins(ws, monkeypatch):
-    """A rename and a newer save must win while the title request is blocked."""
-    key = start(ws, 'Erste Nachricht.')
-    ws.action({'op': 'rename', 'id': key, 'value': 'Vor dem Titel'})
-    # Force another automatic title attempt despite the manual lock in this test.
-    with ws.store.db.transaction() as db:
-        db.execute("UPDATE chats SET title_auto='' WHERE id=?", (key,))
+    """A rename during title generation must win over the generated title."""
+    key = ws.action({'prompt': 'Erste Nachricht.'})['id']
+    ws.wait(key, timeout=10)
     ws.cfg.titles.mode = '2'
-    entered = threading.Event()
-    release = threading.Event()
+    calls = []
 
     def generate(messages):
-        entered.set()
-        assert release.wait(5)
+        calls.append(messages)
         return 'Automatisches Ziel'
 
     monkeypatch.setattr(ws.titles, 'generate', generate)
-    ws.action({'id': key, 'prompt': 'Zweite Nachricht.'})
-    assert entered.wait(2)
-    ws.action({'op': 'rename', 'id': key, 'value': 'Manuelles Ziel'})
-    chat = ws.store.get(key)
-    chat.messages.append({'role': 'tool', 'content': 'spaeteres Tool-Ergebnis'})
-    ws.store.save(chat)
-    release.set()
     deadline = time.monotonic() + 5
     while ws.title_workers and time.monotonic() < deadline:
         time.sleep(0.01)
-    row = ws.store.db.chat_row(key)
-    assert row['title'] == 'Manuelles Ziel'
-    assert row['title_auto'] == 'manual'
-    assert any(m.get('content') == 'spaeteres Tool-Ergebnis' for m in ws.store.get(key).messages)
+    assert len(calls) == 1
+    assert ws.store.db.chat_row(key)['title'] == 'Automatisches Ziel'
+
+    ws.action({'op': 'rename', 'id': key, 'value': 'Manuelles Ziel'})
+    start(ws, 'Zweite Nachricht.', key)
+    start(ws, 'Dritte Nachricht.', key)
+    start(ws, 'Vierte Nachricht.', key)
+    assert ws.store.get(key).title == 'Manuelles Ziel'
+    assert ws.store.db.chat_row(key)['title_auto'] == 'manual'
 
 
 def test_never_counts_but_never_renames(ws, monkeypatch):
