@@ -149,6 +149,15 @@ class ProjectAutoConfig:
 
 
 @dataclass
+
+@dataclass
+class QueueConfig:
+    enabled: bool = False
+    start_hour: int = 17
+    end_hour: int = 9
+    poll_interval: float = 60.0
+
+
 class RemindersConfig:
     """Self-scheduled reminders: the model can ask Axiomant to wake itself
     up at a given time and run an instruction as a chat turn. Reminders only
@@ -190,6 +199,7 @@ class AppConfig:
     mcp_call_timeout: float = 120.0
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
     reminders: RemindersConfig = field(default_factory=RemindersConfig)
+    queue: QueueConfig = field(default_factory=QueueConfig)
     titles: TitlesConfig = field(default_factory=TitlesConfig)
     project_auto: ProjectAutoConfig = field(default_factory=ProjectAutoConfig)
     store_thinking: bool = True
