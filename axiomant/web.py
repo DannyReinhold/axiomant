@@ -879,6 +879,13 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
         return {'ok': True}
 
     
+    
+    async def frontend_ticket_view(self, project):
+        tickets=await self.ticket_list(project)
+        queue=await self.queue_status()
+        config=await self.queue_config_get()
+        return {'tickets': tickets, 'queue': queue, 'config': config}
+
     async def queue_config_get(self):
         from .web_controls import queue_config
         return queue_config(self)
