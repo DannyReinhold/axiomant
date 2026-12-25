@@ -172,8 +172,47 @@ def ticket_list(ws, project):
 
 
 def queue_config(ws):
-    cfg=ws.cfg.queue
-    return {'enabled': cfg.enabled, 'start_hour': cfg.start_hour, 'end_hour': cfg.end_hour, 'poll_interval': cfg.poll_interval}
+    cfg = ws.cfg.queue
+    return {'enabled': bool(cfg.enabled), 'start_hour': int(cfg.start_hour),
+            'end_hour': int(cfg.end_hour), 'poll_interval': float(cfg.poll_interval)}
+
+
+def ticket_actions(ws, body):
+    """Handle ticket/queue control actions posted from the web UI."""
+    action = str(body.get('action', ''))
+    if action == 'list':
+        project = str(body.get('project', '')).strip()
+        if not project:
+            raise ValueError('project required')
+        return {'tickets': ticket_list(ws, project)}
+    if action == 'detail':
+        t = ticket_detail(ws, str(body.get('id', '')), str(body.get('project', '')))
+        if t is None:
+            raise HTTPException(404, 'Ticket not found')
+        return {'ticket': t}
+    if action == 'queue_status':
+        return ws.queue_status()
+    if action == 'queue_start' or action == 'queue_stop':
+        return ws.queue_control(action[6:] if action.startswith('queue_') else action,
+                                cancel_current=bool(body.get('cancel_current')))
+    if action == 'queue_config_set':
+        return ws.queue_config_set(body)
+    if action == 'update_status':
+        t = ws.store.db.update_ticket_status(str(body.get('id', '')),
+                                             str(body.get('project', '')),
+                                             str(body.get('status', '')),
+                                             body.get('blocked_reason'))
+        if t is None:
+            raise ValueError('Ticket not found')
+        return {'ok': True, 'status': t.status}
+    if action == 'update_description':
+        t = ws.store.db.update_ticket_description(str(body.get('id', '')),
+                                                  str(body.get('project', '')),
+                                                  str(body.get('description', '')))
+        if t is None:
+            raise ValueError('Ticket not found')
+        return {'ok': True}
+    raise ValueError('Unknown ticket action')
 
 
 def ticket_detail(ws, ticket_id, project):
@@ -181,26 +220,3 @@ def ticket_detail(ws, ticket_id, project):
     if not t:
         return None
     return {'id':t.id,'status':t.status,'title':t.title,'description':t.description,'priority':t.priority}
-
-
-def ticket_update_status(ws, ticket_id, project, status):
-    ws.store.db.update_ticket_status(ticket_id, project, status)
-    return {'ok': True}
-
-
-def ticket_update_description(ws, ticket_id, project, description):
-    ws.store.db.update_ticket_description(ticket_id, project, description)
-    return {'ok': True}
-
-
-def frontend_ticket_render(ws, project):
-    from .web_controls import ticket_list, queue_config
-    tickets=ticket_list(ws, project)
-    config=queue_config(ws)
-    # simple render dict for frontend
-    return {
-        'tickets': tickets,
-        'queue_config': config,
-        'actions': ['start','stop','update_status','update_description']
-    }
-

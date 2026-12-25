@@ -162,6 +162,8 @@ CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 
 
 class Database:
+    """Transactional SQLite storage; connections are short-lived and thread-safe."""
+
     _TICKET_TRANSITIONS = {
         "draft": {"ready","needs-human"},
         "ready": {"running","needs-human","blocked"},
@@ -176,7 +178,6 @@ class Database:
         allowed = self._TICKET_TRANSITIONS.get(current, set())
         if target not in allowed:
             raise ValueError(f"Invalid ticket transition {current} -> {target}")
-    """Transactional SQLite storage; connections are short-lived and thread-safe."""
 
     def __init__(self, directory: Path):
         self.dir = Path(directory)
@@ -601,8 +602,6 @@ class Database:
         return self.get_memory_by_id(memory_id, project=project)
 
     def create_ticket(self, project: str, title: str, description: str = '', priority: int = 0, model_hint: str | None = None, created_by: str = 'model') -> Ticket:
-        import uuid
-        from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
         tid = uuid.uuid4().hex[:12]
         with self.transaction() as db:
@@ -633,7 +632,6 @@ class Database:
                       created_by=r['created_by'], assignee=r['assignee'], blocked_reason=r['blocked_reason']) for r in rows]
 
     def update_ticket_status(self, ticket_id: str, project: str, status: str, blocked_reason: str | None = None) -> Ticket | None:
-        from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self.transaction() as db:
             cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?", (ticket_id, project)).fetchone()
@@ -644,10 +642,30 @@ class Database:
         return self.get_ticket(ticket_id, project)
 
     def update_ticket_description(self, ticket_id: str, project: str, description: str) -> Ticket | None:
-        from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
         with self.transaction() as db:
             db.execute('UPDATE tickets SET description=?, updated_at=? WHERE id=? AND project=?',
                        (description, now, ticket_id, project))
         return self.get_ticket(ticket_id, project)
+
+    def claim_next_ticket(self, project: str) -> Ticket | None:
+        """Atomically move the highest-priority ready ticket to running.
+
+        The status check and update happen inside one transaction so two
+        concurrent claims cannot take the same ticket.
+        """
+        rows = self.read("SELECT id FROM tickets WHERE project=? AND status='ready' "
+                         "ORDER BY priority DESC, created_at ASC LIMIT 1", (project,))
+        if not rows:
+            return None
+        tid = rows[0]["id"]
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with self.transaction() as db:
+            cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?",
+                             (tid, project)).fetchone()
+            if cur is None or cur["status"] != "ready":
+                return None
+            db.execute("UPDATE tickets SET status='running', updated_at=? WHERE id=? AND project=?",
+                       (now, tid, project))
+        return self.get_ticket(tid, project)
 

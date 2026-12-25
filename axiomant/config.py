@@ -150,12 +150,14 @@ class ProjectAutoConfig:
 
 @dataclass
 class QueueConfig:
+    """Window during which queued project tickets are processed."""
     enabled: bool = False
-    start_hour: int = 17
-    end_hour: int = 9
+    start_hour: int = 9
+    end_hour: int = 17
     poll_interval: float = 60.0
 
 
+@dataclass
 class RemindersConfig:
     """Self-scheduled reminders: the model can ask Axiomant to wake itself
     up at a given time and run an instruction as a chat turn. Reminders only
@@ -480,6 +482,19 @@ def load_config(args: Any = None) -> AppConfig:
     if args is not None and getattr(args, "no_reminders", False):
         reminders.enabled = False
 
+    # --- ticket queue --------------------------------------------------------------
+    q_d = data.get("queue") or {}
+    queue = QueueConfig(
+        enabled=bool(q_d.get("enabled", False)),
+        start_hour=int(q_d.get("start_hour", 9)),
+        end_hour=int(q_d.get("end_hour", 17)),
+        poll_interval=float(q_d.get("poll_interval", 60.0)),
+    )
+    if not 0 <= queue.start_hour <= 23 or not 0 <= queue.end_hour <= 23:
+        raise ValueError("queue.start_hour and queue.end_hour must be hours from 0 to 23")
+    if queue.poll_interval < 1.0:
+        raise ValueError("queue.poll_interval must be at least 1 second")
+
     # --- options ------------------------------------------------------------------
     opts = data.get("options") or {}
     store_thinking = bool(opts.get("store_thinking", True))
@@ -565,6 +580,7 @@ def load_config(args: Any = None) -> AppConfig:
         mcp_call_timeout=mcp_call_timeout,
         compaction=comp,
         reminders=reminders,
+        queue=queue,
         titles=titles,
         global_context=str((data.get("context", {}) or {}).get("global", "")),
         topics_enabled=bool((data.get("context", {}) or {}).get("topics_enabled", True)),

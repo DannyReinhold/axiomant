@@ -123,7 +123,15 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "project auto mode: never, suggest, auto"),
     SettingSpec("project_auto.create_new", "project_auto", "create_new", "create_new", "bool",
                 "allow creation of new projects on auto assign"),
-SettingSpec("mcp.call_timeout", "mcp", "call_timeout", "mcp_call_timeout",
+    SettingSpec("queue.enabled", "queue", "enabled", "enabled", "bool",
+                "process queued project tickets automatically"),
+    SettingSpec("queue.start_hour", "queue", "start_hour", "start_hour", "int",
+                "first hour of the ticket processing window (0-23)"),
+    SettingSpec("queue.end_hour", "queue", "end_hour", "end_hour", "int",
+                "last hour of the ticket processing window (0-23, exclusive)"),
+    SettingSpec("queue.poll_interval", "queue", "poll_interval", "poll_interval", "float",
+                "seconds between queue scheduler checks"),
+    SettingSpec("mcp.call_timeout", "mcp", "call_timeout", "mcp_call_timeout",
                 "float", "seconds to wait for an MCP tool call"),
 )
 
@@ -178,6 +186,10 @@ def coerce(spec: SettingSpec, raw: str) -> Any:
 
 
 def _validate(spec: SettingSpec, value: Any, cfg: AppConfig | None = None) -> None:
+    if spec.key in ("queue.start_hour", "queue.end_hour") and not 0 <= int(value) <= 23:
+        raise ValueError(f"{spec.key} must be an hour from 0 to 23")
+    if spec.key == "queue.poll_interval" and float(value) < 1.0:
+        raise ValueError("queue.poll_interval must be at least 1 second")
     if spec.key == "llm.base_url" and not str(value).startswith(("http://", "https://")):
         raise ValueError(
             "llm.base_url must start with http:// or https:// "
@@ -234,6 +246,8 @@ def _validate(spec: SettingSpec, value: Any, cfg: AppConfig | None = None) -> No
 def _target(cfg: AppConfig, section: str) -> Any:
     if section == "project_auto":
         return cfg.project_auto
+    if section == "queue":
+        return cfg.queue
     if section == "llm":
         return cfg.llm
     if section == "shell":
@@ -293,6 +307,17 @@ def save_setting(path: Path, spec: SettingSpec, value: Any) -> None:
     with file_lock(path.with_name(path.name + ".lock")):
         editor = TomlEditor(_read_text(path))
         editor.set_key(spec.section, spec.toml_key, serialize_value(value))
+        _write(path, editor.text(), locked=True)
+
+
+def save_queue_settings(path: Path, queue) -> None:
+    """Write the [queue] table together, preserving comments."""
+    with file_lock(path.with_name(path.name + ".lock")):
+        editor = TomlEditor(_read_text(path))
+        editor.set_key("queue", "enabled", serialize_value(bool(queue.enabled)))
+        editor.set_key("queue", "start_hour", serialize_value(int(queue.start_hour)))
+        editor.set_key("queue", "end_hour", serialize_value(int(queue.end_hour)))
+        editor.set_key("queue", "poll_interval", serialize_value(float(queue.poll_interval)))
         _write(path, editor.text(), locked=True)
 
 

@@ -730,6 +730,20 @@ class Agent:
                 project=self.chat.project if self.chat else "")
             return text, ToolResult("memory", text), ok
 
+        # -- project ticket and queue tools -----------------------------------
+        if name in context_tools.TICKET_TOOL_NAMES and self.db is not None and self.cfg.memory_enabled:
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be a JSON object")
+            except (json.JSONDecodeError, ValueError) as exc:
+                return self._argument_error(name, exc)
+            renderer.tool_start(f"ticket: {name}")
+            text, ok = context_tools.execute_ticket_tool(
+                name, args, self.db, chat_id=self.chat.id if self.chat else "",
+                project=self.chat.project if self.chat else "")
+            return text, ToolResult(name, text), ok
+
         if name == "set_chat_topic" and self.db is not None and self.cfg.topics_enabled:
             try:
                 args = json.loads(raw_args) if raw_args.strip() else {}
@@ -747,8 +761,6 @@ class Agent:
                     text, ok = "Topic unchanged: a manual /topic assignment takes precedence.", True
                 else:
                     text, ok = context_tools.execute_topic_tool(name, args, self.db, self.chat.id)
-                if not ok and name.startswith('ticket'):
-                    text, ok = context_tools.execute_ticket_tool(name, args, self.db, self.chat.id, project=self.chat.project)
                 if ok and self.chat is not None and self.chat.topic_source != "user":
                     latest = self.store.get(self.chat.id)
                     if latest is not None:
