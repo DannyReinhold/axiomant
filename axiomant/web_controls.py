@@ -6,7 +6,8 @@ import time
 from starlette.exceptions import HTTPException
 
 from .catalog import apply_spec, missing_key_warning, save_selected_id
-from .config_io import SETTINGS, _BY_KEY, _validate, get_setting, apply_setting, save_setting
+from .config_io import (SETTINGS, _BY_KEY, _validate, apply_title_settings,
+                        get_setting, apply_setting, save_setting, save_title_settings)
 from .llm import LLMClient
 from .media_options import controls as media_controls
 from .reminders import parse_trigger_at
@@ -69,6 +70,12 @@ def configure(ws, op, key, value, persist):
     if op == 'model':
         cfg = model_config(ws.cfg, value, endpoint=key == 'endpoint')
     else:
+        if key == 'titles':
+            cfg = deepcopy(ws.cfg)
+            apply_title_settings(cfg, value)
+            save_title_settings(cfg.config_path, value)
+            ws.cfg = cfg
+            return {}
         if key not in EDITABLE:
             raise ValueError('Setting not available')
         cfg = deepcopy(ws.cfg)
@@ -77,7 +84,6 @@ def configure(ws, op, key, value, persist):
             raise ValueError('Enter a finite number')
     replace = op == 'model' or (key.startswith('llm.') and key != 'llm.max_tool_rounds')
     if spec := _BY_KEY.get(key):
-        # Titles need a mode other than "never" once a model is chosen.
         if key == 'titles.model' and str(value).strip() and get_setting(cfg, 'titles.mode') == 'never':
             raise ValueError('Set the update interval before choosing a title model')
         if key == 'titles.mode' and str(value).lower() == 'never' and get_setting(cfg, 'titles.model'):
@@ -103,10 +109,16 @@ def configure(ws, op, key, value, persist):
 
 
 def manage(ws, body):
-    if not all(isinstance(v, str) for k, v in body.items() if k != 'persist'):
-        raise HTTPException(400)
     op = body['op']
     key = body.get('id', '')
+    # Title settings are structured JSON; all other controls keep string-only input.
+    if op == 'setting' and key == 'titles':
+        if not isinstance(body.get('value'), dict):
+            raise HTTPException(400)
+        configure(ws, op, key, body['value'], body.get('persist') is True)
+        return {}
+    if not all(isinstance(v, str) for k, v in body.items() if k != 'persist'):
+        raise HTTPException(400)
     value = body.get('value', '').strip()
     if op == 'mcp':
         return manage_mcp(ws, body)
@@ -142,7 +154,6 @@ def manage(ws, body):
             with ws.store.turn_lock(key):
                 chat = ws.chat(key)
                 if op == 'delete':
-                    ws.store.drop(key)
                     ws.store.delete(key)
                     ws.errors.pop(key, None)
                 elif value:

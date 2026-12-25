@@ -425,8 +425,8 @@ def load_config(args: Any = None) -> AppConfig:
     titles_d = data.get("titles") or {}
     titles_mode = str(titles_d.get("mode", "first")).strip().lower()
     titles_model = str(titles_d.get("model", "")).strip()
-    if not re.fullmatch(r"never|first|[1-9][0-9]{0,3}", titles_mode):
-        raise ValueError("titles.mode must be never, first or a number of turns (e.g. 10)")
+    if titles_mode not in ("never", "first") and (not titles_mode.isdigit() or not 2 <= int(titles_mode) <= 999):
+        raise ValueError("titles.mode must be never, first or a whole number from 2 to 999")
     if titles_mode == "never" and titles_model:
         raise ValueError("Remove titles.model when titles are off")
     titles = TitlesConfig(model=titles_model, mode=titles_mode)

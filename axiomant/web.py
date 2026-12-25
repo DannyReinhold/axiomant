@@ -233,31 +233,26 @@ class Workspace:
             client.close()
 
     def title_turn(self, chat_id):
-        """Count one finished exchange and summarise the topic when due.
+        """Count an exchange and generate a title when due.
 
-        Runs after the chat turn, outside the workspace lock: the turn result
-        and errors are already stored, and titling has its own connection.
+        No workspace lock is held during the model request. The final database
+        update is conditional, so a rename or a newer turn wins the race.
         """
+        if self.closing:
+            return False
         mode = self.cfg.titles.mode
         db = self.store.db
-        with self.lock:
-            if self.closing:
-                return False
-            chat = self.store.load(chat_id)
-            if chat is None:
-                return False
-            messages = list(chat.messages)
+        chat = self.store.get(chat_id)
+        if chat is None:
+            return False
+        messages = list(chat.messages)
         title = ''
         if due(mode, db, chat_id):
             try:
                 title = self.titles.generate(messages)
             except Exception as exc:
                 logging.warning('Title generation failed for %s', chat_id, exc_info=True)
-            # A rename while the model answered keeps the manual title.
-            title = title if due(mode, db, chat_id) else ''
-        changed = db.record_turn(chat_id, title, mode)
-        self.store.drop(chat_id)
-        return changed
+        return db.record_turn(chat_id, title, mode)
 
     def preview(self, body):
         with self.lock:

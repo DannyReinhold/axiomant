@@ -77,21 +77,27 @@ class TitleGenerator:
         return replace(cfg, api_key=cfg.api_key or base.api_key, temperature=0.0), spec.id
 
     def generate(self, messages):
+        """Return a clean title, or '' when no usable title can be produced."""
+        from .llm import LLMClient
+
         history = transcript(messages)
         if not history:
             return ""
         prompt = [{"role": "system", "content": PROMPT.format(limit=MAX_TITLE_CHARS)},
                   {"role": "user", "content": history}]
         llm, model = self.client()
+        if model is None:
+            llm = replace(self.cfg.llm, temperature=0.0)
+            model = self.cfg.llm.model
         answer: list[str] = []
-        client = None if llm is None else LLMClient(replace(llm, temperature=0.0))
-        target = self.ws.client if client is None else client
-        for kind, payload in target.stream_chat(prompt, None, model=model, max_tokens=None):
-            if kind == "content" and payload:
-                answer.append(str(payload))
-                if len("".join(answer)) >= 240:
-                    break
-        if client is not None:
+        client = LLMClient(llm)
+        try:
+            for kind, payload in client.stream_chat(prompt, None, model=model, max_tokens=120):
+                if kind == "content" and payload:
+                    answer.append(str(payload))
+                    if len("".join(answer)) >= 240:
+                        break
+        finally:
             client.close()
         return clean("".join(answer))
 

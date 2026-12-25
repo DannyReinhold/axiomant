@@ -52,10 +52,12 @@ def chat_titles(db):
         db.execute('ALTER TABLE chats ADD COLUMN turns INTEGER NOT NULL DEFAULT 0')
     if 'title_auto' not in columns:
         db.execute("ALTER TABLE chats ADD COLUMN title_auto TEXT NOT NULL DEFAULT ''")
-    # Existing non-empty titles came from a rename or an old prompt excerpt.
+    # Existing named chats came from a rename or an old prompt excerpt. Keep
+    # their turns too, including chats whose fallback title is "untitled".
     db.execute("UPDATE chats SET turns=(SELECT count(*) FROM json_each(messages)"
-               " WHERE json_extract(value,'$.role')='user')"
-               " WHERE TRIM(title)<>'' AND LOWER(TRIM(title))<>'untitled'")
+               " WHERE json_extract(value,'$.role')='user'),"
+               "title_auto=CASE WHEN TRIM(title)='' OR LOWER(TRIM(title))='untitled'"
+               " THEN '' ELSE title_auto END")
 
 
 def profiles(db):
