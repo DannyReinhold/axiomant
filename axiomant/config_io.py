@@ -116,7 +116,14 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "enable durable memory tools"),
     SettingSpec("mcp.connect_timeout", "mcp", "connect_timeout", "mcp_connect_timeout",
                 "float", "seconds to wait for each MCP server at startup"),
-    SettingSpec("mcp.call_timeout", "mcp", "call_timeout", "mcp_call_timeout",
+    
+    SettingSpec("project_auto.enabled", "project_auto", "enabled", "enabled", "bool",
+                "enable automatic project assignment"),
+    SettingSpec("project_auto.mode", "project_auto", "mode", "mode", "str",
+                "project auto mode: never, suggest, auto"),
+    SettingSpec("project_auto.create_new", "project_auto", "create_new", "create_new", "bool",
+                "allow creation of new projects on auto assign"),
+SettingSpec("mcp.call_timeout", "mcp", "call_timeout", "mcp_call_timeout",
                 "float", "seconds to wait for an MCP tool call"),
 )
 
@@ -218,9 +225,15 @@ def _validate(spec: SettingSpec, value: Any, cfg: AppConfig | None = None) -> No
         v = str(value).strip().lower()
         if v not in ("never", "first") and (not v.isdigit() or not 2 <= int(v) <= 999):
             raise ValueError("titles.mode must be never, first or a number >= 2")
+    if spec.key == "project_auto.mode":
+        v = str(value).strip().lower()
+        if v not in ("never", "suggest", "auto"):
+            raise ValueError("project_auto.mode must be never, suggest or auto")
 
 
 def _target(cfg: AppConfig, section: str) -> Any:
+    if section == "project_auto":
+        return cfg.project_auto
     if section == "llm":
         return cfg.llm
     if section == "shell":

@@ -34,7 +34,8 @@ from .llm import LLMClient
 from .mcp_manager import MCPManager
 from .screenshot_tool import content_to_text
 from .storage import ChatStore
-from .titles import TitleGenerator, due
+from .titles import TitleGenerator
+from .project_auto import best_project_for_text, due
 
 STATIC = Path(__file__).with_name("static")
 
@@ -254,6 +255,33 @@ class Workspace:
                 logging.warning('Title generation failed for %s', chat_id, exc_info=True)
         return db.record_turn(chat_id, title, mode)
 
+    def project_suggestion(self, chat_id):
+        if not self.cfg.project_auto.enabled:
+            return None
+        db = self.store.db
+        chat = self.store.get(chat_id)
+        if not chat or chat.project:
+            return None
+        # Use first user message as text
+        texts = [m.get('content','') for m in chat.messages if m.get('role')=='user']
+        if not texts:
+            return None
+        text = '\n'.join(texts[:3])
+        name, score, reason = best_project_for_text(text, db, allow_create=self.cfg.project_auto.create_new)
+        if not name:
+            return None
+        mode = self.cfg.project_auto.mode
+        auto_thr = self.cfg.project_auto.confidence_auto
+        suggest_thr = self.cfg.project_auto.confidence_suggest
+        if mode == 'auto' and score >= auto_thr:
+            # auto assign
+            chat.project = name
+            self.store.save(chat)
+            return {'project': name, 'confidence': score, 'reason': reason, 'auto': True}
+        if mode in ('suggest','auto') and score >= suggest_thr:
+            return {'project': name, 'confidence': score, 'reason': reason, 'auto': False}
+        return None
+
     def preview(self, body):
         with self.lock:
             spec = next((m for m in self.cfg.catalog if m.id == body.get('model') and m.enabled), None)
@@ -372,6 +400,9 @@ class Workspace:
                 # Titling never blocks or fails the chat itself.
                 self.start_title_turn(chat.id)
 
+                # Project auto suggestion never blocks.
+                self.start_project_suggestion(chat.id)
+
     def notify(self, turn, reminder, error):
         # Track completed turns, not revisions (also changed by tools and renames).
         with self.store.db.transaction() as db:
@@ -394,6 +425,20 @@ class Workspace:
         worker = threading.Thread(target=self.safe_title, args=(chat_id,), daemon=True)
         self.title_workers.add(worker)
         worker.start()
+
+    
+    def start_project_suggestion(self, chat_id):
+        worker = threading.Thread(target=self.safe_project_suggestion, args=(chat_id,), daemon=True)
+        self.title_workers.add(worker)
+        worker.start()
+
+    def safe_project_suggestion(self, chat_id):
+        try:
+            self.project_suggestion(chat_id)
+        except Exception:
+            logging.warning('Project suggestion failed for %s', chat_id, exc_info=True)
+        finally:
+            self.title_workers.discard(threading.current_thread())
 
     def safe_title(self, chat_id):
         try:
@@ -470,6 +515,11 @@ class Workspace:
                     if last.get('round_limit') and not last.get('limit_dismissed'):
                         data['roundLimit'] = dict(limit=last['round_limit'], revision=chat.revision)
                 data['nextRounds'] = self.cfg.llm.max_tool_rounds
+        # project suggestion
+        if key:
+            sug = self.project_suggestion(key)
+            if sug:
+                data['projectSuggestion'] = {'project': sug['project'], 'confidence': sug['confidence'], 'reason': sug.get('reason',''), 'auto': sug.get('auto', False)}
         if ui.markdown:
             for item in data.get('items', []):
                 if item['role'] == 'assistant':
@@ -553,6 +603,15 @@ class Workspace:
                         raise HTTPException(400, 'Specify a chat or the global policy')
                     self.store.db.set_web_tool_policy(kind, key, body.get('mode'))
                     return self.policy(kind, key)
+                if body["op"] == "project_assign":
+                    key = body.get("id","")
+                    proj = body.get("project","")
+                    if key and proj:
+                        with ws.store.turn_lock(key):
+                            chat = ws.chat(key)
+                            chat.project = proj
+                            ws.store.save(chat)
+                    return {}
                 if body["op"] == "presets":
                     return media_presets.manage(self.store.db, self.cfg.catalog, body)
                 if body["op"] == "command":

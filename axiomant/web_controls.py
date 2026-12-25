@@ -31,6 +31,7 @@ def model_options(cfg):
 def controls(ws):
     cfg = ws.cfg
     return dict(
+        project_auto=dict(enabled=cfg.project_auto.enabled, mode=cfg.project_auto.mode, create_new=cfg.project_auto.create_new, confidence_auto=cfg.project_auto.confidence_auto, confidence_suggest=cfg.project_auto.confidence_suggest),
         model=cfg.llm.model, mcp=inventory(ws),
         models=model_options(cfg),
         settings=[dict(key=k, kind=s.kind, help=s.help, value=get_setting(cfg, k))
