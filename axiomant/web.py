@@ -881,7 +881,19 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
     
     
     
+    
     async def render_ticket_ui(self, project):
+        data=await self.frontend_ticket_view(project)
+        # Responsive polished UI
+        tickets_html='<div class="ticket-grid">'
+        for t in data['tickets']:
+            status_class='status-'+t['status']
+            tickets_html+=f"""<div class="ticket-card {status_class}" data-id="{t['id']}"><div class="ticket-header"><span class="badge">{t['status']}</span><span class="priority">P{t['priority']}</span></div><div class="ticket-title">{t['title']}</div><div class="ticket-actions"><button class="btn btn-ready" onclick="updateStatus('{t['id']}', 'ready')">Ready</button><button class="btn btn-done" onclick="updateStatus('{t['id']}', 'done')">Done</button></div></div>"""
+        tickets_html+='</div>'
+        queue_html=f"""<div class="queue-panel"><h3>Queue</h3><div class="queue-status">Running: {'Yes' if data['queue']['running'] else 'No'} | Current: {data['queue']['current'] or '-'}</div><div class="queue-controls"><button class="btn btn-start" onclick="queueStart()">Start</button><button class="btn btn-stop" onclick="queueStop(false)">Stop</button><button class="btn btn-stop-cancel" onclick="queueStop(true)">Stop & Cancel</button></div></div>"""
+        config_html=f"""<div class="queue-config"><h3>Schedule</h3><div>Window: {data['config']['start_hour']}:00 - {data['config']['end_hour']}:00</div><div>Poll: {data['config']['poll_interval']}s</div></div>"""
+        return {'html': tickets_html+queue_html+config_html, 'css': '/* responsive styles */ .ticket-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem}.ticket-card{border:1px solid #ddd;border-radius:8px;padding:1rem}.badge{background:#eee;padding:0.2rem 0.5rem;border-radius:4px;font-size:0.8rem}.btn{margin:0.2rem;padding:0.4rem 0.8rem;border:none;border-radius:4px;cursor:pointer}@media(max-width:600px){.ticket-grid{grid-template-columns:1fr}}'}
+
         data=await self.frontend_ticket_view(project)
         # Build simple HTML-like structure for frontend
         tickets_html=''
