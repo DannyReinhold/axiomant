@@ -88,6 +88,19 @@ aside{overflow:auto;gap:10px}nav{min-height:88px}
 #fields textarea{min-height:80px;resize:vertical}#fields label{font-size:.9rem}#fields label>*{font-size:1rem}
 .danger{color:#ffad9c;background:#382322}.row,.reminder{display:block;text-align:left;background:#111b1e;margin-top:10px;border-radius:12px;padding:12px;width:100%}
 .reminder small{color:var(--mint)}.reminder div{margin:6px 0;white-space:pre-wrap}.reminder button{max-width:100%;overflow-wrap:anywhere}
+.ticket{display:block;text-align:left;background:#111b1e;margin-top:10px;border-radius:12px;padding:12px;width:100%}
+.ticket .meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font:600 .72rem monospace;letter-spacing:.6px}
+.ticket .title{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.ticket .desc{color:var(--dim);font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.ticket button{margin:8px 8px 0 0;min-height:38px;padding:7px 12px}
+.badge{border-radius:8px;padding:2px 8px;background:#283538;color:var(--dim)}
+.badge.draft{background:#2c3244;color:#b9c6f2}.badge.ready{background:#1d3a2f;color:var(--mint)}
+.badge.running{background:#3a3420;color:#f4ce90}.badge.review{background:#20353d;color:#9fd8ef}
+.badge.done{background:#17301f;color:#79c98e}.badge.needs-human{background:#3d2a20;color:#ffb9a3}
+.badge.blocked{background:#382322;color:#ffad9c}
+.queue-status{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.queue-dot{width:10px;height:10px;border-radius:50%;background:#5a6a6e;flex:none}
+.queue-dot.on{background:var(--mint)}
 .markdown{white-space:normal}.markdown p{color:inherit;margin:.7em 0}.markdown pre{white-space:pre;max-width:100%}
 .markdown a{color:var(--mint)}.markdown code{font-size:.9em;background:#283538;padding:.15em .3em;border-radius:5px;white-space:pre-wrap}
 .markdown blockquote{border-left:3px solid #47796e;color:#bdd4ce;padding-left:1em;margin:1em 0}

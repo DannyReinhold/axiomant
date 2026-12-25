@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -104,6 +104,33 @@ class MemoryEntry:
         }
 
 
+
+@dataclass
+class Ticket:
+    id: str
+    project: str
+    title: str
+    description: str = ''
+    status: str = 'draft'
+    priority: int = 0
+    model_hint: str | None = None
+    created_at: str = ''
+    updated_at: str = ''
+    created_by: str = 'model'
+    assignee: str | None = None
+    blocked_reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            'id': self.id, 'project': self.project, 'title': self.title,
+            'description': self.description, 'status': self.status,
+            'priority': self.priority, 'model_hint': self.model_hint,
+            'created_at': self.created_at, 'updated_at': self.updated_at,
+            'created_by': self.created_by, 'assignee': self.assignee,
+            'blocked_reason': self.blocked_reason,
+        }
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media_presets (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
@@ -136,6 +163,22 @@ CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 
 class Database:
     """Transactional SQLite storage; connections are short-lived and thread-safe."""
+
+    _TICKET_TRANSITIONS = {
+        "draft": {"ready","needs-human"},
+        "ready": {"running","needs-human","blocked"},
+        # Failed/cancelled queue turns must be able to return their claim.
+        "running": {"review","ready","needs-human","blocked"},
+        "review": {"done","running"},
+        "needs-human": {"ready","draft"},
+        "blocked": {"ready","needs-human"},
+        "done": set(),
+    }
+
+    def _validate_ticket_transition(self, current: str, target: str) -> None:
+        allowed = self._TICKET_TRANSITIONS.get(current, set())
+        if target not in allowed:
+            raise ValueError(f"Invalid ticket transition {current} -> {target}")
 
     def __init__(self, directory: Path):
         self.dir = Path(directory)
@@ -558,3 +601,120 @@ class Database:
                            (project, row["key"], memory_id))
             db.execute("UPDATE memory SET active=? WHERE id=?", (int(active), memory_id))
         return self.get_memory_by_id(memory_id, project=project)
+
+    def create_ticket(self, project: str, title: str, description: str = '', priority: int = 0, model_hint: str | None = None, created_by: str = 'model') -> Ticket:
+        now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        tid = uuid.uuid4().hex[:12]
+        with self.transaction() as db:
+            db.execute('INSERT INTO tickets(id,project,title,description,status,priority,model_hint,created_at,updated_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                (tid, project, title, description, 'draft', priority, model_hint, now, now, created_by))
+        return self.get_ticket(tid, project)
+
+    @staticmethod
+    def _ticket_from_row(r) -> Ticket:
+        return Ticket(id=r['id'], project=r['project'], title=r['title'], description=r['description'],
+                      status=r['status'], priority=r['priority'], model_hint=r['model_hint'],
+                      created_at=r['created_at'], updated_at=r['updated_at'], created_by=r['created_by'],
+                      assignee=r['assignee'], blocked_reason=r['blocked_reason'])
+
+    def get_ticket(self, ticket_id: str, project: str | None = None) -> Ticket | None:
+        if project is None:
+            rows = self.read('SELECT * FROM tickets WHERE id=?', (ticket_id,))
+        else:
+            rows = self.read('SELECT * FROM tickets WHERE id=? AND project=?', (ticket_id, project))
+        if not rows:
+            return None
+        return self._ticket_from_row(rows[0])
+
+    def list_tickets(self, project: str, status: str | None = None, limit: int = 100) -> list[Ticket]:
+        sql = 'SELECT * FROM tickets WHERE project=?'
+        args = [project]
+        if status:
+            sql += ' AND status=?'
+            args.append(status)
+        sql += ' ORDER BY priority DESC, updated_at DESC LIMIT ?'
+        args.append(limit)
+        return [self._ticket_from_row(r) for r in self.read(sql, tuple(args))]
+
+    def update_ticket_status(self, ticket_id: str, project: str, status: str,
+                             blocked_reason: str | None = None,
+                             expected_status: str | None = None) -> Ticket | None:
+        """Validate and conditionally update a ticket in one transaction."""
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with self.transaction() as db:
+            cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?",
+                             (ticket_id, project)).fetchone()
+            if cur is None:
+                return None
+            if expected_status is not None and cur['status'] != expected_status:
+                return None
+            self._validate_ticket_transition(cur['status'], status)
+            db.execute('UPDATE tickets SET status=?, updated_at=?, blocked_reason=? '
+                       'WHERE id=? AND project=? AND status=?',
+                       (status, now, blocked_reason, ticket_id, project, cur['status']))
+        return self.get_ticket(ticket_id, project)
+
+    def touch_ticket(self, ticket: Ticket) -> bool:
+        """Keep a live running claim fresh without resurrecting finished work."""
+        if ticket.status != 'running':
+            return False
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with self.transaction() as db:
+            changed = db.execute(
+                "UPDATE tickets SET updated_at=? WHERE id=? AND project=? AND status='running'",
+                (now, ticket.id, ticket.project)).rowcount
+        return bool(changed)
+
+    def reclaim_stale_tickets(self, timeout_seconds: float) -> list[Ticket]:
+        """Crash recovery: move 'running' tickets whose updated_at is older
+        than timeout_seconds back to 'ready'. Returns the recovered tickets.
+
+        The check and the update run inside one BEGIN IMMEDIATE transaction,
+        so a reclaim can never race a live claim. timeout_seconds <= 0
+        disables the reclaim.
+        """
+        if timeout_seconds <= 0:
+            return []
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(seconds=timeout_seconds)).isoformat(timespec="microseconds")
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT id, project FROM tickets WHERE status='running' AND updated_at < ?",
+                (cutoff,)).fetchall()
+            for row in rows:
+                db.execute("UPDATE tickets SET status='ready', updated_at=?, blocked_reason=? "
+                           "WHERE id=? AND project=? AND status='running'",
+                           (datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                            'claim reclaimed after timeout', row["id"], row["project"]))
+        return [self.get_ticket(r["id"], r["project"]) for r in rows]
+
+    def update_ticket_description(self, ticket_id: str, project: str, description: str) -> Ticket | None:
+        now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        with self.transaction() as db:
+            db.execute('UPDATE tickets SET description=?, updated_at=? WHERE id=? AND project=?',
+                       (description, now, ticket_id, project))
+        return self.get_ticket(ticket_id, project)
+
+    def claim_next_ticket(self, project: str, skip_ids: tuple[str, ...] = ()) -> Ticket | None:
+        """Atomically move the highest-priority ready ticket to running.
+
+        Selection (priority DESC, oldest first) and the ready->running update
+        happen inside one BEGIN IMMEDIATE transaction, so two concurrent claims
+        cannot take the same ticket. Candidates in ``skip_ids`` (e.g. busy
+        exclusive models) are skipped, not claimed. Returns None when no
+        claimable ready ticket exists.
+        """
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        placeholders = ",".join("?" * len(skip_ids)) if skip_ids else ""
+        exclusion = f"AND id NOT IN ({placeholders})" if skip_ids else ""
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT id FROM tickets WHERE project=? AND status='ready' "
+                + exclusion + " ORDER BY priority DESC, created_at ASC",
+                (project, *skip_ids)).fetchall()
+            for row in rows:
+                db.execute("UPDATE tickets SET status='running', updated_at=? WHERE id=? AND project=?",
+                           (now, row["id"], project))
+                return self._ticket_from_row(db.execute(
+                    "SELECT * FROM tickets WHERE id=? AND project=?", (row["id"], project)).fetchone())
+            return None

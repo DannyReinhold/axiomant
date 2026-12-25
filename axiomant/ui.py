@@ -173,6 +173,7 @@ class SlashCompleter(Completer):
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
         "/reminders", "/clear", "/quit", "/exit", "/config", "/compact",
         "/context", "/topic", "/memory", "/project", "/projects", "/open", "/files",
+        "/tickets", "/ticket",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -937,6 +938,48 @@ class InteractiveApp(ConfigUI):
             self.console.print(f"[red]{exc}[/]")
 
     # -- slash commands -----------------------------------------------------------
+    def _handle_ticket_detail(self, args):
+        parts=args.split()
+        if not parts:
+            self.console.print('Usage: /ticket <id> [ready|done]')
+            return
+        tid=parts[0]
+        project=self.chat.project or ''
+        if not project:
+            self.console.print('[red]No project selected[/red]')
+            return
+        t=self.store.db.get_ticket(tid, project)
+        if not t:
+            self.console.print('Ticket not found')
+            return
+        if len(parts)>1:
+            new_status=parts[1].lower()
+            try:
+                if t.status == 'running' and new_status != 'running' and \
+                        self.agent is not None and self.agent.ticket_queue is not None and \
+                        t.id in self.agent.ticket_queue.claims:
+                    raise ValueError('Stop the running ticket turn before changing its status')
+                self.store.db.update_ticket_status(t.id, project, new_status)
+                self.console.print(f'Ticket {t.id[:8]} -> {new_status}')
+            except Exception as e:
+                self.console.print(f'[red]{e}[/red]')
+            return
+        self.console.print(f"{t.id} [{t.status}] p{t.priority}")
+        self.console.print(f"Title: {t.title}")
+        self.console.print(f"Description: {t.description}")
+
+    def _handle_tickets(self, args):
+        project = self.chat.project or ''
+        if not project:
+            self.console.print('[red]No project selected[/red]')
+            return
+        tickets = self.store.db.list_tickets(project)
+        if not tickets:
+            self.console.print('No tickets')
+            return
+        for t in tickets:
+            self.console.print(f"{t.id[:8]} [{t.status}] p{t.priority} {t.title}")
+
     def _handle_command(self, line: str) -> bool:
         """Dispatch through a registry; handlers return True only to quit."""
         parts = line.split(maxsplit=1)
@@ -966,6 +1009,8 @@ class InteractiveApp(ConfigUI):
             "/projects": lambda: self._project_command("list"),
             "/project": lambda: self._project_command(rest),
             "/memory": lambda: self._memory_command(rest),
+            "/tickets": lambda: self._handle_tickets(rest),
+            "/ticket": lambda: self._handle_ticket_detail(rest),
             "/compact": self._compact_now,
             "/config": lambda: self._config_command(rest),
             "/clear": self.console.clear,
@@ -1116,6 +1161,8 @@ class InteractiveApp(ConfigUI):
             ("/project [name|off]", "show or switch project and resume its latest chat"),
             ("/project add <name> [directory]", "create a project or link an existing directory"),
             ("/memory [list|add|remove|show]", "manage durable memories"),
+            ("/tickets", "list tickets of the active project"),
+            ("/ticket <id> [status]", "show a ticket or change its status"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
             ("/compact", "summarize old history to free up context"),
             ("/clear", "clear the screen"),

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import logging
+import math
 import os
 import secrets
 import threading
@@ -20,22 +22,32 @@ from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancellation, uploads, maintenance, backups, migrations
+from . import cancellation, uploads, maintenance, backups, migrations, web_controls
 from .agent import Agent
 from . import media, media_options, media_presets, problems, references, voice
 from .database import WEB_POLICIES
-from .dispatcher import ReminderDispatcher
-from .web_controls import controls, manage, model_config, model_options
+from .dispatcher import ReminderDispatcher, TicketQueueDispatcher
+from .config_io import save_queue_settings
+from .web_controls import controls, manage, model_config, model_options, ticket_actions
 from .web_commands import command
 from .web_mcp import inventory
 from .web_markdown import markdown_nodes
+
+def _iso_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds')
+
+def _iso_before(seconds):
+    delta = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)
+    return delta.isoformat(timespec='microseconds')
+
 from .events import ToolResult
 from .llm import LLMClient
 from .mcp_manager import MCPManager
 from .screenshot_tool import content_to_text
 from .storage import ChatStore
 from .titles import TitleGenerator
-from .project_auto import best_project_for_text, due, suggest_new_project_name
+from .project_auto import best_project_for_text, suggest_new_project_name
+from .titles import due
 
 STATIC = Path(__file__).with_name("static")
 
@@ -168,6 +180,11 @@ class Workspace:
         self.allow_stdio = allow_stdio
         self.cfg = deepcopy(cfg)
         self.cfg.shell.confirm = True
+        self.store = ChatStore(cfg.chat_dir)
+        self.ticket_queue = TicketQueueDispatcher(self.store.db, self.cfg, work_hours=(self.cfg.queue.start_hour, self.cfg.queue.end_hour))
+        self.ticket_claims: dict[str, object] = {}  # chat id -> ticket
+        self._ticket_turns: dict[str, LiveTurn] = {}  # ticket id -> LiveTurn
+        self._queue_stop = threading.Event()
         self.dispatcher = ReminderDispatcher(cfg.reminders_dir, cfg.reminders.poll_interval, self.dispatch)
         if not self.cfg.llm.system_prompt.strip():
             self.cfg.llm.system_prompt = (
@@ -178,7 +195,6 @@ class Workspace:
         self.client = client
         self.titles = TitleGenerator(self)
         self.title_workers = set()
-        self.store = ChatStore(cfg.chat_dir)
         self.mcp = mcp
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()
@@ -186,6 +202,10 @@ class Workspace:
         self.closing = False
         self.draining_until = 0.0
         self.errors = {}
+        # Start only after every attribute the tick reads exists.
+        self._queue_thread = threading.Thread(target=self._queue_worker_loop,
+                                               name='ticket-queue-worker', daemon=True)
+        self._queue_thread.start()
 
     def policies(self, key=''):
         values = self.store.db.web_policies(key)
@@ -265,8 +285,18 @@ class Workspace:
         chat = self.store.get(chat_id)
         if not chat or chat.project:
             return None
-        # Use first user message as text
-        texts = [m.get('content','') for m in chat.messages if m.get('role')=='user']
+        # Use the first user messages as text. Message content may be a
+        # list of content parts (vision turns), not just a plain string.
+        texts = []
+        for m in chat.messages:
+            if m.get('role') != 'user':
+                continue
+            content = m.get('content', '')
+            if isinstance(content, list):
+                content = '\n'.join(part.get('text', '') for part in content
+                                    if isinstance(part, dict))
+            if content:
+                texts.append(str(content))
         if not texts:
             return None
         text = '\n'.join(texts[:3])
@@ -305,7 +335,7 @@ class Workspace:
         finally:
             self.preview_lock.release()
 
-    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None, media_input=None, spoken=False):
+    def launch(self, chat, prompt, reminder=None, *, model=None, options=None, attachments=None, media_input=None, spoken=False, ticket=None):
         if self.closing or time.monotonic() < self.draining_until:
             raise HTTPException(503, "Axiomant is about to restart for an update. Your text is kept; try again in about a minute.")
         if chat.id in self.turns:
@@ -340,6 +370,10 @@ class Workspace:
             turn.items[-1]['mediaLabels'] = inputs.labels
         if spec:
             turn.status = "Generating " + spec.output
+        if ticket is not None:
+            ticket.turn = turn
+            self._ticket_turns[ticket.id] = turn
+            self.ticket_claims[chat.id] = ticket
         turn.worker = threading.Thread(target=self.run, args=(chat, prompt, turn, reminder, cfg))
         self.turns[chat.id] = turn
         try:
@@ -379,6 +413,7 @@ class Workspace:
                 agent.input_images = turn.images
                 agent.media_input = turn.media_input
                 agent.chat = chat
+                agent.ticket_queue = self.ticket_queue
                 agent.run(prompt, turn)
         except cancellation.Stopped:
             error = "Stopped by user"
@@ -394,6 +429,10 @@ class Workspace:
                     self.dispatcher.store.complete(reminder, error=error or '', session_id=chat.id)
                 except Exception:
                     logging.exception("Failed to finalize reminder %s", reminder.id)
+            try:
+                self.release_ticket_claim(chat.id, error=error, cancelled=turn.cancel.is_set())
+            except Exception:
+                logging.exception("Failed to release ticket claim for %s", chat.id)
             with self.lock:
                 if error:
                     self.errors[chat.id] = error
@@ -428,17 +467,25 @@ class Workspace:
             if turn.worker.is_alive():
                 raise TimeoutError(f"Chat {key} still running")
 
+    def _start_background(self, target, chat_id):
+        """Register and start workers under the same lock used by close()."""
+        with self.lock:
+            if self.closing:
+                return
+            worker = threading.Thread(target=target, args=(chat_id,), daemon=True)
+            self.title_workers.add(worker)
+            try:
+                worker.start()
+            except Exception:
+                self.title_workers.discard(worker)
+                raise
+
     def start_title_turn(self, chat_id):
         """Titling is best effort: it never blocks or fails the chat itself."""
-        worker = threading.Thread(target=self.safe_title, args=(chat_id,), daemon=True)
-        self.title_workers.add(worker)
-        worker.start()
+        self._start_background(self.safe_title, chat_id)
 
-    
     def start_project_suggestion(self, chat_id):
-        worker = threading.Thread(target=self.safe_project_suggestion, args=(chat_id,), daemon=True)
-        self.title_workers.add(worker)
-        worker.start()
+        self._start_background(self.safe_project_suggestion, chat_id)
 
     def safe_project_suggestion(self, chat_id):
         try:
@@ -458,6 +505,15 @@ class Workspace:
 
     def close(self):
         self.dispatcher.stop()
+        self._queue_stop.set()
+        self.ticket_queue.stop()
+        # The worker checks _queue_stop at least every poll_interval (<= a few
+        # seconds in practice); join with a grace period so it always exits.
+        deadline = time.monotonic() + max(5.0, min(float(self.cfg.queue.poll_interval), 60.0) + 5.0)
+        while self._queue_thread.is_alive() and time.monotonic() < deadline:
+            self._queue_thread.join(max(0.0, deadline - time.monotonic()))
+        if self._queue_thread.is_alive():
+            logging.warning('ticket-queue worker did not exit within its grace period')
         with self.lock:
             self.closing = True
             turns = list(self.turns.values())
@@ -468,7 +524,10 @@ class Workspace:
         deadline = time.monotonic() + 30
         while (workers := list(self.title_workers)) and time.monotonic() < deadline:
             for worker in workers:
-                worker.join(max(0, deadline - time.monotonic()))
+                if worker.ident is not None:
+                    worker.join(max(0, deadline - time.monotonic()))
+                else:
+                    self.title_workers.discard(worker)
         if self.mcp:
             self.mcp.stop()
 
@@ -565,6 +624,11 @@ class Workspace:
             if not isinstance(text, str) or len(text) > 30000:
                 raise ValueError('Invalid markdown preview')
             return {'nodes': markdown_nodes(text)}
+        # Ticket/queue actions take their own, finer locks inside
+        # web_controls.ticket_actions; they must never queue behind the
+        # workspace lock held by a busy queue worker tick.
+        if body.get('op') == 'ticket':
+            return ticket_actions(self, body)
         if 'op' in body:
             with self.lock:
                 if body['op'] in ('continue_rounds', 'finish_rounds'):
@@ -660,6 +724,208 @@ class Workspace:
                             return {}
                 raise HTTPException(409, "This request has expired or was already answered")
         raise HTTPException(400)
+
+
+    # -- project tickets and processing queue ----------------------------------
+
+    def ticket_list(self, project: str):
+        return web_controls.ticket_list(self, project)
+
+    def ticket_detail(self, ticket_id: str, project: str):
+        return web_controls.ticket_detail(self, ticket_id, project)
+
+    def queue_status(self):
+        with self.ticket_queue.lock:
+            return self._queue_status_locked()
+
+    def _queue_status_locked(self):
+        current = self.ticket_queue.current_ticket
+        return {'running': self.ticket_queue.is_running(),
+                'current': current.id if current is not None else None,
+                'active_models': len(self.ticket_queue.active_model_uses),
+                'active_tickets': len(self.ticket_queue.claims)}
+
+    def queue_config_get(self):
+        return web_controls.queue_config(self)
+
+    def queue_config_set(self, body: dict):
+        """Validate and persist queue settings before applying them live."""
+        queue = self.cfg.queue
+        start_hour = int(body.get('start_hour', queue.start_hour))
+        end_hour = int(body.get('end_hour', queue.end_hour))
+        poll_interval = float(body.get('poll_interval', queue.poll_interval))
+        claim_timeout = float(body.get('claim_timeout', queue.claim_timeout))
+        if not 0 <= start_hour <= 23 or not 0 <= end_hour <= 23:
+            raise ValueError('queue hours must be between 0 and 23')
+        if not math.isfinite(poll_interval) or poll_interval < 1.0:
+            raise ValueError('queue.poll_interval must be at least 1 second')
+        if not math.isfinite(claim_timeout) or claim_timeout < 0:
+            raise ValueError('queue.claim_timeout must not be negative')
+        enabled = bool(body['enabled']) if 'enabled' in body else queue.enabled
+        new_queue = replace(queue, enabled=enabled, start_hour=start_hour,
+                            end_hour=end_hour, poll_interval=poll_interval,
+                            claim_timeout=claim_timeout)
+        save_queue_settings(self.cfg.config_path, new_queue)
+        with self.lock:
+            with self.ticket_queue.lock:
+                self.cfg.queue = new_queue
+                self.ticket_queue.work_start, self.ticket_queue.work_end = start_hour, end_hour
+                self.ticket_queue.poll_interval = poll_interval
+                if not enabled:
+                    self.ticket_queue.stop()
+                self._reclaim_stale_tickets_locked()
+        return self.queue_config_get()
+
+    def queue_control(self, action: str, cancel_current: bool = False):
+        """Start/pause the scheduler and optionally cancel active ticket turns."""
+        turns = []
+        with self.lock:
+            if action == 'start':
+                self._reclaim_stale_tickets_locked()
+            with self.ticket_queue.lock:
+                if action == 'start':
+                    self.ticket_queue.start(allow_outside_window=True)
+                elif action == 'stop':
+                    self.ticket_queue.stop(cancel_current=cancel_current)
+                    if cancel_current:
+                        turns = list(self._ticket_turns.values())
+                else:
+                    raise ValueError('Unknown queue action')
+                status = self._queue_status_locked()
+        # Agent finalizers need self.lock; never join while holding it.
+        for turn in turns:
+            turn.stop()
+            turn.worker.join()
+        return status
+
+    def queue_worker_tick(self):
+        """Claim and launch at most one ticket per project per scheduler tick."""
+        started = []
+        with self.lock:
+            if self.closing or not self.cfg.queue.enabled or not self.ticket_queue.is_running():
+                return started
+            projects = sorted(self.store.db.projects())
+            self._reclaim_stale_tickets_locked()
+        for project in projects:
+            ticket = self.ticket_queue.dispatch_one(project)
+            if ticket is None:
+                continue
+            try:
+                with self.lock:
+                    if self.closing or not self.ticket_queue.is_running():
+                        self._restore_ticket_claim(ticket.id, project)
+                        break
+                    chat = self.store.db.latest_in_project(project)
+                    if chat is None:
+                        chat = self.store.draft(ticket.effective_model)
+                        chat.title, chat.project = f"ticket: {ticket.title}"[:48], project
+                        self.store.save(chat)
+                    if chat.id in self.turns:
+                        self._restore_ticket_claim(ticket.id, project)
+                        continue
+                    prompt = (f'Process project ticket {ticket.id} titled "{ticket.title}".\n'
+                              f'{ticket.description}'.strip())
+                    # launch registers the actual LiveTurn and chat claim before
+                    # starting the thread. Do not hold self.lock while starting:
+                    # a fast finalizer needs that same lock to finish the claim.
+                    self.ticket_claims[chat.id] = ticket
+                try:
+                    result = self.launch(chat, prompt, model=ticket.effective_model,
+                                         ticket=ticket)
+                except Exception:
+                    logging.exception('queue could not start ticket %s', ticket.id)
+                    self._restore_ticket_claim(ticket.id, project)
+                    continue
+                with self.lock:
+                    if result is not None:
+                        started.append({'project': project, 'id': ticket.id, 'chat': chat.id})
+                break
+            except Exception:
+                logging.exception('queue worker tick failed for %s', project)
+                self._restore_ticket_claim(ticket.id, project)
+        return started
+
+    def _restore_ticket_claim(self, ticket_id, project):
+        """Return a claim to ready when its turn could not be launched."""
+        try:
+            ticket = self.store.db.get_ticket(ticket_id, project)
+            if ticket is not None and ticket.status == 'running':
+                self.store.db.update_ticket_status(
+                    ticket_id, project, 'ready', 'queue turn could not be started',
+                    expected_status='running')
+            with self.lock:
+                self._ticket_turns.pop(ticket_id, None)
+                for chat_id, claimed in list(self.ticket_claims.items()):
+                    if claimed.id == ticket_id:
+                        self.ticket_claims.pop(chat_id, None)
+            if ticket is not None:
+                self.ticket_queue.release(ticket, getattr(ticket, 'effective_model', ''))
+        except Exception:
+            logging.exception('could not restore ticket %s', ticket_id)
+
+    def reclaim_stale_tickets(self):
+        with self.lock:
+            return self._reclaim_stale_tickets_locked()
+
+    def _reclaim_stale_tickets_locked(self):
+        """Recover stale rows; caller must hold ``self.lock``."""
+        timeout = self.cfg.queue.claim_timeout
+        if timeout <= 0:
+            return []
+        for ticket in list(self.ticket_queue.claims.values()):
+            try:
+                self.store.db.touch_ticket(ticket)
+            except Exception:
+                logging.exception('could not refresh ticket claim %s', ticket.id)
+        recovered = self.store.db.reclaim_stale_tickets(timeout)
+        if recovered:
+            self.ticket_queue.forget_claims([ticket.id for ticket in recovered])
+            for ticket in recovered:
+                turn = self._ticket_turns.pop(ticket.id, None)
+                for chat_id, claimed in list(self.ticket_claims.items()):
+                    if claimed.id == ticket.id:
+                        self.ticket_claims.pop(chat_id, None)
+                if turn is not None:
+                    turn.stop()
+        return recovered
+
+    def _queue_worker_loop(self):
+        while not self._queue_stop.wait(max(1.0, float(self.cfg.queue.poll_interval))):
+            try:
+                self.queue_worker_tick()
+            except Exception:
+                logging.exception('queue worker tick failed')
+
+    def release_ticket_claim(self, chat_id, error=None, cancelled=False):
+        """Finalize a ticket and release its model ownership exactly once.
+
+        Keep the chat claim registered until the database transition and model
+        release complete, so observers never see an empty chat map with a live
+        exclusive-model lock.
+        """
+        with self.lock:
+            ticket = self.ticket_claims.get(chat_id)
+            if ticket is None:
+                return
+            if error is None and not cancelled:
+                updated = self.store.db.update_ticket_status(
+                    ticket.id, ticket.project, 'review', expected_status='running')
+            else:
+                updated = self.store.db.update_ticket_status(
+                    ticket.id, ticket.project, 'ready', 'queue turn stopped or failed',
+                    expected_status='running')
+            if updated is None:
+                current = self.store.db.get_ticket(ticket.id, ticket.project)
+                if current is None or current.status != 'running':
+                    # Already finalized or manually transitioned: release this
+                    # exact claim without overwriting the newer state.
+                    self.ticket_claims.pop(chat_id, None)
+                    self._ticket_turns.pop(ticket.id, None)
+                    self.ticket_queue.release(ticket, getattr(ticket, 'effective_model', ''))
+                    return
+            self.ticket_queue.release(ticket, getattr(ticket, 'effective_model', ''))
+            self.ticket_claims.pop(chat_id, None)
+            self._ticket_turns.pop(ticket.id, None)
 
 
 def create_app(workspace, token):
@@ -812,6 +1078,12 @@ def create_app(workspace, token):
         # Browser reconnects don't affect the lifetime of this server task.
         if workspace.cfg.reminders.enabled:
             workspace.dispatcher.start()
+        # With queue.enabled the scheduler opens automatically and claims only
+        # inside the configured work window. "Start" in the UI force-starts the
+        # queue (outside the window allowed) until stopped again. The worker
+        # thread itself is owned by the Workspace and stopped in close().
+        if workspace.cfg.queue.enabled:
+            workspace.ticket_queue.start()
         cleanup = asyncio.create_task(cleanup_uploads())
         try:
             yield
@@ -829,6 +1101,7 @@ def create_app(workspace, token):
                              Route("/upload", upload, methods=["POST"]),
                              Route("/files/{name}", generated), Route("/", asset),
                              Route("/vendor/{file:path}", asset), Route("/{file}", asset)])
+
 
 
 def serve(cfg, port, *, allow_stdio=False, force_confirm=False):

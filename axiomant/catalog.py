@@ -59,6 +59,7 @@ class ModelSpec:
     enabled: bool = True
     output: str = "text"
     media_inputs: dict[str, int] = field(default_factory=dict)
+    exclusive: bool = False
 
     @property
     def inputs(self) -> list[str]:
@@ -116,6 +117,7 @@ class ModelSpec:
             enabled=bool(data.get("enabled", True)),
             media_inputs=dict(data.get("media_inputs") or {}),
             output=str(data.get("output", "text")).strip().lower(),
+            exclusive=bool(data.get("exclusive", False)),
         )
 
 
