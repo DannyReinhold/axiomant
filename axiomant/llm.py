@@ -222,11 +222,19 @@ class LLMClient:
         self._openai = openai
         self.cfg = cfg
         api_key = resolve_api_key(cfg)
+        # Build default headers for providers like OpenRouter that identify the app
+        default_headers = {}
+        if cfg.app_title:
+            default_headers["X-Title"] = cfg.app_title
+        if cfg.app_referer:
+            default_headers["HTTP-Referer"] = cfg.app_referer
         kwargs: dict[str, Any] = {
             "base_url": cfg.base_url,
             "api_key": api_key,
             "timeout": cfg.request_timeout,
         }
+        if default_headers:
+            kwargs["default_headers"] = default_headers
         self._client = openai.OpenAI(**kwargs)
         self._omit_temperature = False
         self._compatibility_key: tuple[str, str] | None = None

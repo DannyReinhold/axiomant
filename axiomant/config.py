@@ -64,6 +64,8 @@ class LLMConfig:
     max_tool_rounds: int = DEFAULT_TOOL_ROUNDS
     supports_vision: bool | None = None
     supports_vision_explicit: bool = False
+    app_title: str = "Axiomant"
+    app_referer: str = "axiomant.local"
     # Diagnostics for auth errors: how the effective api_key was derived.
     # Entries: {"stage": str, "info": str (masked), "used": bool}.
     auth_trace: list[dict] = field(default_factory=list)
@@ -264,6 +266,8 @@ def load_config(args: Any = None) -> AppConfig:
         max_tool_rounds=int(llm_d.get("max_tool_rounds", DEFAULT_TOOL_ROUNDS)),
         supports_vision=(bool(llm_d["supports_vision"]) if "supports_vision" in llm_d else None),
         supports_vision_explicit="supports_vision" in llm_d,
+        app_title=str(llm_d.get("app_title", LLMConfig.app_title)),
+        app_referer=str(llm_d.get("app_referer", LLMConfig.app_referer)),
     )
     # Route exact catalog IDs supplied on the command line. Preserve custom
     # endpoint overrides, but never inherit a media adapter for text chat.
@@ -555,6 +559,8 @@ base_url = "http://localhost:12345/v1"
 # api_key = "sk-..."              # or set AXIOMANT_API_KEY / OPENAI_API_KEY
 model = ""                        # empty = first model reported by the endpoint
 temperature = 0.7
+# app_title = "Axiomant"          # X-Title header sent to OpenRouter and similar
+# app_referer = "axiomant.local"  # HTTP-Referer header sent to OpenRouter
 # max_tokens = 4096
 # system_prompt = "You are a helpful assistant."
 # request_timeout = 600           # seconds
