@@ -77,12 +77,11 @@ def test_rename_during_title_generation_wins(ws, monkeypatch):
     ws.cfg.titles.mode = '2'
     entered = threading.Event()
     release = threading.Event()
-    original_generate = ws.titles.generate
 
     def generate(messages):
         entered.set()
         assert release.wait(5)
-        return original_generate(messages)
+        return 'Automatisches Ziel'
 
     monkeypatch.setattr(ws.titles, 'generate', generate)
     ws.action({'id': key, 'prompt': 'Zweite Nachricht.'})
