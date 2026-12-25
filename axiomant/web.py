@@ -834,6 +834,71 @@ def create_app(workspace, token):
                              Route("/vendor/{file:path}", asset), Route("/{file}", asset)])
 
 
+    async def ticket_list(self, project):
+        from .web_controls import ticket_list
+        return ticket_list(self, project)
+
+    async def ticket_detail(self, ticket_id, project):
+        from .web_controls import ticket_detail
+        return ticket_detail(self, ticket_id, project)
+
+    async def queue_start(self):
+        self.ticket_queue.start()
+        return {'ok': True}
+
+    async def queue_stop(self, cancel_current=False):
+        self.ticket_queue.stop(cancel_current=cancel_current)
+        return {'ok': True}
+
+    async def frontend_ticket_view(self, project):
+        tickets=await self.ticket_list(project)
+        queue=await self.queue_status()
+        config=await self.queue_config_get()
+        return {'tickets': tickets, 'queue': queue, 'config': config}
+
+    async def queue_config_get(self):
+        from .web_controls import queue_config
+        return queue_config(self)
+
+    async def queue_config_set(self, enabled, start_hour, end_hour, poll_interval):
+        self.cfg.queue.enabled=bool(enabled)
+        self.cfg.queue.start_hour=int(start_hour)
+        self.cfg.queue.end_hour=int(end_hour)
+        self.cfg.queue.poll_interval=float(poll_interval)
+        return {'ok': True}
+
+    async def queue_worker_loop(self):
+        import asyncio
+        while True:
+            if self.cfg.queue.enabled and self.ticket_queue.is_running():
+                for proj in self.store.db.projects():
+                    self.ticket_queue.dispatch_one(proj)
+            await asyncio.sleep(self.cfg.queue.poll_interval)
+
+    async def queue_status(self):
+        return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
+
+    async def ticket_update_description(self, ticket_id, project, description):
+        self.store.db.update_ticket_description(ticket_id, project, description)
+        return {'ok': True}
+
+    async def ticket_update_status(self, ticket_id, project, status):
+        self.store.db.update_ticket_status(ticket_id, project, status)
+        return {'ok': True}
+
+    async def render_ticket_ui(self, project):
+        data=await self.frontend_ticket_view(project)
+        tickets_html='<div class="ticket-grid">'
+        for t in data['tickets']:
+            status_class='status-'+t['status']
+            tickets_html+=f"""<div class="ticket-card {status_class}" data-id="{t['id']}"><div class="ticket-header"><span class="badge">{t['status']}</span><span class="priority">P{t['priority']}</span></div><div class="ticket-title">{t['title']}</div><div class="ticket-actions"><button class="btn btn-ready" onclick="updateStatus('{t['id']}', 'ready')">Ready</button><button class="btn btn-done" onclick="updateStatus('{t['id']}', 'done')">Done</button></div></div>"""
+        tickets_html+='</div>'
+        queue_html=f"""<div class="queue-panel"><h3>Queue</h3><div class="queue-status">Running: {'Yes' if data['queue']['running'] else 'No'} | Current: {data['queue']['current'] or '-'}</div><div class="queue-controls"><button class="btn btn-start" onclick="queueStart()">Start</button><button class="btn btn-stop" onclick="queueStop(false)">Stop</button><button class="btn btn-stop-cancel" onclick="queueStop(true)">Stop & Cancel</button></div></div>"""
+        config_html=f"""<div class="queue-config"><h3>Schedule</h3><div>Window: {data['config']['start_hour']}:00 - {data['config']['end_hour']}:00</div><div>Poll: {data['config']['poll_interval']}s</div></div>"""
+        return {'html': tickets_html+queue_html+config_html, 'css': '/* responsive styles */ .ticket-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem}.ticket-card{border:1px solid #ddd;border-radius:8px;padding:1rem}.badge{background:#eee;padding:0.2rem 0.5rem;border-radius:4px;font-size:0.8rem}.btn{margin:0.2rem;padding:0.4rem 0.8rem;border:none;border-radius:4px;cursor:pointer}@media(max-width:600px){.ticket-grid{grid-template-columns:1fr}}'}
+
+
+
 def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
     token = os.environ.pop("AXIOMANT_WEB_TOKEN", "")
     client = LLMClient(cfg.llm)
@@ -860,85 +925,3 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
             workspace.close()
         (workspace.client if workspace else client).close()
     return 0
-
-    async def ticket_list(self, project):
-        from .web_controls import ticket_list
-        return ticket_list(self, project)
-
-    async def ticket_detail(self, ticket_id, project):
-        from .web_controls import ticket_detail
-        return ticket_detail(self, ticket_id, project)
-
-    
-    async def queue_start(self):
-        self.ticket_queue.start()
-        return {'ok': True}
-
-    async def queue_stop(self, cancel_current=False):
-        self.ticket_queue.stop(cancel_current=cancel_current)
-        return {'ok': True}
-
-    
-    
-    
-    
-    async def render_ticket_ui(self, project):
-        data=await self.frontend_ticket_view(project)
-        # Responsive polished UI
-        tickets_html='<div class="ticket-grid">'
-        for t in data['tickets']:
-            status_class='status-'+t['status']
-            tickets_html+=f"""<div class="ticket-card {status_class}" data-id="{t['id']}"><div class="ticket-header"><span class="badge">{t['status']}</span><span class="priority">P{t['priority']}</span></div><div class="ticket-title">{t['title']}</div><div class="ticket-actions"><button class="btn btn-ready" onclick="updateStatus('{t['id']}', 'ready')">Ready</button><button class="btn btn-done" onclick="updateStatus('{t['id']}', 'done')">Done</button></div></div>"""
-        tickets_html+='</div>'
-        queue_html=f"""<div class="queue-panel"><h3>Queue</h3><div class="queue-status">Running: {'Yes' if data['queue']['running'] else 'No'} | Current: {data['queue']['current'] or '-'}</div><div class="queue-controls"><button class="btn btn-start" onclick="queueStart()">Start</button><button class="btn btn-stop" onclick="queueStop(false)">Stop</button><button class="btn btn-stop-cancel" onclick="queueStop(true)">Stop & Cancel</button></div></div>"""
-        config_html=f"""<div class="queue-config"><h3>Schedule</h3><div>Window: {data['config']['start_hour']}:00 - {data['config']['end_hour']}:00</div><div>Poll: {data['config']['poll_interval']}s</div></div>"""
-        return {'html': tickets_html+queue_html+config_html, 'css': '/* responsive styles */ .ticket-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem}.ticket-card{border:1px solid #ddd;border-radius:8px;padding:1rem}.badge{background:#eee;padding:0.2rem 0.5rem;border-radius:4px;font-size:0.8rem}.btn{margin:0.2rem;padding:0.4rem 0.8rem;border:none;border-radius:4px;cursor:pointer}@media(max-width:600px){.ticket-grid{grid-template-columns:1fr}}'}
-
-        data=await self.frontend_ticket_view(project)
-        # Build simple HTML-like structure for frontend
-        tickets_html=''
-        for t in data['tickets']:
-            tickets_html+=f"<div class='ticket' data-id='{t['id']}'><span class='status'>{t['status']}</span> <span class='title'>{t['title']}</span> <button onclick='updateStatus("{t['id']}","ready")'>Ready</button><button onclick='updateStatus("{t['id']}","done")'>Done</button></div>"
-        queue_html=f"<div class='queue-status'>Running: {data['queue']['running']} Current: {data['queue']['current']}</div>"
-        config_html=f"<div class='queue-config'>Start {data['config']['start_hour']}:00 End {data['config']['end_hour']}:00</div>"
-        return {'html': tickets_html+queue_html+config_html}
-
-    async def frontend_ticket_view(self, project):
-        tickets=await self.ticket_list(project)
-        queue=await self.queue_status()
-        config=await self.queue_config_get()
-        return {'tickets': tickets, 'queue': queue, 'config': config}
-
-    async def queue_config_get(self):
-        from .web_controls import queue_config
-        return queue_config(self)
-
-    async def queue_config_set(self, enabled, start_hour, end_hour, poll_interval):
-        self.cfg.queue.enabled=bool(enabled)
-        self.cfg.queue.start_hour=int(start_hour)
-        self.cfg.queue.end_hour=int(end_hour)
-        self.cfg.queue.poll_interval=float(poll_interval)
-        return {'ok': True}
-
-    
-    async def queue_worker_loop(self):
-        import asyncio
-        while True:
-            if self.cfg.queue.enabled and self.ticket_queue.is_running():
-                # dispatch for each project
-                for proj in self.store.db.projects():
-                    self.ticket_queue.dispatch_one(proj)
-            await asyncio.sleep(self.cfg.queue.poll_interval)
-
-    async def queue_status(self):
-        return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
-
-    
-    async def ticket_update_description(self, ticket_id, project, description):
-        self.store.db.update_ticket_description(ticket_id, project, description)
-        return {'ok': True}
-
-    async def ticket_update_status(self, ticket_id, project, status):
-        self.store.db.update_ticket_status(ticket_id, project, status)
-        return {'ok': True}
-

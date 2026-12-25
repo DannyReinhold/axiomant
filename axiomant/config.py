@@ -149,8 +149,6 @@ class ProjectAutoConfig:
 
 
 @dataclass
-
-@dataclass
 class QueueConfig:
     enabled: bool = False
     start_hour: int = 17

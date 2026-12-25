@@ -15,7 +15,7 @@ class TicketQueueDispatcher:
         self.work_start, self.work_end = work_hours
         self.poll_interval = poll_interval
         self.active_model_uses = {}
-        self.closed = False
+        self.closed = True
         self.paused = False
         self.stop_after_current = False
         self.current_ticket = None
@@ -80,51 +80,6 @@ class TicketQueueDispatcher:
             if self.stop_after_current:
                 self.paused = True
 
-    """Sequential queue processor for project tickets outside working hours."""
-    def __init__(self, db, cfg, work_hours=(9,17), poll_interval=60):
-        self.db = db
-        self.cfg = cfg
-        self.work_start, self.work_end = work_hours
-        self.poll_interval = poll_interval
-        self.active_model_uses = {}  # model_id -> ticket_id
-        self.closed = False
-
-    def is_work_hours(self):
-        import datetime
-        h = datetime.datetime.now().hour
-        return self.work_start <= h < self.work_end
-
-    def _model_exclusive(self, model_id):
-        # check catalog
-        for m in self.cfg.catalog:
-            if m.id == model_id and getattr(m, 'exclusive', False):
-                return True
-        return False
-
-    def _can_claim(self, ticket):
-        model_id = ticket.model_hint or self.cfg.llm.model
-        if self._model_exclusive(model_id) and model_id in self.active_model_uses:
-            return False
-        return True
-
-    def dispatch_one(self, project):
-        if self.is_work_hours():
-            return None
-        tickets = self.db.list_tickets(project, status='ready', limit=10)
-        for t in tickets:
-            if not self._can_claim(t):
-                continue
-            # claim
-            self.db.update_ticket_status(t.id, project, 'running')
-            model_id = t.model_hint or self.cfg.llm.model
-            if self._model_exclusive(model_id):
-                self.active_model_uses[model_id] = t.id
-            return t
-        return None
-
-    def release(self, ticket, model_id):
-        if self._model_exclusive(model_id):
-            self.active_model_uses.pop(model_id, None)
 
 
 class ReminderDispatcher:

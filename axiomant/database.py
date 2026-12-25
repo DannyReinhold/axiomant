@@ -639,11 +639,6 @@ class Database:
             cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?", (ticket_id, project)).fetchone()
             if cur:
                 self._validate_ticket_transition(cur["status"], status)
-        # validate transition
-        cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?", (ticket_id, project)).fetchone()
-        if cur:
-            self._validate_ticket_transition(cur["status"], status)
-        
             db.execute('UPDATE tickets SET status=?, updated_at=?, blocked_reason=? WHERE id=? AND project=?',
                        (status, now, blocked_reason, ticket_id, project))
         return self.get_ticket(ticket_id, project)
