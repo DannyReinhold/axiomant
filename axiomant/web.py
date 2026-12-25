@@ -250,7 +250,7 @@ class Workspace:
         if due(mode, db, chat_id):
             try:
                 title = self.titles.generate(messages)
-            except Exception as exc:
+            except Exception:
                 logging.warning('Title generation failed for %s', chat_id, exc_info=True)
         return db.record_turn(chat_id, title, mode)
 

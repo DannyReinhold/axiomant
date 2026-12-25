@@ -152,7 +152,7 @@ def manage(ws, body):
         else:
             ws.chat(key)
             with ws.store.turn_lock(key):
-                chat = ws.chat(key)
+                ws.chat(key)
                 if op == 'delete':
                     ws.store.delete(key)
                     ws.errors.pop(key, None)

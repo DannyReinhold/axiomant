@@ -233,16 +233,24 @@ def test_automatic_title_cannot_overwrite_a_concurrent_rename(store):
 
 def test_only_one_automatic_title_wins_a_concurrent_update(store):
     chat = store.create(title='fallback')
+    barrier = threading.Barrier(2)
     results = []
+    errors = []
 
     def update(title):
-        results.append(store.db.record_turn(chat.id, title, '2'))
+        try:
+            barrier.wait(timeout=5)
+            results.append(store.db.record_turn(chat.id, title, '2'))
+        except Exception as exc:
+            errors.append(exc)
 
     threads = [threading.Thread(target=update, args=(name,)) for name in ('Erstes Thema', 'Zweites Thema')]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=10)
+    assert not errors
+    assert all(not thread.is_alive() for thread in threads)
     row = store.db.chat_row(chat.id)
     assert sum(results) == 1
     assert row['title'] in ('Erstes Thema', 'Zweites Thema')
