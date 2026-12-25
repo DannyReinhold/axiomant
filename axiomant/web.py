@@ -878,6 +878,18 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
         self.ticket_queue.stop(cancel_current=cancel_current)
         return {'ok': True}
 
+    
+    async def queue_config_get(self):
+        from .web_controls import queue_config
+        return queue_config(self)
+
+    async def queue_config_set(self, enabled, start_hour, end_hour, poll_interval):
+        self.cfg.queue.enabled=bool(enabled)
+        self.cfg.queue.start_hour=int(start_hour)
+        self.cfg.queue.end_hour=int(end_hour)
+        self.cfg.queue.poll_interval=float(poll_interval)
+        return {'ok': True}
+
     async def queue_status(self):
         return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
 
