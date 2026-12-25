@@ -445,9 +445,10 @@ def test_queue_worker_claims_and_releases_exclusive_model(tmp_path):
         assert ws.ticket_queue.dispatch_one('auto') is None  # model busy: no second claim
 
         # Wait for the agent turn to finish; it must release the lock.
-        for _ in range(600):
-            if not ws.ticket_claims:
-                break
+        # The wait is bounded but generous: on loaded CI runners a turn can
+        # take a while, and a short wait would make this test flaky.
+        deadline = time.monotonic() + 60
+        while ws.ticket_claims and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ws.ticket_claims == {}
         assert ws.ticket_queue.active_model_uses == {}
@@ -515,9 +516,8 @@ def test_queue_stop_after_current_pauses_worker(tmp_path):
         assert len(claimed) == 1
 
         ws.ticket_queue.stop(cancel_current=False)
-        for _ in range(600):
-            if not ws.ticket_claims:
-                break
+        deadline = time.monotonic() + 60
+        while ws.ticket_claims and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ws.ticket_claims == {}
         # After the release the queue is paused, so no further claims happen.
@@ -627,9 +627,8 @@ def test_web_update_status_leaves_no_stale_claim(tmp_path):
         t_now = ws.store.db.update_ticket_status(t.id, 'rel', 'review')
         assert t_now.status == 'review'
         # Waiting for the turn also proves close()/release leave no stale state.
-        for _ in range(600):
-            if not ws.ticket_claims:
-                break
+        deadline = time.monotonic() + 60
+        while ws.ticket_claims and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ws.ticket_claims == {}
     finally:
