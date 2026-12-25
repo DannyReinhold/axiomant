@@ -665,22 +665,29 @@ class Database:
                 (now, ticket.id, ticket.project)).rowcount
         return bool(changed)
 
-    def reclaim_stale_tickets(self, timeout_seconds: float) -> list[Ticket]:
+    def reclaim_stale_tickets(self, timeout_seconds: float,
+                              protected_ids: tuple[str, ...] = ()) -> list[Ticket]:
         """Crash recovery: move 'running' tickets whose updated_at is older
         than timeout_seconds back to 'ready'. Returns the recovered tickets.
 
         The check and the update run inside one BEGIN IMMEDIATE transaction,
-        so a reclaim can never race a live claim. timeout_seconds <= 0
-        disables the reclaim.
+        so a reclaim can never race a live claim. ``protected_ids`` names
+        claims that are live right now; their rows stay untouched even when
+        they look stale (touch_ticket only refreshes registered claims, so
+        protection makes live ownership independent of timestamps).
+        timeout_seconds <= 0 disables the reclaim.
         """
         if timeout_seconds <= 0:
             return []
         cutoff = (datetime.now(timezone.utc)
                   - timedelta(seconds=timeout_seconds)).isoformat(timespec="microseconds")
+        placeholders = ",".join("?" * len(protected_ids)) if protected_ids else ""
+        exclusion = f"AND id NOT IN ({placeholders})" if protected_ids else ""
         with self.transaction() as db:
             rows = db.execute(
-                "SELECT id, project FROM tickets WHERE status='running' AND updated_at < ?",
-                (cutoff,)).fetchall()
+                "SELECT id, project FROM tickets WHERE status='running' AND updated_at < ? "
+                + exclusion,
+                (cutoff, *protected_ids)).fetchall()
             for row in rows:
                 db.execute("UPDATE tickets SET status='ready', updated_at=?, blocked_reason=? "
                            "WHERE id=? AND project=? AND status='running'",
