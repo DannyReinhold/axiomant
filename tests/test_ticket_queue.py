@@ -726,6 +726,57 @@ def test_stale_running_ticket_is_reclaimed(tmp_path):
         ws.close()
 
 
+def test_database_reclaim_honors_protected_ids(tmp_path):
+    """protected_ids keep live rows even when their timestamps look stale."""
+    db = Database(tmp_path)
+    for name in ('a', 'b'):
+        t = db.create_ticket('p', name, '')
+        db.update_ticket_status(t.id, 'p', 'ready')
+        claimed = db.claim_next_ticket('p')
+        assert claimed is not None and claimed.status == 'running'
+    with db.transaction() as conn:
+        conn.execute("UPDATE tickets SET updated_at=? WHERE status='running'",
+                     ('2000-01-01T00:00:00+00:00',))
+    rows = db.read("SELECT id FROM tickets WHERE project='p' AND status='running'")
+    running = {row['id'] for row in rows}
+    assert len(running) == 2
+    # Protect exactly one of the two aged claims.
+    protected = next(iter(running))
+    other = (running - {protected}).pop()
+    recovered = db.reclaim_stale_tickets(1, (protected,))
+    assert [t.id for t in recovered] == [other]
+    assert db.get_ticket(protected, 'p').status == 'running'  # untouched
+
+
+def test_workspace_reclaim_never_touches_registered_claims(tmp_path):
+    """A running claim registered in the dispatcher survives a stale row."""
+    from axiomant.web import Workspace
+
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, None)
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('hb', str(proj_dir))
+        t = ws.store.db.create_ticket('hb', 'slow', 'd')
+        ws.store.db.update_ticket_status(t.id, 'hb', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        claimed = ws.ticket_queue.dispatch_one('hb')
+        assert claimed is not None and claimed.id == t.id
+        # Age the row beyond any timeout, then lower the timeout itself.
+        with ws.store.db.transaction() as conn:
+            conn.execute("UPDATE tickets SET updated_at=? WHERE id=?",
+                         ('2000-01-01T00:00:00+00:00', t.id))
+        ws.cfg.queue.claim_timeout = 0.2
+        assert ws.reclaim_stale_tickets() == []
+        assert ws.store.db.get_ticket(t.id, 'hb').status == 'running'
+        # Once the claim registration is gone, the same old row is reclaimed.
+        ws.ticket_queue.forget_claims([t.id])
+        assert [x.id for x in ws.reclaim_stale_tickets()] == [t.id]
+    finally:
+        ws.close()
+
+
 def test_live_claim_heartbeat_survives_reclaim(tmp_path):
     """A registered long-running claim is kept fresh, never reclaimed.
 
@@ -754,11 +805,15 @@ def test_live_claim_heartbeat_survives_reclaim(tmp_path):
         ws.ticket_queue.start(allow_outside_window=True)
         started = ws.queue_worker_tick()
         assert started and started[0]['id'] == t.id
-        # Mid-turn: the claim is registered and the row kept fresh.
+        # Mid-turn: the claim stays registered and the row is never sent back
+        # to 'ready'. The turn's normal finish ('review') can race the poll
+        # window (release updates the row before it pops the in-memory claim),
+        # so that state is legitimate; any reclaim would not be.
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and ws.ticket_claims:
-            assert ws.store.db.get_ticket(t.id, 'hb').status == 'running', \
-                'live claim was reclaimed mid-turn'
+            status = ws.store.db.get_ticket(t.id, 'hb').status
+            assert status != 'ready', \
+                f'live claim was reclaimed mid-turn: {status}'
             time.sleep(0.05)
         # After the turn finished the claim was released normally.
         assert not ws.ticket_claims

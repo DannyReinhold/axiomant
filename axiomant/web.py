@@ -877,7 +877,12 @@ class Workspace:
                 self.store.db.touch_ticket(ticket)
             except Exception:
                 logging.exception('could not refresh ticket claim %s', ticket.id)
-        recovered = self.store.db.reclaim_stale_tickets(timeout)
+        # Live claims registered in either map are never reclaimed, whatever
+        # their timestamps say: a long turn must survive any small
+        # claim_timeout, whether or not touch_ticket reached it in time.
+        live = {claimed.id for claimed in list(self.ticket_queue.claims.values())}
+        live.update(claimed.id for claimed in self.ticket_claims.values())
+        recovered = self.store.db.reclaim_stale_tickets(timeout, tuple(live))
         if recovered:
             self.ticket_queue.forget_claims([ticket.id for ticket in recovered])
             for ticket in recovered:
