@@ -23,10 +23,14 @@ class TicketQueueDispatcher:
     def is_queue_window(self):
         import datetime
         h = datetime.datetime.now().hour
-        # window 17:00-09:00 next day
-        if self.work_start <= h < self.work_end:
-            return False
-        return True
+        start=self.work_start
+        end=self.work_end
+        # window may wrap midnight
+        if start <= end:
+            in_work = start <= h < end
+        else:
+            in_work = h >= start or h < end
+        return not in_work
 
     def start(self):
         self.closed = False

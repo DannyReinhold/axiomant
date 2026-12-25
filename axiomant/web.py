@@ -168,8 +168,8 @@ class Workspace:
         self.allow_stdio = allow_stdio
         self.cfg = deepcopy(cfg)
         self.cfg.shell.confirm = True
+        self.store = ChatStore(cfg.chat_dir)
         from .dispatcher import TicketQueueDispatcher
-        self.dispatcher = ReminderDispatcher
         self.ticket_queue = TicketQueueDispatcher(self.store.db, self.cfg, work_hours=(self.cfg.queue.start_hour, self.cfg.queue.end_hour))
         self.dispatcher = ReminderDispatcher(cfg.reminders_dir, cfg.reminders.poll_interval, self.dispatch)
         if not self.cfg.llm.system_prompt.strip():
@@ -181,7 +181,6 @@ class Workspace:
         self.client = client
         self.titles = TitleGenerator(self)
         self.title_workers = set()
-        self.store = ChatStore(cfg.chat_dir)
         self.mcp = mcp
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()
@@ -189,7 +188,6 @@ class Workspace:
         self.closing = False
         self.draining_until = 0.0
         self.errors = {}
-
     def policies(self, key=''):
         values = self.store.db.web_policies(key)
         for kind in values:
@@ -665,6 +663,72 @@ class Workspace:
         raise HTTPException(400)
 
 
+    async def ticket_list(self, project):
+        from .web_controls import ticket_list
+        return ticket_list(self, project)
+
+    async def ticket_detail(self, ticket_id, project):
+        from .web_controls import ticket_detail
+        return ticket_detail(self, ticket_id, project)
+
+    async def queue_start(self):
+        self.ticket_queue.start()
+        return {'ok': True}
+
+    async def queue_stop(self, cancel_current=False):
+        self.ticket_queue.stop(cancel_current=cancel_current)
+        return {'ok': True}
+
+    async def frontend_ticket_view(self, project):
+        tickets=await self.ticket_list(project)
+        queue=await self.queue_status()
+        config=await self.queue_config_get()
+        return {'tickets': tickets, 'queue': queue, 'config': config}
+
+    async def queue_config_get(self):
+        from .web_controls import queue_config
+        return queue_config(self)
+
+    async def queue_config_set(self, enabled, start_hour, end_hour, poll_interval):
+        self.cfg.queue.enabled=bool(enabled)
+        self.cfg.queue.start_hour=int(start_hour)
+        self.cfg.queue.end_hour=int(end_hour)
+        self.cfg.queue.poll_interval=float(poll_interval)
+        # persist to config file
+        from .config_io import save_config
+        save_config(self.cfg)
+        return {'ok': True}
+
+    async def queue_worker_loop(self):
+        import asyncio
+        while True:
+            if self.cfg.queue.enabled and self.ticket_queue.is_running():
+                for proj in self.store.db.projects():
+                    self.ticket_queue.dispatch_one(proj)
+            await asyncio.sleep(self.cfg.queue.poll_interval)
+
+    async def queue_status(self):
+        return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
+
+    async def ticket_update_description(self, ticket_id, project, description):
+        self.store.db.update_ticket_description(ticket_id, project, description)
+        return {'ok': True}
+
+    async def ticket_update_status(self, ticket_id, project, status):
+        self.store.db.update_ticket_status(ticket_id, project, status)
+        return {'ok': True}
+
+    async def render_ticket_ui(self, project):
+        data=await self.frontend_ticket_view(project)
+        tickets_html='<div class="ticket-grid">'
+        for t in data['tickets']:
+            status_class='status-'+t['status']
+            tickets_html+=f"""<div class="ticket-card {status_class}" data-id="{t['id']}"><div class="ticket-header"><span class="badge">{t['status']}</span><span class="priority">P{t['priority']}</span></div><div class="ticket-title">{t['title']}</div><div class="ticket-actions"><button class="btn btn-ready" onclick="updateStatus('{t['id']}', 'ready')">Ready</button><button class="btn btn-done" onclick="updateStatus('{t['id']}', 'done')">Done</button></div></div>"""
+        tickets_html+='</div>'
+        queue_html=f"""<div class="queue-panel"><h3>Queue</h3><div class="queue-status">Running: {'Yes' if data['queue']['running'] else 'No'} | Current: {data['queue']['current'] or '-'}</div><div class="queue-controls"><button class="btn btn-start" onclick="queueStart()">Start</button><button class="btn btn-stop" onclick="queueStop(false)">Stop</button><button class="btn btn-stop-cancel" onclick="queueStop(true)">Stop & Cancel</button></div></div>"""
+        config_html=f"""<div class="queue-config"><h3>Schedule</h3><div>Window: {data['config']['start_hour']}:00 - {data['config']['end_hour']}:00</div><div>Poll: {data['config']['poll_interval']}s</div></div>"""
+        return {'html': tickets_html+queue_html+config_html, 'css': '/* responsive styles */ .ticket-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem}.ticket-card{border:1px solid #ddd;border-radius:8px;padding:1rem}.badge{background:#eee;padding:0.2rem 0.5rem;border-radius:4px;font-size:0.8rem}.btn{margin:0.2rem;padding:0.4rem 0.8rem;border:none;border-radius:4px;cursor:pointer}@media(max-width:600px){.ticket-grid{grid-template-columns:1fr}}'}
+
 def create_app(workspace, token):
     if len(token) < 32 or not token.isascii() or not token.isprintable() or ' ' in token:
         raise ValueError("Set AXIOMANT_WEB_TOKEN to a random token of at least 32 ASCII characters")
@@ -815,10 +879,18 @@ def create_app(workspace, token):
         # Browser reconnects don't affect the lifetime of this server task.
         if workspace.cfg.reminders.enabled:
             workspace.dispatcher.start()
+        # start queue worker if enabled
+        queue_task=None
+        if workspace.cfg.queue.enabled:
+            queue_task=asyncio.create_task(workspace.queue_worker_loop())
         cleanup = asyncio.create_task(cleanup_uploads())
         try:
             yield
         finally:
+            if queue_task:
+                queue_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await queue_task
             cleanup.cancel()
             with suppress(asyncio.CancelledError):
                 await cleanup
@@ -832,70 +904,6 @@ def create_app(workspace, token):
                              Route("/upload", upload, methods=["POST"]),
                              Route("/files/{name}", generated), Route("/", asset),
                              Route("/vendor/{file:path}", asset), Route("/{file}", asset)])
-
-
-    async def ticket_list(self, project):
-        from .web_controls import ticket_list
-        return ticket_list(self, project)
-
-    async def ticket_detail(self, ticket_id, project):
-        from .web_controls import ticket_detail
-        return ticket_detail(self, ticket_id, project)
-
-    async def queue_start(self):
-        self.ticket_queue.start()
-        return {'ok': True}
-
-    async def queue_stop(self, cancel_current=False):
-        self.ticket_queue.stop(cancel_current=cancel_current)
-        return {'ok': True}
-
-    async def frontend_ticket_view(self, project):
-        tickets=await self.ticket_list(project)
-        queue=await self.queue_status()
-        config=await self.queue_config_get()
-        return {'tickets': tickets, 'queue': queue, 'config': config}
-
-    async def queue_config_get(self):
-        from .web_controls import queue_config
-        return queue_config(self)
-
-    async def queue_config_set(self, enabled, start_hour, end_hour, poll_interval):
-        self.cfg.queue.enabled=bool(enabled)
-        self.cfg.queue.start_hour=int(start_hour)
-        self.cfg.queue.end_hour=int(end_hour)
-        self.cfg.queue.poll_interval=float(poll_interval)
-        return {'ok': True}
-
-    async def queue_worker_loop(self):
-        import asyncio
-        while True:
-            if self.cfg.queue.enabled and self.ticket_queue.is_running():
-                for proj in self.store.db.projects():
-                    self.ticket_queue.dispatch_one(proj)
-            await asyncio.sleep(self.cfg.queue.poll_interval)
-
-    async def queue_status(self):
-        return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
-
-    async def ticket_update_description(self, ticket_id, project, description):
-        self.store.db.update_ticket_description(ticket_id, project, description)
-        return {'ok': True}
-
-    async def ticket_update_status(self, ticket_id, project, status):
-        self.store.db.update_ticket_status(ticket_id, project, status)
-        return {'ok': True}
-
-    async def render_ticket_ui(self, project):
-        data=await self.frontend_ticket_view(project)
-        tickets_html='<div class="ticket-grid">'
-        for t in data['tickets']:
-            status_class='status-'+t['status']
-            tickets_html+=f"""<div class="ticket-card {status_class}" data-id="{t['id']}"><div class="ticket-header"><span class="badge">{t['status']}</span><span class="priority">P{t['priority']}</span></div><div class="ticket-title">{t['title']}</div><div class="ticket-actions"><button class="btn btn-ready" onclick="updateStatus('{t['id']}', 'ready')">Ready</button><button class="btn btn-done" onclick="updateStatus('{t['id']}', 'done')">Done</button></div></div>"""
-        tickets_html+='</div>'
-        queue_html=f"""<div class="queue-panel"><h3>Queue</h3><div class="queue-status">Running: {'Yes' if data['queue']['running'] else 'No'} | Current: {data['queue']['current'] or '-'}</div><div class="queue-controls"><button class="btn btn-start" onclick="queueStart()">Start</button><button class="btn btn-stop" onclick="queueStop(false)">Stop</button><button class="btn btn-stop-cancel" onclick="queueStop(true)">Stop & Cancel</button></div></div>"""
-        config_html=f"""<div class="queue-config"><h3>Schedule</h3><div>Window: {data['config']['start_hour']}:00 - {data['config']['end_hour']}:00</div><div>Poll: {data['config']['poll_interval']}s</div></div>"""
-        return {'html': tickets_html+queue_html+config_html, 'css': '/* responsive styles */ .ticket-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1rem}.ticket-card{border:1px solid #ddd;border-radius:8px;padding:1rem}.badge{background:#eee;padding:0.2rem 0.5rem;border-radius:4px;font-size:0.8rem}.btn{margin:0.2rem;padding:0.4rem 0.8rem;border:none;border-radius:4px;cursor:pointer}@media(max-width:600px){.ticket-grid{grid-template-columns:1fr}}'}
 
 
 
