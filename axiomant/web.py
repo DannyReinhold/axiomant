@@ -35,7 +35,7 @@ from .mcp_manager import MCPManager
 from .screenshot_tool import content_to_text
 from .storage import ChatStore
 from .titles import TitleGenerator
-from .project_auto import best_project_for_text, due
+from .project_auto import best_project_for_text, due, suggest_new_project_name
 
 STATIC = Path(__file__).with_name("static")
 
@@ -273,13 +273,18 @@ class Workspace:
         mode = self.cfg.project_auto.mode
         auto_thr = self.cfg.project_auto.confidence_auto
         suggest_thr = self.cfg.project_auto.confidence_suggest
+        # Detect new project suggestion
+        is_new = reason == 'new'
+        if is_new:
+            # For new project, bypass score thresholds
+            return {'project': name, 'confidence': 0.0, 'reason': reason, 'auto': False, 'new': True}
         if mode == 'auto' and score >= auto_thr:
             # auto assign
             chat.project = name
             self.store.save(chat)
-            return {'project': name, 'confidence': score, 'reason': reason, 'auto': True}
+            return {'project': name, 'confidence': score, 'reason': reason, 'auto': True, 'new': False}
         if mode in ('suggest','auto') and score >= suggest_thr:
-            return {'project': name, 'confidence': score, 'reason': reason, 'auto': False}
+            return {'project': name, 'confidence': score, 'reason': reason, 'auto': False, 'new': False}
         return None
 
     def preview(self, body):
