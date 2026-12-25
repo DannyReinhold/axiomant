@@ -1,5 +1,8 @@
 # Unreleased
 
+- Project tickets with priorities, statuses, blockers and a time-windowed
+  processing queue that works through them automatically; full Tickets & queue
+  panel in the web UI.
 - Chat titles can name the topic instead of quoting the first message. Settings
   choose the title model and whether they change after the first message or
   every few messages. Manual renames stay.
