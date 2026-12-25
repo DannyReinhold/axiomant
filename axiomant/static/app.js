@@ -161,6 +161,24 @@ function setProject(name) {
   if (catalog) showModels();
   sidebar();
 }
+
+function showProjectSuggestion(sug){
+  const bar = element('div','', 'project-suggest');
+  const isNew = sug.new;
+  bar.textContent = `${isNew ? 'Neues Projekt vorschlagen' : 'Project vorschlagen'}: ${sug.project} • ${Math.round(sug.confidence*100)}%`;
+  const accept = button(isNew ? 'Projekt erstellen & zuordnen' : 'Zuordnen', ()=>{
+    if (isNew) {
+      // Create project then assign
+      post({op:'create_project_and_assign', id:id, project:sug.project});
+    } else {
+      post({op:'project_assign', id:id, project:sug.project});
+    }
+  });
+  const ignore = button('Ignorieren', ()=>{ bar.remove(); });
+  bar.append(accept, ignore);
+  $('welcome').prepend(bar);
+  setTimeout(()=>bar.remove(), 60000);
+}
 function showTitle() {
   const chat = chats.find(c => c.id === id);
   $('title').textContent = chat?.title || (id ? 'Loading…' : 'New chat');
@@ -541,6 +559,18 @@ function render(data) {
   }
   $('project').value = project;
   $('project').title = projects[project] || 'Default working directory';
+  // Project auto suggestion handling
+  if (data.projectSuggestion && data.projectSuggestion.project) {
+    const sug = data.projectSuggestion;
+    if (sug.auto) {
+      // auto assigned, just update UI
+      project = sug.project;
+      $('project').value = project;
+    } else {
+      // show toast suggestion
+      showProjectSuggestion(sug);
+    }
+  }
 
   defaultVision = data.vision;
   if (data.models || defaultModel !== data.model || chatModel !== data.chatModel || picker.disabled) {

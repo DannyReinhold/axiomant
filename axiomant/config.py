@@ -135,6 +135,20 @@ class TitlesConfig:
 
 
 @dataclass
+class ProjectAutoConfig:
+    """Automatic project assignment for chats.
+
+    mode is "never", "suggest" or "auto". auto assigns with high confidence,
+    suggest shows a proposal. create_new allows creation of new projects.
+    """
+    enabled: bool = True
+    mode: str = "suggest"
+    create_new: bool = True
+    confidence_auto: float = 0.90
+    confidence_suggest: float = 0.60
+
+
+@dataclass
 class RemindersConfig:
     """Self-scheduled reminders: the model can ask Axiomant to wake itself
     up at a given time and run an instruction as a chat turn. Reminders only
@@ -177,6 +191,7 @@ class AppConfig:
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
     reminders: RemindersConfig = field(default_factory=RemindersConfig)
     titles: TitlesConfig = field(default_factory=TitlesConfig)
+    project_auto: ProjectAutoConfig = field(default_factory=ProjectAutoConfig)
     store_thinking: bool = True
     chat_dir: Path = field(default_factory=lambda: config_dir() / "chats")
     reminders_dir: Path = field(default_factory=lambda: config_dir() / "reminders")
@@ -435,6 +450,18 @@ def load_config(args: Any = None) -> AppConfig:
         raise ValueError("Remove titles.model when titles are off")
     titles = TitlesConfig(model=titles_model, mode=titles_mode)
 
+    # --- project auto -------------------------------------------------------------
+    pa_d = data.get("project_auto") or {}
+    project_auto = ProjectAutoConfig(
+        enabled=bool(pa_d.get("enabled", True)),
+        mode=str(pa_d.get("mode", "suggest")).strip().lower(),
+        create_new=bool(pa_d.get("create_new", True)),
+        confidence_auto=float(pa_d.get("confidence_auto", 0.90)),
+        confidence_suggest=float(pa_d.get("confidence_suggest", 0.60)),
+    )
+    if project_auto.mode not in ("never", "suggest", "auto"):
+        raise ValueError("project_auto.mode must be never, suggest or auto")
+
     # --- reminders ------------------------------------------------------------------
     rem_d = data.get("reminders") or {}
     reminders = RemindersConfig(
@@ -518,6 +545,7 @@ def load_config(args: Any = None) -> AppConfig:
         servers = []
 
     return AppConfig(
+        project_auto=project_auto,
         llm=llm,
         catalog=catalog,
         selected=selected,
