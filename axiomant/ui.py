@@ -937,6 +937,18 @@ class InteractiveApp(ConfigUI):
             self.console.print(f"[red]{exc}[/]")
 
     # -- slash commands -----------------------------------------------------------
+    def _handle_tickets(self, args):
+        project = self.chat.project or ''
+        if not project:
+            self.console.print('[red]No project selected[/red]')
+            return
+        tickets = self.store.db.list_tickets(project)
+        if not tickets:
+            self.console.print('No tickets')
+            return
+        for t in tickets:
+            self.console.print(f"{t.id[:8]} [{t.status}] p{t.priority} {t.title}")
+
     def _handle_command(self, line: str) -> bool:
         """Dispatch through a registry; handlers return True only to quit."""
         parts = line.split(maxsplit=1)
