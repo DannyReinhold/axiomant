@@ -170,6 +170,12 @@ def ticket_list(ws, project):
     tickets=db.list_tickets(project)
     return [{'id':t.id,'status':t.status,'priority':t.priority,'title':t.title} for t in tickets]
 
+
+def queue_config(ws):
+    cfg=ws.cfg.queue
+    return {'enabled': cfg.enabled, 'start_hour': cfg.start_hour, 'end_hour': cfg.end_hour, 'poll_interval': cfg.poll_interval}
+
+
 def ticket_detail(ws, ticket_id, project):
     t=ws.store.db.get_ticket(ticket_id, project)
     if not t:
