@@ -71,5 +71,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
-      - run: python -m pip install -e '.[dev]' 'mcp==2.0.0' 'openai==1.40.0'
+      # openai 1.40 passes proxies= to httpx, which httpx>=0.28 removed;
+      # the floor job must pin the legacy httpx explicitly (locally verified
+      # with the same versions: full suite green).
+      - run: python -m pip install -e '.[dev]' 'mcp==2.0.0' 'openai==1.40.0' 'httpx<0.28'
       - run: python -m pytest -q
