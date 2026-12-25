@@ -860,3 +860,16 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
             workspace.close()
         (workspace.client if workspace else client).close()
     return 0
+
+    async def ticket_list(self, project):
+        from .web_controls import ticket_list
+        return ticket_list(self, project)
+
+    async def ticket_detail(self, ticket_id, project):
+        from .web_controls import ticket_detail
+        return ticket_detail(self, ticket_id, project)
+
+    async def ticket_update_status(self, ticket_id, project, status):
+        self.store.db.update_ticket_status(ticket_id, project, status)
+        return {'ok': True}
+
