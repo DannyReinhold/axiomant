@@ -182,3 +182,8 @@ def ticket_detail(ws, ticket_id, project):
         return None
     return {'id':t.id,'status':t.status,'title':t.title,'description':t.description,'priority':t.priority}
 
+
+def ticket_update_status(ws, ticket_id, project, status):
+    ws.store.db.update_ticket_status(ticket_id, project, status)
+    return {'ok': True}
+
