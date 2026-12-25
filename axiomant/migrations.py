@@ -67,6 +67,14 @@ def chat_titles(db):
 
 
 
+def ensure_project_ignores(db):
+    """`Safety net for databases that already reached version 5 before
+    project_ignores joined the chain (the step was inserted mid-chain without
+    a version bump, so existing databases skipped it and chat saves crashed
+    with 'table chats has no column named project_ignored'). Idempotent."""`
+    if 'project_ignored' not in {r[1] for r in db.execute('PRAGMA table_info(chats)')}:
+        db.execute("ALTER TABLE chats ADD COLUMN project_ignored TEXT NOT NULL DEFAULT ''")
+
 def tickets(db):
     db.execute('''
 CREATE TABLE IF NOT EXISTS tickets (
@@ -94,7 +102,7 @@ def profiles(db):
                profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
 
 
-STEPS = {'workspace': (initial, projects, chat_titles, project_ignores, tickets), 'references': (profiles,)}
+STEPS = {'workspace': (initial, projects, chat_titles, project_ignores, tickets, ensure_project_ignores), 'references': (profiles,)}
 
 
 def paths(cfg):
