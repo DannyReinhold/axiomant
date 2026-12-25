@@ -26,9 +26,10 @@ function icon(name) {
 }
 $('plus').append(icon('plus'));
 $('menu').replaceChildren(icon('menu'));
+$('edit').append(icon('shield'));
 picker.append(icon('down'));
 const addMenu = $('addMenu'), modelsMenu = $('modelsMenu');
-for (const menu of [addMenu, modelsMenu]) {
+for (const menu of [addMenu, modelsMenu, $('chatMenu'), $('confirmBox')]) {
   menu.onclick = e => {
     if (e.target !== menu) return;
     const rect = menu.getBoundingClientRect();
@@ -62,7 +63,7 @@ document.addEventListener('keydown', e => {
   if (target) { e.preventDefault(); target.click(); }
 });
 
-// Browser preferences contain only catalog IDs, never prompts or credentials.
+// Browser preferences contain only catalog IDs and collapsed project names, never prompts or credentials.
 function modelIds(key) {
   try {
     const ids = JSON.parse(localStorage.getItem('axiomant.' + key));

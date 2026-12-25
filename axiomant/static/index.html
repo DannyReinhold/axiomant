@@ -33,14 +33,9 @@
   <button id="shade" aria-label="Close chats"></button>
   <aside>
     <div class="brand"><b>Λ</b>Axiomant</div>
-    <button id="new" class="accent">＋ &nbsp; New chat</button>
-    <select id="project" aria-label="Current project"></select>
+    <button id="new" class="accent">+ &nbsp; New chat</button>
     <input type="search" placeholder="Find a chat" aria-label="Find a chat" id="search">
-    <div id="scope" aria-label="Chat list filter" role="group">
-      <button id="allChats" aria-pressed="true">All projects</button>
-      <button id="projectChats" aria-pressed="false">Current only</button>
-    </div>
-    <nav id="chats"></nav>
+    <nav id="chats" aria-label="Chats"></nav>
     <div id="actions">
       <button id="reminders">Reminders</button><button id="projects">Projects</button>
       <button id="mcp">MCP servers</button><button id="commands">Commands</button>
@@ -55,6 +50,17 @@
     <button id="references">Reference library</button>
     <button id="presets">Media presets</button>
     <button id="slash">Commands</button>
+  </dialog>
+  <dialog id="chatMenu" class="compact" aria-label="Chat actions">
+    <button id="renameChat">Rename</button>
+    <button id="deleteChat" class="danger">Delete…</button>
+    <small id="chatMenuNote" hidden>Available when the current answer is finished.</small>
+  </dialog>
+  <dialog id="confirmBox" class="compact" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <h2 id="confirmTitle">Delete chat?</h2>
+    <p id="confirmText"></p>
+    <div id="confirmError" role="alert"></div>
+    <div id="confirmButtons"><button id="confirmCancel" autofocus>Cancel</button><button id="confirmDelete" class="danger">Delete</button></div>
   </dialog>
   <dialog id="modelsMenu" class="compact" aria-labelledby="modelsTitle">
     <div class="bar"><h2 id="modelsTitle">Choose a model</h2><button id="closeModels" aria-label="Close">×</button></div>
@@ -73,9 +79,9 @@
     <small>AI-generated voice. Speech is sent to OpenAI only after you speak, not saved as audio. The text stays in this chat. Tools are off here.</small>
   </dialog>
   <main>
-    <header><button id="menu" aria-label="Show chats">☰</button><strong id="title">New chat</strong><button id="model" aria-haspopup="dialog" aria-keyshortcuts="Alt+M" disabled><span id="modelName">Model</span></button><button id="edit" aria-label="Manage chat" hidden>...</button></header>
+    <header><button id="menu" aria-label="Show chats">☰</button><button id="title" title="Rename chat" disabled>New chat</button><button id="model" aria-haspopup="dialog" aria-keyshortcuts="Alt+M" disabled><span id="modelName">Model</span></button><button id="edit" aria-label="Permissions" title="Permissions" aria-haspopup="dialog" hidden></button></header>
     <section id="scroll">
-      <div id="welcome"><b>Λ</b><h1>What are we working on?</h1><p>Start a conversation or pick up a recent chat.</p></div>
+      <div id="welcome"><b>Λ</b><h1>What are we working on?</h1><p>Start a conversation or pick up a recent chat.</p><label id="projectPick">Project <select id="project"></select></label></div>
       <div id="messages"></div>
     </section>
     <footer>

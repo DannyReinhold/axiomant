@@ -2,7 +2,9 @@
 const $ = id => document.getElementById(id);
 const drafts = new Map();
 let project = '', projects = {}, folding = {};
-const draftKey = () => id || 'new:' + project;
+// An unsent new chat keeps its draft when its project changes.
+const draftKey = () => id || 'new';
+const NEW_PROJECT = '+';  // Not a valid project name.
 let token = '', id = '', version = '', chats = [], timer, generation = 0, posting = false;
 
 // Browser-level failures ("Failed to fetch") and proxy error pages are not useful to people.
@@ -48,35 +50,221 @@ function element(tag, text, cls = '') {
   return node;
 }
 
-let currentOnly = false, alerts = [];
+let alerts = [];
+// Rebuilding the list would drop an open rename field or a half-finished click.
+let renaming = null, pressing = false, staleList = false;
+const CHATS_PER_GROUP = 8;
+const fullGroups = new Set();
+function chatRow(c, showProject) {
+  const row = element('div', '', 'chat-row' + (c.id === id ? ' selected' : ''));
+  const open = button('', () => select(c.id));
+  open.dataset.key = 'chat:' + c.id;
+  open.title = c.title;
+  if (c.id === id) open.setAttribute('aria-current', 'true');
+  const label = [c.running, showProject && (c.project || 'No project')].filter(Boolean).join(' · ');
+  if (label) open.append(element('span', label));
+  open.append(c.title);
+  const more = button('⋯', () => openChatMenu(c.id, more), 'more');
+  more.dataset.key = 'more:' + c.id;
+  more.setAttribute('aria-label', `Actions for ${c.title}`);
+  more.setAttribute('aria-haspopup', 'dialog');
+  row.append(open, more);
+  return row;
+}
 function sidebar() {
   const filter = $('search').value.trim().toLowerCase();
-  const unread = chats.filter(c => c.unread).length;
-  $('allChats').textContent = unread ? `All projects (${unread})` : 'All projects';
-  $('allChats').setAttribute('aria-pressed', !currentOnly);
-  $('projectChats').setAttribute('aria-pressed', currentOnly);
-  $('menu').textContent = unread ? `☰ ${unread}` : '☰';
-  document.title = (alerts.length ? `🔔 ${alerts.length} · ` : '') + (unread ? `(${unread}) ` : '') + 'Axiomant';
-  const visible = chats.filter(c => (!currentOnly || c.project === project) &&
-    `${c.project || 'No project'} ${c.title}`.toLowerCase().includes(filter));
-  const list = $('chats');
-  list.replaceChildren();
-  for (const pending of [true, false]) {
-    const group = visible.filter(c => !!c.unread === pending);
-    if (!group.length) continue;
-    list.append(element('small', pending ? `UNREAD · ${group.length}` : 'RECENT CHATS'));
-    for (const c of group) {
-      const row = button('', () => select(c.id), c.id === id ? 'selected' : '');
-      row.classList.toggle('unread', pending);
-      row.title = c.title;
-      const label = c.project || 'No project';
-      row.append(element('span', c.running ? `${c.running} · ${label}` : label), document.createTextNode(c.title));
-      list.append(row);
+  const unread = chats.filter(c => c.unread);
+  $('menu').setAttribute('aria-label', unread.length ? `Show chats, ${unread.length} unread` : 'Show chats');
+  $('menu').dataset.unread = unread.length || '';
+  document.title = (alerts.length ? `🔔 ${alerts.length} · ` : '') + (unread.length ? `(${unread.length}) ` : '') + 'Axiomant';
+  if (renaming || pressing) { staleList = true; return; }
+  staleList = false;
+  const matches = c => `${c.project || 'No project'} ${c.title}`.toLowerCase().includes(filter);
+  const list = $('chats'), next = [];
+  const waiting = unread.filter(matches);
+  if (waiting.length) {
+    next.push(element('small', `UNREAD · ${waiting.length}`));
+    for (const c of waiting) {
+      const row = chatRow(c, true);
+      row.classList.add('unread');
+      next.push(row);
     }
   }
+  const heading = element('div', '', 'list-head');
+  const add = button('+', () => $('projects').click());
+  add.dataset.key = 'new-project';
+  add.title = 'New project';
+  add.setAttribute('aria-label', 'New project');
+  heading.append(element('small', 'PROJECTS'), add);
+  next.push(heading);
+  // Chats arrive newest first, so groups follow recent activity. Empty projects come last.
+  const groups = new Map();
+  for (const name of [...chats.map(c => c.project), '', ...Object.keys(projects)]) groups.set(name, []);
+  for (const c of chats) if (!c.unread && matches(c)) groups.get(c.project).push(c);
+  const collapsed = modelIds('collapsed');
+  for (const [name, members] of groups) {
+    const label = name || 'No project';
+    if (filter && !members.length && !label.toLowerCase().includes(filter)) continue;
+    const open = !!filter || !collapsed.includes(name);
+    const head = element('div', '', 'group' + (name === project ? ' current' : ''));
+    const toggle = button(label, () => {
+      const closed = modelIds('collapsed');
+      saveIds('collapsed', closed.includes(name) ? closed.filter(n => n !== name) : [...closed, name]);
+      sidebar();
+    });
+    toggle.dataset.key = 'group:' + name;
+    toggle.title = projects[name] || 'Default working directory';
+    toggle.disabled = !!filter;
+    toggle.setAttribute('aria-expanded', open);
+    const create = button('+', () => newChat(name), 'more');
+    create.dataset.key = 'new:' + name;
+    create.title = `New chat in ${label}`;
+    create.setAttribute('aria-label', create.title);
+    head.append(toggle, create);
+    next.push(head);
+    if (!open) continue;
+    const all = filter || fullGroups.has(name) || members.length <= CHATS_PER_GROUP + 1;
+    const shown = all ? members : members.filter((c, i) => i < CHATS_PER_GROUP || c.id === id);
+    next.push(...shown.map(c => chatRow(c, false)));
+    if (shown.length < members.length) {
+      const rest = button(`Show ${members.length - shown.length} more`, () => { fullGroups.add(name); sidebar(); }, 'show-more');
+      rest.dataset.key = 'rest:' + name;
+      next.push(rest);
+    }
+  }
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : '';
+  list.replaceChildren(...next);
+  if (focused) listButton(focused)?.focus({preventScroll:true});
 }
-$('allChats').onclick = () => { currentOnly = false; sidebar(); };
-$('projectChats').onclick = () => { currentOnly = true; sidebar(); };
+const listButton = key => [...$('chats').querySelectorAll('button')].find(b => b.dataset.key === key);
+$('chats').addEventListener('pointerdown', () => { pressing = true; });
+$('chats').addEventListener('click', () => { pressing = false; }, true);
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => {
+  // The click event follows pointerup.
+  if (pressing) setTimeout(() => { pressing = false; if (staleList) sidebar(); }, 50);
+});
+
+function newChat(scope = project) {
+  if (posting) return;
+  if (id) select('', scope);
+  else {
+    // Already in an empty chat: keep its text, files and model choice.
+    setProject(scope);
+    document.body.classList.remove('drawer');
+  }
+  if (matchMedia('(pointer:fine)').matches) $('prompt').focus();
+}
+function setProject(name) {
+  project = name;
+  $('project').value = name;
+  $('project').title = projects[name] || 'Default working directory';
+  if (catalog) showModels();
+  sidebar();
+}
+function showTitle() {
+  const chat = chats.find(c => c.id === id);
+  $('title').textContent = chat?.title || (id ? 'Loading…' : 'New chat');
+  $('title').disabled = !chat || !!chat.running;
+}
+
+// Enter or leaving the field saves, Escape restores the old title.
+function renameInline(chat, host) {
+  renaming?.();
+  const box = input('text', 'Chat title', chat.title);
+  box.maxLength = 200;
+  box.className = 'rename';
+  box.setAttribute('aria-label', 'Chat title');
+  let saving = false;
+  const end = () => {
+    if (renaming !== end) return;
+    renaming = null;
+    const refocus = document.activeElement === box;
+    host.hidden = false;
+    box.remove();
+    if (refocus) host.focus();
+    if (staleList) sidebar();
+  };
+  const save = async () => {
+    const title = box.value.trim();
+    if (saving || renaming !== end) return;
+    if (!title || title === chat.title) return end();
+    saving = box.readOnly = true;
+    try {
+      await api('', {op:'rename', id:chat.id, value:title});
+      const latest = chats.find(c => c.id === chat.id);
+      if (latest) latest.title = title;
+      staleList = true;
+      end();
+      showTitle();
+      if (!posting) refresh();
+    } catch (err) {
+      saving = box.readOnly = false;
+      if (renaming === end && document.activeElement === box) {
+        box.setCustomValidity(err.message);
+        box.reportValidity();
+      } else { end(); showError(err.message); }
+    }
+  };
+  box.oninput = () => box.setCustomValidity('');
+  box.onkeydown = e => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') { e.preventDefault(); save(); }
+    if (e.key === 'Escape') { e.preventDefault(); end(); }
+  };
+  box.onblur = save;
+  renaming = end;
+  host.hidden = true;
+  host.after(box);
+  box.focus();
+  box.select();
+}
+$('title').onclick = () => {
+  const chat = chats.find(c => c.id === id);
+  if (chat) renameInline(chat, $('title'));
+};
+
+function openChatMenu(key, anchor) {
+  const chat = chats.find(c => c.id === key), menu = $('chatMenu');
+  if (!chat || posting) return;
+  $('renameChat').disabled = $('deleteChat').disabled = !!chat.running;
+  $('chatMenuNote').hidden = !chat.running;
+  $('renameChat').onclick = () => {
+    menu.close();
+    const host = listButton('chat:' + key);
+    if (host) renameInline(chat, host);
+  };
+  $('deleteChat').onclick = () => {
+    menu.close();
+    confirmDelete(chat.title, () => deleteChat(key));
+  };
+  menu.showModal();
+  const at = anchor.getBoundingClientRect();
+  menu.style.left = Math.min(at.left, innerWidth - menu.offsetWidth - 8) + 'px';
+  menu.style.top = Math.max(8, Math.min(at.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px';
+}
+// Stays open with the reason if deletion fails. Resolves once it is closed.
+function confirmDelete(title, action) {
+  const box = $('confirmBox');
+  $('confirmText').textContent = `“${title}” will be permanently deleted.`;
+  $('confirmError').textContent = '';
+  $('confirmDelete').disabled = false;
+  $('confirmCancel').onclick = () => box.close();
+  $('confirmDelete').onclick = async () => {
+    $('confirmDelete').disabled = true;
+    try { await action(); box.close(); }
+    catch (err) { $('confirmError').textContent = err.message; $('confirmDelete').disabled = false; }
+  };
+  box.showModal();
+  return new Promise(resolve => box.addEventListener('close', resolve, {once:true}));
+}
+async function deleteChat(key) {
+  const scope = chats.find(c => c.id === key)?.project;
+  await api('', {op:'delete', id:key});
+  chats = chats.filter(c => c.id !== key);
+  if (key === id) select('', scope);
+  else { sidebar(); if (!posting) refresh(); }
+  drafts.delete(key);
+}
 
 function showAlerts(next) {
   if (JSON.stringify(next) === JSON.stringify(alerts)) return;
@@ -220,6 +408,7 @@ function showModels() {
 
 function select(next, scope = project) {
   if (posting) return;
+  renaming?.();
   drafts.set(draftKey(), $('prompt').value);
   project = chats.find(c => c.id === next)?.project ?? scope;
   $('project').value = project;
@@ -240,6 +429,7 @@ function select(next, scope = project) {
   $('roundLimit').hidden = $('review').hidden = $('activity').hidden = $('send').disabled = true;
   $('messages').replaceChildren();
   $('title').textContent = id ? 'Loading…' : 'New chat';
+  $('title').disabled = true;
   version = '';
   sidebar();
   refresh();
@@ -338,13 +528,15 @@ function renderMarkdown(root, nodes) {
 }
 
 function render(data) {
+  const projectsChanged = JSON.stringify(projects) !== JSON.stringify(data.projects);
   projects = data.projects;
   const refold = folding.tool !== data.foldTools || folding.thinking !== data.foldThinking;
   folding = {tool: data.foldTools, thinking: data.foldThinking};
   const current = data.chats.find(c => c.id === id);
   if (current) project = current.project;
   if ($('project').dataset.key !== JSON.stringify(projects)) {
-    $('project').replaceChildren(new Option('No project', ''), ...Object.keys(projects).map(k => new Option(k, k)));
+    $('project').replaceChildren(new Option('No project', ''), ...Object.keys(projects).map(k => new Option(k, k)),
+      new Option('+ New project…', NEW_PROJECT));
     $('project').dataset.key = JSON.stringify(projects);
   }
   $('project').value = project;
@@ -357,10 +549,10 @@ function render(data) {
     chatModel = data.chatModel;
     showModels();
   }
-  if (data.chats && (JSON.stringify(chats) !== JSON.stringify(data.chats) || !version)) {
+  if (data.chats && (projectsChanged || JSON.stringify(chats) !== JSON.stringify(data.chats) || !version)) {
     chats = data.chats;
     sidebar();
-    $('title').textContent = chats.find(c => c.id === id)?.title || 'New chat';
+    showTitle();
   }
   activeTurn = data.turn || null;
   stopping = !!data.stopping;
@@ -640,7 +832,7 @@ composerEditor.on('keydown', (editor, e) => {
     $('compose').requestSubmit();
   }
 });
-$('new').onclick = () => select('');
+$('new').onclick = () => newChat();
 $('search').oninput = sidebar;
 $('menu').onclick = () => document.body.classList.add('drawer');
 $('shade').onclick = () => document.body.classList.remove('drawer');
@@ -758,43 +950,38 @@ function approvalSettings(info, chatId) {
   }
   fields.append(element('small','Test screenshots: only images directly in ~/axiomant/test-screenshots. Applies to interactive web chats. Pending requests still need an answer.'));
 }
-$('edit').onclick = () => openPanel('Manage chat', info => {
-  approvalSettings(info, id);
-  const key = id, chat = chats.find(c => c.id === key);
-  const title = input('text', 'Chat title', chat.title);
-  title.maxLength = 200;
-  form('Rename', () => manage({op:'rename', id:key, value:title.value}, () => panel.close()), field('Title', title));
-  fields.append(button('Delete chat', () => {
-    if (!confirm(`Permanently delete “${chat.title}”?`)) return;
-    manage({op:'delete', id:key}, () => { panel.close(); select(''); drafts.delete(key); });
-  }, 'danger'));
-});
-function switchProject(name) {
-  select(chats.find(c => c.project === name)?.id || '', name);
-}
-$('project').onchange = e => switchProject(e.target.value);
+$('edit').onclick = () => $('shield').click();
+$('project').onchange = e => {
+  if (e.target.value !== NEW_PROJECT) return setProject(e.target.value);
+  e.target.value = project;
+  $('projects').click();
+};
 $('projects').onclick = () => openPanel('Projects', info => {
   const name = input('text', 'e.g. website'), path = input('text', '/srv/website');
-  const mode = choose([['Create new directory', 'create_project'], ['Use existing directory', 'project']]);
-  const existing = field('Existing directory on the server', path);
-  const preview = element('small', '');
+  const existing = element('details', ''), preview = element('small', '');
+  existing.append(element('summary', 'Use an existing directory'), field('Directory on the server', path));
   name.maxLength = 64;
-  form('Create and open', () => manage({op:mode.value, id:name.value, value:path.disabled ? '' : path.value}, result => {
-    panel.close(); switchProject(result.project);
-  }), field('Project directory', mode), field('Project name', name), preview, existing);
-  mode.onchange = name.oninput = () => {
-    const create = mode.value === 'create_project';
-    existing.hidden = path.disabled = create;
-    preview.hidden = !create;
+  name.autocapitalize = 'none';
+  form('Create project', () => {
+    const body = existing.open ? {op:'project', id:name.value, value:path.value} : {op:'create_project', id:name.value, value:''};
+    manage(body, result => { panel.close(); newChat(result.project); });
+  }, field('Name', name), preview, existing);
+  const update = () => {
+    path.disabled = !existing.open;
+    preview.hidden = existing.open;
     const sep = info.projectBase.includes('\\') ? '\\' : '/';
     const base = info.projectBase.endsWith(sep) ? info.projectBase : info.projectBase + sep;
-    preview.textContent = `New directory on server: ${base}${name.value.trim().toLowerCase() || '<project-name>'}`;
-    name.form.querySelector('button').textContent = create ? 'Create and open' : 'Link and open';
+    preview.textContent = `New directory on server: ${base}${name.value.trim().toLowerCase() || '<name>'}`;
+    name.form.querySelector('button').textContent = existing.open ? 'Link project' : 'Create project';
   };
-  mode.onchange();
-  for (const [key, directory] of Object.entries(info.projects)) {
-    fields.append(button(`${key}  ·  ${directory}`, () => { panel.close(); switchProject(key); }, 'row'));
+  existing.ontoggle = name.oninput = update;
+  update();
+  const entries = Object.entries(info.projects);
+  if (entries.length) fields.append(element('h3', 'New chat in…'));
+  for (const [key, directory] of entries) {
+    fields.append(button(`${key}  ·  ${directory}`, () => { panel.close(); newChat(key); }, 'row'));
   }
+  name.focus();
 });
 async function maintenancePanel(action = 'status') {
   const gen = ++panelGeneration;
@@ -974,7 +1161,7 @@ async function runCommand(line) {
   }
   if (shortcuts[cmd] || cmd === '/clear' || cmd === '/new') {
     composer.value = ''; updateSend();
-    if (cmd === '/new') return select('');
+    if (cmd === '/new') return newChat();
     if (cmd === '/clear') return $('messages').replaceChildren();
     return $(shortcuts[cmd]).click();
   }
@@ -1000,11 +1187,8 @@ async function runCommand(line) {
       showModels();
       composer.focus();
     } else if (result.delete) {
-      if (confirm(`Permanently delete “${result.title}”?`)) {
-        await api('', {op:'delete', id:result.select});
-        drafts.delete(result.select);
-        if (result.select === id) { posting = false; select(''); }
-      }
+      posting = false;
+      await confirmDelete(result.title, () => deleteChat(result.select));
     } else if ('select' in result) {
       posting = false; select(result.select, result.project);
     } else if (result.filename) {

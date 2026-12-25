@@ -1,5 +1,7 @@
 # Unreleased
 
+- Chats are grouped by project in the sidebar, with rename and delete on each
+  row, inline renaming and a project picker in empty chats that keeps the draft.
 - Code blocks and quotes in the composer are styled in place while typing and
   stay fully editable by mouse and keyboard.
 - Accept OGG voice references for direct Mistral Voxtral and convert them to

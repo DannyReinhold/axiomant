@@ -147,9 +147,11 @@ The web server checks `~/axiomant/tmp/uploads` on startup and hourly and
 removes its own uploads older than 24 hours. This does not erase chat text,
 tool output or any copies already sent to providers.
 
-The sidebar defaults to **All projects**, with unread web replies first, then
-recent chats across projects. **Current only** filters the list. Opening a chat
-selects its project for new chats. Web reminders leave a persistent in-app
+The sidebar lists unread web replies first, then chats grouped by project. Click
+a project to collapse it, or its **+** to start a chat there. **New chat** uses the
+current project; pick another one below the greeting, and text you have already
+typed stays. Use **⋯** next to a chat to rename or delete it, or click the title
+in the header to rename the open chat. Web reminders leave a persistent in-app
 alert until opened or dismissed. Read status and dismissals are shared across
 browsers. These aren't OS notifications; reconnect to see missed reminders.
 
@@ -238,10 +240,10 @@ The browser supports both panels and slash commands:
 - **Settings** edits display, generation, compaction, reminder interval and
   other runtime options and saves them to the server config. Manage API
   keys, model endpoint URLs and tool permissions on the server.
-- **Projects** creates a new directory on the server or links an existing one. The sidebar selector
-  filters chats by project and determines the scope of new chats. Choose
-  **No project** to return to unscoped chats. Use **...** in a chat header
-  to rename or delete it. Deleting a chat does not cancel its reminders.
+- **Projects** creates a new directory on the server or links an existing one,
+  then opens an empty chat in it. Choose **No project** for unscoped chats.
+  Deleting a chat does not cancel its reminders. The shield in the header and
+  the composer opens tool permissions.
 - Answers support Markdown with tables, lists, links, code and strikethrough.
   HTML is displayed as text and external images are not fetched.
 
@@ -754,8 +756,8 @@ stay in the environment.
 
 ## Working on multiple projects
 
-In the browser, choose **Projects → Create new directory**, enter a name and
-check the displayed destination. In the terminal, `/project add MyApp` does
+In the browser, choose **Projects** or **+** above the chat list, enter a name
+and check the displayed destination. In the terminal, `/project add MyApp` does
 the same: it creates `~/axiomant/projects/myapp` and activates the project.
 `~` is the home of the account running Axiomant, not the browser user.
 The base directory is created on first use. To override it, edit the server's
