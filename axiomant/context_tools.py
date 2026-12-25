@@ -117,7 +117,10 @@ def build_ticket_tool_schemas() -> list[dict]:
 
 
 def execute_ticket_tool(name: str, args: dict, db: Database, chat_id: str = "",
-                        project: str = "") -> tuple[str, bool]:
+                        project: str = "", dispatcher=None) -> tuple[str, bool]:
+    """Run one ticket tool. ``dispatcher`` (optional) routes queue_next claims
+    through the TicketQueueDispatcher so work-window and exclusive-model rules
+    apply to every claim path, not just the worker."""
     try:
         proj = str(args.get("project") or project).strip()
         if not proj:
@@ -145,7 +148,10 @@ def execute_ticket_tool(name: str, args: dict, db: Database, chat_id: str = "",
             t = db.update_ticket_description(str(args.get("id")), proj, str(args.get("description")))
             return (f"Ticket {t.id} description updated", True) if t else ("Not found", False)
         if name == "queue_next":
-            t = db.claim_next_ticket(proj)
+            if dispatcher is not None:
+                t = dispatcher.dispatch_one(proj)
+            else:
+                t = db.claim_next_ticket(proj)
             return (f"Claimed {t.id}: {t.title}", True) if t else ("No ready tickets", True)
         if name == "finish_ticket":
             t = db.update_ticket_status(str(args.get("id")), proj, "review")

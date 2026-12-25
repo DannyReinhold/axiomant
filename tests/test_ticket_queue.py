@@ -1,5 +1,6 @@
 import datetime
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -239,10 +240,238 @@ def test_web_actions_via_action_dispatch():
         ws = FakeWs(db)
         result = ticket_actions(ws, {'action': 'list', 'project': 'p'})
         assert result['tickets'][0]['id'] == t.id
-        result = ticket_actions(ws, {'action': 'update_status', 'id': t.id,
+        result = ticket_actions(ws, {'action': 'update_status', 'tid': t.id,
                                      'project': 'p', 'status': 'running'})
         assert result['ok'] and result['status'] == 'running'
         with pytest.raises(ValueError):
             ticket_actions(ws, {'action': 'nope'})
         with pytest.raises(ValueError):
             ticket_actions(ws, {'action': 'list'})  # missing project
+
+
+# ------------------------------------------------------------------ e2e (web)
+
+
+def _e2e_cfg(tmp_path):
+    cfg = AppConfig(chat_dir=tmp_path / 'chats', reminders_dir=tmp_path / 'reminders',
+                    config_path=tmp_path / 'config.toml', projects_dir=tmp_path / 'projects')
+    cfg.reminders.enabled = False
+    cfg.llm.model = 'e2e'
+    cfg.queue.enabled = True
+    cfg.queue.poll_interval = 1.0
+    cfg.project_auto.enabled = False
+    cfg.titles.mode = 'never'
+    return cfg
+
+
+def test_web_ticket_lifecycle_end_to_end(tmp_path):
+    """Full flow: DB -> CLI -> web API -> exclusive claim -> finish."""
+    import io
+    from rich.console import Console
+    from starlette.testclient import TestClient
+
+    from axiomant.ui import InteractiveApp
+    from axiomant.web import Workspace, create_app
+
+    token = 'e' * 48
+    auth = {'Authorization': 'Bearer ' + token}
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, None)
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('demo', str(proj_dir))
+        t = ws.store.db.create_ticket('demo', 'Fix the thing', 'details here', priority=3)
+        ws.store.db.update_ticket_status(t.id, 'demo', 'ready')
+
+        # -- web API: list, detail, config, update (all previously crashing paths)
+        app = create_app(ws, token)
+        with TestClient(app, headers=auth) as browser:
+            listed = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'list',
+                                                 'project': 'demo'}).json()
+            assert listed['tickets'][0]['id'] == t.id and listed['tickets'][0]['status'] == 'ready'
+
+            detail = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'detail',
+                                                'project': 'demo', 'tid': t.id}).json()
+            assert detail['ticket']['description'] == 'details here'
+
+            conf = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'queue_status'}).json()
+            assert conf['running'] is True and conf['current'] is None
+
+            upd = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'update_description',
+                                             'project': 'demo', 'tid': t.id, 'description': 'new'}).json()
+            assert upd == {'ok': True}
+            assert ws.store.db.get_ticket(t.id, 'demo').description == 'new'
+
+            bad = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'update_status',
+                                             'project': 'demo', 'tid': t.id, 'status': 'done'})
+            assert bad.status_code == 400  # invalid transition rejected as 400
+
+            conf_set = browser.post('/api', json={'id': '', 'op': 'ticket',
+                                                  'action': 'queue_config_set',
+                                                  'start_hour': 8, 'end_hour': 20,
+                                                  'poll_interval': 30}).json()
+            assert conf_set == {'enabled': True, 'start_hour': 8, 'end_hour': 20, 'poll_interval': 30.0}
+            assert ws.ticket_queue.poll_interval == 30.0
+
+            stopped = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'queue_stop',
+                                                 'cancel_current': True}).json()
+            assert stopped['running'] is False
+            ws.ticket_queue.start(allow_outside_window=True)
+    finally:
+        ws.close()
+
+    # -- CLI: /tickets and /ticket are registered and work
+    ui_cfg = _e2e_cfg(tmp_path / 'ui')
+    ui_cfg.projects_dir = tmp_path / 'projects'
+    ui = InteractiveApp(ui_cfg, None)
+    ui.console = Console(file=io.StringIO(), width=120)
+    ui.chat = ui.store.draft()
+    ui.store.db.add_project('cli', str(proj_dir))
+    tk = ui.store.db.create_ticket('cli', 'CLI ticket', 'cli desc')
+    ui.store.db.update_ticket_status(tk.id, 'cli', 'ready')
+    ui.chat.project = 'cli'
+    ui.store.save(ui.chat)
+
+    ui._handle_command('/tickets')
+    out = ui.console.file.getvalue()
+    assert tk.id[:8] in out and 'CLI ticket' in out
+
+    ui._handle_command(f'/ticket {tk.id} running')
+    out = ui.console.file.getvalue()
+    assert f'{tk.id[:8]} -> running' in out
+
+    # Invalid transition surfaces the state machine error.
+    ui._handle_command(f'/ticket {tk.id} draft')
+    out = ui.console.file.getvalue()
+    assert 'Invalid ticket transition' in out
+
+    ui._handle_command(f'/ticket {tk.id}')
+    out = ui.console.file.getvalue()
+    assert 'CLI ticket' in out and 'running' in out
+
+    from axiomant.ui import SlashCompleter
+    assert {'/tickets', '/ticket'}.issubset(SlashCompleter.COMMANDS)
+
+
+def test_queue_worker_claims_and_releases_exclusive_model(tmp_path):
+    """The worker starts a real agent turn and releases the model lock."""
+    from starlette.testclient import TestClient
+
+    from axiomant.web import Workspace, create_app
+
+    calls = []
+
+    class AgentModel:
+        def stream_chat(self, messages, tools):
+            calls.append(messages[-1]['content'])
+            yield 'content', 'work done'
+            yield 'done', 'stop'
+
+    token = 'w' * 48
+    auth = {'Authorization': 'Bearer ' + token}
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, AgentModel())
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('auto', str(proj_dir))
+        t = ws.store.db.create_ticket('auto', 'Auto process me', 'do the work')
+        ws.store.db.update_ticket_status(t.id, 'auto', 'ready')
+        # Exclusive model: only one ticket at a time.
+        from axiomant.catalog import ModelSpec
+        ws.ticket_queue.cfg.catalog = [ModelSpec(id='e2e', exclusive=True)]
+        ws.cfg.catalog = ws.ticket_queue.cfg.catalog
+
+        ws.ticket_queue.start(allow_outside_window=True)
+        claimed = ws.queue_worker_tick()
+        assert len(claimed) == 1 and claimed[0]['id'] == t.id
+        assert ws.store.db.get_ticket(t.id, 'auto').status == 'running'
+        assert ws.ticket_queue.active_model_uses  # exclusive lock held
+
+        # A second ready ticket must not be claimed while the model is busy.
+        t2 = ws.store.db.create_ticket('auto', 'Second', 'later')
+        ws.store.db.update_ticket_status(t2.id, 'auto', 'ready')
+        assert ws.queue_worker_tick() == []
+
+        # Wait for the agent turn to finish; it must release the lock.
+        for _ in range(600):
+            if not ws.ticket_claims:
+                break
+            time.sleep(0.05)
+        assert ws.ticket_claims == {}
+        assert ws.ticket_queue.active_model_uses == {}
+        # The turn actually processed the ticket.
+        assert any('Auto process me' in c for c in calls)
+    finally:
+        ws.close()
+
+
+def test_queue_next_tool_honours_dispatcher_rules(tmp_path):
+    """queue_next claims via the dispatcher when one is injected."""
+    from axiomant.catalog import ModelSpec
+    from axiomant.config import AppConfig
+    from axiomant.context_tools import execute_ticket_tool
+    from axiomant.database import Database
+    from axiomant.dispatcher import TicketQueueDispatcher
+
+    cfg = AppConfig()
+    cfg.llm.model = 'm'
+    cfg.catalog = [ModelSpec(id='m', exclusive=True)]
+    db = Database(tmp_path)
+    dq = TicketQueueDispatcher(db, cfg, work_hours=(9, 17))
+
+    t = db.create_ticket('p', 'only one', '')
+    db.update_ticket_status(t.id, 'p', 'ready')
+
+    # Stopped dispatcher: no claim through the tool.
+    text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
+    assert ok and text == 'No ready tickets'
+
+    dq.start(allow_outside_window=True)
+    text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
+    assert ok and t.id in text
+    assert dq.active_model_uses  # exclusive lock registered
+
+    # Exclusive model blocks a second claim through the same tool.
+    t2 = db.create_ticket('p', 'second', '')
+    db.update_ticket_status(t2.id, 'p', 'ready')
+    text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
+    assert ok and text == 'No ready tickets'
+    dq.release(t, 'm')
+    text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
+    assert ok and t2.id in text
+
+
+def test_queue_stop_after_current_pauses_worker(tmp_path):
+    """Stop without cancel pauses after the current turn releases."""
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, QuietModel())
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('stop', str(proj_dir))
+        t = ws.store.db.create_ticket('stop', 'Last one', 'finish me')
+        ws.store.db.update_ticket_status(t.id, 'stop', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        claimed = ws.queue_worker_tick()
+        assert len(claimed) == 1
+
+        ws.ticket_queue.stop(cancel_current=False)
+        for _ in range(600):
+            if not ws.ticket_claims:
+                break
+            time.sleep(0.05)
+        assert ws.ticket_claims == {}
+        # After the release the queue is paused, so no further claims happen.
+        assert ws.ticket_queue.is_running() is False
+        assert ws.queue_worker_tick() == []
+    finally:
+        ws.close()

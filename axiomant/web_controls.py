@@ -186,7 +186,7 @@ def ticket_actions(ws, body):
             raise ValueError('project required')
         return {'tickets': ticket_list(ws, project)}
     if action == 'detail':
-        t = ticket_detail(ws, str(body.get('id', '')), str(body.get('project', '')))
+        t = ticket_detail(ws, str(body.get('tid', '')), str(body.get('project', '')))
         if t is None:
             raise HTTPException(404, 'Ticket not found')
         return {'ticket': t}
@@ -198,7 +198,7 @@ def ticket_actions(ws, body):
     if action == 'queue_config_set':
         return ws.queue_config_set(body)
     if action == 'update_status':
-        t = ws.store.db.update_ticket_status(str(body.get('id', '')),
+        t = ws.store.db.update_ticket_status(str(body.get('tid', '')),
                                              str(body.get('project', '')),
                                              str(body.get('status', '')),
                                              body.get('blocked_reason'))
@@ -206,7 +206,7 @@ def ticket_actions(ws, body):
             raise ValueError('Ticket not found')
         return {'ok': True, 'status': t.status}
     if action == 'update_description':
-        t = ws.store.db.update_ticket_description(str(body.get('id', '')),
+        t = ws.store.db.update_ticket_description(str(body.get('tid', '')),
                                                   str(body.get('project', '')),
                                                   str(body.get('description', '')))
         if t is None:

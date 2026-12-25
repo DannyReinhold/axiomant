@@ -125,6 +125,9 @@ class Agent:
         self._overflow_handled = False
         self._chat_state_key: tuple[str, str, str] | None = None
         self._turn_lock = threading.RLock()
+        # Optional TicketQueueDispatcher; the web host injects it so queue_next
+        # claims honour the work window and exclusive-model locks.
+        self.ticket_queue = None
         self._reminder_lease_stop: threading.Event | None = None
         self.reminder_lease: tuple[object, object] | None = None
         self._pending_images: list[dict] = []
@@ -741,7 +744,8 @@ class Agent:
             renderer.tool_start(f"ticket: {name}")
             text, ok = context_tools.execute_ticket_tool(
                 name, args, self.db, chat_id=self.chat.id if self.chat else "",
-                project=self.chat.project if self.chat else "")
+                project=self.chat.project if self.chat else "",
+                dispatcher=self.ticket_queue)
             return text, ToolResult(name, text), ok
 
         if name == "set_chat_topic" and self.db is not None and self.cfg.topics_enabled:

@@ -173,6 +173,7 @@ class SlashCompleter(Completer):
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
         "/reminders", "/clear", "/quit", "/exit", "/config", "/compact",
         "/context", "/topic", "/memory", "/project", "/projects", "/open", "/files",
+        "/tickets", "/ticket",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -1004,6 +1005,8 @@ class InteractiveApp(ConfigUI):
             "/projects": lambda: self._project_command("list"),
             "/project": lambda: self._project_command(rest),
             "/memory": lambda: self._memory_command(rest),
+            "/tickets": lambda: self._handle_tickets(rest),
+            "/ticket": lambda: self._handle_ticket_detail(rest),
             "/compact": self._compact_now,
             "/config": lambda: self._config_command(rest),
             "/clear": self.console.clear,
@@ -1154,6 +1157,8 @@ class InteractiveApp(ConfigUI):
             ("/project [name|off]", "show or switch project and resume its latest chat"),
             ("/project add <name> [directory]", "create a project or link an existing directory"),
             ("/memory [list|add|remove|show]", "manage durable memories"),
+            ("/tickets", "list tickets of the active project"),
+            ("/ticket <id> [status]", "show a ticket or change its status"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
             ("/compact", "summarize old history to free up context"),
             ("/clear", "clear the screen"),
