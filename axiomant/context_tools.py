@@ -141,9 +141,18 @@ def execute_ticket_tool(name: str, args: dict, db: Database, chat_id: str = "",
             return (f"id={t.id}\nproject={t.project}\nstatus={t.status}\n"
                     f"title={t.title}\ndescription={t.description}"), True
         if name == "update_ticket_status":
-            t = db.update_ticket_status(str(args.get("id")), proj, str(args.get("status")),
+            tid = str(args.get("id"))
+            before = db.get_ticket(tid, proj) if args.get("id") else None
+            t = db.update_ticket_status(tid, proj, str(args.get("status")),
                                         args.get("blocked_reason"))
-            return (f"Ticket {t.id} status -> {t.status}", True) if t else ("Not found", False)
+            if t is None:
+                return "Not found", False
+            # Leaving 'running' ends the claim: free the dispatcher's
+            # exclusive-model lock so the queue can keep working.
+            if before is not None and before.status == "running" and t.status != "running" \
+                    and dispatcher is not None:
+                dispatcher.release(before, before.model_hint or "")
+            return f"Ticket {t.id} status -> {t.status}", True
         if name == "update_ticket_description":
             t = db.update_ticket_description(str(args.get("id")), proj, str(args.get("description")))
             return (f"Ticket {t.id} description updated", True) if t else ("Not found", False)
@@ -154,8 +163,15 @@ def execute_ticket_tool(name: str, args: dict, db: Database, chat_id: str = "",
                 t = db.claim_next_ticket(proj)
             return (f"Claimed {t.id}: {t.title}", True) if t else ("No ready tickets", True)
         if name == "finish_ticket":
-            t = db.update_ticket_status(str(args.get("id")), proj, "review")
-            return (f"Ticket {t.id} -> review", True) if t else ("Not found", False)
+            tid = str(args.get("id"))
+            before = db.get_ticket(tid, proj)
+            t = db.update_ticket_status(tid, proj, "review")
+            if t is None:
+                return "Not found", False
+            # Finishing a running ticket releases its exclusive-model lock.
+            if before is not None and before.status == "running" and dispatcher is not None:
+                dispatcher.release(before, before.model_hint or "")
+            return f"Ticket {t.id} -> review", True
     except Exception as e:
         return f"ERROR: {e}", False
     return f"ERROR: unknown ticket tool {name}", False

@@ -474,8 +474,13 @@ class Workspace:
         self.dispatcher.stop()
         self._queue_stop.set()
         self.ticket_queue.stop(cancel_current=True)
+        # The worker checks _queue_stop at least every poll_interval (<= a few
+        # seconds in practice); join with a grace period so it always exits.
+        deadline = time.monotonic() + max(5.0, min(float(self.cfg.queue.poll_interval), 60.0) + 5.0)
+        while self._queue_thread.is_alive() and time.monotonic() < deadline:
+            self._queue_thread.join(max(0.0, deadline - time.monotonic()))
         if self._queue_thread.is_alive():
-            self._queue_thread.join(timeout=5)
+            logging.warning('ticket-queue worker did not exit within its grace period')
         with self.lock:
             self.closing = True
             turns = list(self.turns.values())
@@ -761,30 +766,40 @@ class Workspace:
                 if chat.id in self.turns:
                     # The project chat is busy: put the ticket back so the
                     # next tick can retry it.
-                    try:
-                        self.store.db.update_ticket_status(ticket.id, proj, 'ready')
-                    except Exception:
-                        logging.exception('could not restore ticket %s', ticket.id)
+                    self._restore_ticket_claim(ticket, proj)
                     continue
                 prompt = (f'Process project ticket {ticket.id} titled "{ticket.title}".\n'
                           f'{ticket.description}'.strip())
+                # Run the turn on the ticket's model hint when available so
+                # exclusive-model tickets are processed with that model.
+                hint = getattr(ticket, 'model_hint', None)
+                if hint is not None and not any(m.id == hint and m.enabled for m in self.cfg.catalog):
+                    logging.warning('ticket %s model hint %r unavailable; using the default model',
+                                    ticket.id, hint)
+                    hint = None
                 try:
-                    turn = self.launch(chat, prompt)
+                    turn = self.launch(chat, prompt, model=hint)
                 except HTTPException as exc:
-                    if exc.status_code in (409, 503):
-                        try:
-                            self.store.db.update_ticket_status(ticket.id, proj, 'ready')
-                        except Exception:
-                            logging.exception('could not restore ticket %s', ticket.id)
-                    else:
-                        raise
+                    self._restore_ticket_claim(ticket, proj)
+                    if exc.status_code not in (409, 503):
+                        logging.warning('queue launch of ticket %s failed with HTTP %s',
+                                        ticket.id, exc.status_code)
+                    continue
                 except Exception:
                     logging.exception('queue could not start a turn for ticket %s', ticket.id)
+                    self._restore_ticket_claim(ticket, proj)
                     continue
                 self.ticket_claims[turn['id']] = ticket
                 started.append({'project': proj, 'id': ticket.id, 'chat': turn['id']})
                 break  # one claim per tick keeps stop-after-current responsive
         return started
+
+    def _restore_ticket_claim(self, ticket, project):
+        """Put a claimed ticket back to ready when its turn never started."""
+        try:
+            self.store.db.update_ticket_status(ticket.id, project, 'ready')
+        except Exception:
+            logging.exception('could not restore ticket %s', ticket.id)
 
     def _queue_worker_loop(self):
         while True:

@@ -11,7 +11,6 @@ from .reminders import ReminderStore, reminder_trigger_message
 
 
 
-
 class TicketQueueDispatcher:
     """Sequential queue processor for project tickets with a work window.
 
@@ -21,7 +20,7 @@ class TicketQueueDispatcher:
     only gates and tracks claims.
     """
 
-    def __init__(self, db, cfg, work_hours=(9, 17), poll_interval=60.0):
+    def __init__(self, db, cfg, work_hours=(17, 9), poll_interval=60.0):
         self.db = db
         self.cfg = cfg
         self.work_start, self.work_end = work_hours
@@ -74,11 +73,41 @@ class TicketQueueDispatcher:
             return False
         return True
 
+    def _claim_transaction(self, project):
+        """Atomically claim the first claimable ready ticket of the project.
+
+        Candidate selection and the ready->running update happen inside one
+        BEGIN IMMEDIATE transaction, and the caller's ``self.lock`` is held, so
+        two concurrent claims can never take the same ticket and the priority
+        order is enforced in SQL (priority DESC, oldest first). A candidate
+        whose exclusive model is already busy is skipped, not claimed.
+        """
+        now = _now()
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT id, model_hint FROM tickets WHERE project=? AND status='ready' "
+                "ORDER BY priority DESC, created_at ASC", (project,)).fetchall()
+            for row in rows:
+                model_id = row["model_hint"] or self.cfg.llm.model
+                if self._model_exclusive(model_id) and model_id in self.active_model_uses:
+                    continue  # exclusive model busy: skip to the next candidate
+                conn.execute(
+                    "UPDATE tickets SET status='running', updated_at=? WHERE id=? AND project=?",
+                    (now, row["id"], project))
+                claimed = self.db.get_ticket(row["id"], project)
+                if claimed is not None:
+                    if self._model_exclusive(model_id):
+                        self.active_model_uses[model_id] = claimed.id
+                    self.current_ticket = claimed
+                return claimed
+            return None
+
     def dispatch_one(self, project, *, allow_outside_window=False):
         """Claim one ready ticket of the project, or None.
 
-        Outside the work window nothing new is claimed unless explicitly
-        allowed (manual start from the UI).
+        Outside the processing window nothing new is claimed unless explicitly
+        allowed (manual start from the UI). The default window covers the time
+        *outside* working hours and wraps midnight.
         """
         with self.lock:
             if not self.is_running():
@@ -86,32 +115,18 @@ class TicketQueueDispatcher:
             if not (allow_outside_window or self.allow_outside_window) and not self.is_queue_window():
                 return None
             try:
-                tickets = self.db.list_tickets(project, status='ready', limit=10)
+                return self._claim_transaction(project)
             except Exception:
-                logging.exception("ticket list failed for %s", project)
+                logging.exception("ticket claim failed for %s", project)
                 return None
-            for t in tickets:
-                if not self._can_claim(t):
-                    continue
-                model_id = t.model_hint or self.cfg.llm.model
-                with self.db.transaction() as conn:
-                    cur = conn.execute(
-                        "SELECT status FROM tickets WHERE id=? AND project=?", (t.id, project)).fetchone()
-                    if cur is None or cur['status'] != 'ready':
-                        continue
-                    conn.execute(
-                        "UPDATE tickets SET status='running', updated_at=? WHERE id=? AND project=?",
-                        (_now(), t.id, project))
-                if self._model_exclusive(model_id):
-                    self.active_model_uses[model_id] = t.id
-                self.current_ticket = t
-                return t
-            return None
 
     def release(self, ticket, model_id=''):
         with self.lock:
-            if self._model_exclusive(model_id):
-                self.active_model_uses.pop(model_id, None)
+            # Only free the lock slot this claim actually holds; a newer claim
+            # of the same model must not lose its registration.
+            model_id = model_id or getattr(ticket, 'model_hint', None) or self.cfg.llm.model
+            if self._model_exclusive(model_id) and self.active_model_uses.get(model_id) == ticket.id:
+                del self.active_model_uses[model_id]
             if self.current_ticket is not None and self.current_ticket.id == ticket.id:
                 self.current_ticket = None
                 if self.stop_after_current:

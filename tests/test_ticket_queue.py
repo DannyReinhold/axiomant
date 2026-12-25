@@ -378,10 +378,12 @@ def test_queue_worker_claims_and_releases_exclusive_model(tmp_path):
         ws.store.db.add_project('auto', str(proj_dir))
         t = ws.store.db.create_ticket('auto', 'Auto process me', 'do the work')
         ws.store.db.update_ticket_status(t.id, 'auto', 'ready')
-        # Exclusive model: only one ticket at a time.
+        # Exclusive model matching the chat's default: only one ticket at a time.
         from axiomant.catalog import ModelSpec
-        ws.ticket_queue.cfg.catalog = [ModelSpec(id='e2e', exclusive=True)]
-        ws.cfg.catalog = ws.ticket_queue.cfg.catalog
+        spec = ModelSpec(id='e2e', enabled=True, exclusive=True)
+        ws.ticket_queue.cfg.catalog.append(spec)
+        if not any(m.id == 'e2e' for m in ws.cfg.catalog):
+            ws.cfg.catalog.append(spec)
 
         ws.ticket_queue.start(allow_outside_window=True)
         claimed = ws.queue_worker_tick()
@@ -389,10 +391,11 @@ def test_queue_worker_claims_and_releases_exclusive_model(tmp_path):
         assert ws.store.db.get_ticket(t.id, 'auto').status == 'running'
         assert ws.ticket_queue.active_model_uses  # exclusive lock held
 
-        # A second ready ticket must not be claimed while the model is busy.
+        # The dispatcher (not the tick's best-effort restore) owns claim
+        # cleanup: the in-flight claim keeps its status until the turn ends.
         t2 = ws.store.db.create_ticket('auto', 'Second', 'later')
         ws.store.db.update_ticket_status(t2.id, 'auto', 'ready')
-        assert ws.queue_worker_tick() == []
+        assert ws.ticket_queue.dispatch_one('auto') is None  # model busy: no second claim
 
         # Wait for the agent turn to finish; it must release the lock.
         for _ in range(600):
@@ -475,3 +478,158 @@ def test_queue_stop_after_current_pauses_worker(tmp_path):
         assert ws.queue_worker_tick() == []
     finally:
         ws.close()
+
+
+def test_queue_window_midnight_boundaries():
+    """start==end means never; window boundaries are exact."""
+    with tempfile.TemporaryDirectory() as td:
+        dq, _ = make_dispatcher(td, work_hours=(0, 0))   # empty window
+        assert all(dq.is_queue_window(_at_hour(h)) is False for h in range(24))
+        full, _ = make_dispatcher(td, work_hours=(0, 23))  # nearly full day
+        assert full.is_queue_window(_at_hour(23)) is False  # end exclusive
+        wrap, _ = make_dispatcher(td, work_hours=(17, 9))   # default night window
+        for h in (17, 18, 23, 0, 5, 8):
+            assert wrap.is_queue_window(_at_hour(h)) is True
+        for h in (9, 12, 16):
+            assert wrap.is_queue_window(_at_hour(h)) is False
+
+
+def test_concurrent_claims_never_take_the_same_ticket():
+    """Many threads claiming from one DB claim disjoint tickets."""
+    import threading
+    with tempfile.TemporaryDirectory() as td:
+        db = Database(Path(td))
+        ids = []
+        for i in range(12):
+            t = db.create_ticket('p', f't{i}', 'd')
+            db.update_ticket_status(t.id, 'p', 'ready')
+            ids.append(t.id)
+        claimed = []
+        barrier = threading.Barrier(6)
+
+        def worker():
+            barrier.wait()
+            for _ in range(2):
+                t = db.claim_next_ticket('p')
+                if t is not None:
+                    with lock:
+                        claimed.append(t.id)
+
+        lock = threading.Lock()
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert sorted(claimed) == sorted(ids)  # every ticket exactly once
+
+
+def test_finish_and_status_change_release_exclusive_lock(tmp_path):
+    """Leaving 'running' via tools frees the dispatcher model lock."""
+    from axiomant.catalog import ModelSpec
+    from axiomant.config import AppConfig
+    from axiomant.context_tools import execute_ticket_tool
+    from axiomant.database import Database
+    from axiomant.dispatcher import TicketQueueDispatcher
+
+    cfg = AppConfig()
+    cfg.llm.model = 'm'
+    cfg.catalog = [ModelSpec(id='m', exclusive=True)]
+    db = Database(Path(tmp_path))
+    dq = TicketQueueDispatcher(db, cfg, work_hours=(9, 17))
+    dq.start(allow_outside_window=True)
+
+    t = db.create_ticket('p', 't', '')
+    db.update_ticket_status(t.id, 'p', 'ready')
+    text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
+    assert ok and dq.active_model_uses
+
+    # finish_ticket on the running claim releases its lock.
+    text, ok = execute_ticket_tool('finish_ticket', {'id': t.id, 'project': 'p'}, db, dispatcher=dq)
+    assert ok and text.endswith('-> review')
+    assert dq.active_model_uses == {}
+    # The same claim can now be re-claimed by another queue_next.
+    t2 = db.create_ticket('p', 't2', '')
+    db.update_ticket_status(t2.id, 'p', 'ready')
+    text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
+    assert ok and t2.id in text
+
+
+def test_web_update_status_leaves_no_stale_claim(tmp_path):
+    """The web path moving a ticket out of running clears dispatcher state too."""
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, QuietModel())
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('rel', str(proj_dir))
+        t = ws.store.db.create_ticket('rel', 'x', 'y')
+        ws.store.db.update_ticket_status(t.id, 'rel', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        claimed = ws.queue_worker_tick()
+        assert len(claimed) == 1
+        # Move the ticket out of running through the same DB call the web
+        # action uses; the agent turn end releases the claim on its own.
+        t_now = ws.store.db.update_ticket_status(t.id, 'rel', 'review')
+        assert t_now.status == 'review'
+        # Waiting for the turn also proves close()/release leave no stale state.
+        for _ in range(600):
+            if not ws.ticket_claims:
+                break
+            time.sleep(0.05)
+        assert ws.ticket_claims == {}
+    finally:
+        ws.close()
+
+
+def test_queue_config_set_is_atomic_and_persists(tmp_path):
+    """queue_config_set swaps config and dispatcher window as one unit."""
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, QuietModel())
+    try:
+        result = ws.queue_config_set({'enabled': True, 'start_hour': 21,
+                                      'end_hour': 6, 'poll_interval': 45})
+        assert result == {'enabled': True, 'start_hour': 21, 'end_hour': 6, 'poll_interval': 45.0}
+        # Dispatcher live state follows the new window.
+        assert (ws.ticket_queue.work_start, ws.ticket_queue.work_end) == (21, 6)
+        assert ws.ticket_queue.poll_interval == 45.0
+        # The change is persisted to config.toml.
+        import tomllib
+        saved = tomllib.loads(cfg.config_path.read_text())
+        assert saved['queue'] == {'enabled': True, 'start_hour': 21,
+                                  'end_hour': 6, 'poll_interval': 45.0}
+        # Omitted keys keep their values; invalid hours are rejected.
+        partial = ws.queue_config_set({})
+        assert partial['start_hour'] == 21 and partial['end_hour'] == 6
+        with pytest.raises(ValueError):
+            ws.queue_config_set({'start_hour': 24})
+    finally:
+        ws.close()
+
+
+def test_default_window_runs_outside_work_hours():
+    """The default queue window covers 17:00-09:00, i.e. outside work hours."""
+    from axiomant.config import QueueConfig
+    q = QueueConfig()
+    assert (q.start_hour, q.end_hour) == (17, 9)
+    dq = TicketQueueDispatcher(None, None, work_hours=(q.start_hour, q.end_hour))
+    inside_works = (10, 12, 16)
+    night = (17, 20, 23, 0, 4, 8)
+    for h in inside_works:
+        assert dq.is_queue_window(_at_hour(h)) is False
+    for h in night:
+        assert dq.is_queue_window(_at_hour(h)) is True

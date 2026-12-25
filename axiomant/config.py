@@ -150,10 +150,12 @@ class ProjectAutoConfig:
 
 @dataclass
 class QueueConfig:
-    """Window during which queued project tickets are processed."""
+    """Processing window for queued project tickets. It defaults to the time
+    *outside* working hours (17:00-09:00, wraps midnight); automatic claims only
+    happen inside this window unless manually force-started from the UI."""
     enabled: bool = False
-    start_hour: int = 9
-    end_hour: int = 17
+    start_hour: int = 17
+    end_hour: int = 9
     poll_interval: float = 60.0
 
 
@@ -486,8 +488,8 @@ def load_config(args: Any = None) -> AppConfig:
     q_d = data.get("queue") or {}
     queue = QueueConfig(
         enabled=bool(q_d.get("enabled", False)),
-        start_hour=int(q_d.get("start_hour", 9)),
-        end_hour=int(q_d.get("end_hour", 17)),
+        start_hour=int(q_d.get("start_hour", 17)),
+        end_hour=int(q_d.get("end_hour", 9)),
         poll_interval=float(q_d.get("poll_interval", 60.0)),
     )
     if not 0 <= queue.start_hour <= 23 or not 0 <= queue.end_hour <= 23:

@@ -609,14 +609,18 @@ class Database:
                 (tid, project, title, description, 'draft', priority, model_hint, now, now, created_by))
         return self.get_ticket(tid, project)
 
+    @staticmethod
+    def _ticket_from_row(r) -> Ticket:
+        return Ticket(id=r['id'], project=r['project'], title=r['title'], description=r['description'],
+                      status=r['status'], priority=r['priority'], model_hint=r['model_hint'],
+                      created_at=r['created_at'], updated_at=r['updated_at'], created_by=r['created_by'],
+                      assignee=r['assignee'], blocked_reason=r['blocked_reason'])
+
     def get_ticket(self, ticket_id: str, project: str = '') -> Ticket | None:
         rows = self.read('SELECT * FROM tickets WHERE id=? AND project=?', (ticket_id, project))
         if not rows:
             return None
-        r = rows[0]
-        return Ticket(id=r['id'], project=r['project'], title=r['title'], description=r['description'], status=r['status'],
-                      priority=r['priority'], model_hint=r['model_hint'], created_at=r['created_at'], updated_at=r['updated_at'],
-                      created_by=r['created_by'], assignee=r['assignee'], blocked_reason=r['blocked_reason'])
+        return self._ticket_from_row(rows[0])
 
     def list_tickets(self, project: str, status: str | None = None, limit: int = 100) -> list[Ticket]:
         sql = 'SELECT * FROM tickets WHERE project=?'
@@ -626,10 +630,7 @@ class Database:
             args.append(status)
         sql += ' ORDER BY priority DESC, updated_at DESC LIMIT ?'
         args.append(limit)
-        rows = self.read(sql, tuple(args))
-        return [Ticket(id=r['id'], project=r['project'], title=r['title'], description=r['description'], status=r['status'],
-                      priority=r['priority'], model_hint=r['model_hint'], created_at=r['created_at'], updated_at=r['updated_at'],
-                      created_by=r['created_by'], assignee=r['assignee'], blocked_reason=r['blocked_reason']) for r in rows]
+        return [self._ticket_from_row(r) for r in self.read(sql, tuple(args))]
 
     def update_ticket_status(self, ticket_id: str, project: str, status: str, blocked_reason: str | None = None) -> Ticket | None:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -651,21 +652,19 @@ class Database:
     def claim_next_ticket(self, project: str) -> Ticket | None:
         """Atomically move the highest-priority ready ticket to running.
 
-        The status check and update happen inside one transaction so two
-        concurrent claims cannot take the same ticket.
+        Selection (priority DESC, oldest first) and the ready->running update
+        happen inside one BEGIN IMMEDIATE transaction, so two concurrent claims
+        cannot take the same ticket. Returns None when no ready ticket exists.
         """
-        rows = self.read("SELECT id FROM tickets WHERE project=? AND status='ready' "
-                         "ORDER BY priority DESC, created_at ASC LIMIT 1", (project,))
-        if not rows:
-            return None
-        tid = rows[0]["id"]
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self.transaction() as db:
-            cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?",
-                             (tid, project)).fetchone()
-            if cur is None or cur["status"] != "ready":
+            row = db.execute("SELECT id FROM tickets WHERE project=? AND status='ready' "
+                             "ORDER BY priority DESC, created_at ASC LIMIT 1",
+                             (project,)).fetchone()
+            if row is None:
                 return None
             db.execute("UPDATE tickets SET status='running', updated_at=? WHERE id=? AND project=?",
-                       (now, tid, project))
-        return self.get_ticket(tid, project)
+                       (now, row["id"], project))
+            return self._ticket_from_row(db.execute(
+                "SELECT * FROM tickets WHERE id=? AND project=?", (row["id"], project)).fetchone())
 
