@@ -869,6 +869,18 @@ def serve(cfg, port, *, allow_stdio=False, force_confirm=False):
         from .web_controls import ticket_detail
         return ticket_detail(self, ticket_id, project)
 
+    
+    async def queue_start(self):
+        self.ticket_queue.start()
+        return {'ok': True}
+
+    async def queue_stop(self, cancel_current=False):
+        self.ticket_queue.stop(cancel_current=cancel_current)
+        return {'ok': True}
+
+    async def queue_status(self):
+        return {'running': self.ticket_queue.is_running(), 'current': getattr(self.ticket_queue.current_ticket,'id',None)}
+
     async def ticket_update_status(self, ticket_id, project, status):
         self.store.db.update_ticket_status(ticket_id, project, status)
         return {'ok': True}
