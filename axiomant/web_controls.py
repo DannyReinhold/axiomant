@@ -164,3 +164,15 @@ def manage(ws, body):
     else:
         raise HTTPException(400)
     return {}
+
+def ticket_list(ws, project):
+    db=ws.store.db
+    tickets=db.list_tickets(project)
+    return [{'id':t.id,'status':t.status,'priority':t.priority,'title':t.title} for t in tickets]
+
+def ticket_detail(ws, ticket_id, project):
+    t=ws.store.db.get_ticket(ticket_id, project)
+    if not t:
+        return None
+    return {'id':t.id,'status':t.status,'title':t.title,'description':t.description,'priority':t.priority}
+
