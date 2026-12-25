@@ -192,3 +192,15 @@ def ticket_update_description(ws, ticket_id, project, description):
     ws.store.db.update_ticket_description(ticket_id, project, description)
     return {'ok': True}
 
+
+def frontend_ticket_render(ws, project):
+    from .web_controls import ticket_list, queue_config
+    tickets=ticket_list(ws, project)
+    config=queue_config(ws)
+    # simple render dict for frontend
+    return {
+        'tickets': tickets,
+        'queue_config': config,
+        'actions': ['start','stop','update_status','update_description']
+    }
+
