@@ -1,5 +1,8 @@
 # Unreleased
 
+- Chat titles can name the topic instead of quoting the first message. Settings
+  choose the title model and whether they change after the first message or
+  every few messages. Manual renames stay.
 - Chats are grouped by project in the sidebar, with rename and delete on each
   row, inline renaming and a project picker in empty chats that keeps the draft.
 - Code blocks and quotes in the composer are styled in place while typing and

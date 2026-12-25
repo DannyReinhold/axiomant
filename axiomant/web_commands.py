@@ -97,8 +97,11 @@ def command(ws, body):
         return dict(select=target.id, project=target.project, delete=cmd == '/delete', title=target.title)
     if cmd == '/new':
         new = store.draft()
-        new.project, new.title = project, arg[:60] or 'untitled'
+        # A chosen name is final; an unnamed chat keeps its fallback until it is summarised.
+        new.project = project
         store.save(new)
+        if arg and store.rename(new.id, arg[:60]) is None:
+            raise ValueError("Chat not found")
         return dict(select=new.id, project=project)
     if cmd == '/project':
         if not arg:

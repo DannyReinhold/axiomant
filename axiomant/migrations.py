@@ -45,13 +45,26 @@ def projects(db):
     db.execute('CREATE INDEX IF NOT EXISTS idx_memory_project ON memory(project,key,active)')
 
 
+def chat_titles(db):
+    """Track turns and the title source so generated titles never overwrite manual ones."""
+    columns = {r[1] for r in db.execute('PRAGMA table_info(chats)')}
+    if 'turns' not in columns:
+        db.execute('ALTER TABLE chats ADD COLUMN turns INTEGER NOT NULL DEFAULT 0')
+    if 'title_auto' not in columns:
+        db.execute("ALTER TABLE chats ADD COLUMN title_auto TEXT NOT NULL DEFAULT ''")
+    # Existing non-empty titles came from a rename or an old prompt excerpt.
+    db.execute("UPDATE chats SET turns=(SELECT count(*) FROM json_each(messages)"
+               " WHERE json_extract(value,'$.role')='user')"
+               " WHERE TRIM(title)<>'' AND LOWER(TRIM(title))<>'untitled'")
+
+
 def profiles(db):
     db.execute('CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT, kind TEXT, revision INTEGER)')
     db.execute('''CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY,
                profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
 
 
-STEPS = {'workspace': (initial, projects), 'references': (profiles,)}
+STEPS = {'workspace': (initial, projects, chat_titles), 'references': (profiles,)}
 
 
 def paths(cfg):

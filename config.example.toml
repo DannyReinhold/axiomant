@@ -84,6 +84,14 @@ min_messages = 8                 # never compact shorter chats
 # while a session runs; overdue ones fire on the next start. Reminder files
 # live as JSON under ~/.axiomant/reminders/ (same convention as chats).
 # Manage them in a session with /reminders (list) and /reminders cancel <id>.
+
+# Chat titles can name the topic instead of quoting its first message.
+[titles]
+# Catalog id of a small model for titles; empty uses each chat's own model.
+# model = "gpt-4o-mini"
+# never, first (after the first message) or every N messages (N >= 2).
+mode = "first"
+
 [reminders]
 enabled = true
 poll_interval = 20               # seconds between scheduler ticks

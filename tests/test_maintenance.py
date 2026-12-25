@@ -53,7 +53,7 @@ def test_transactional_migration(cfg, monkeypatch):
     with pytest.raises(RuntimeError):
         Database(cfg.chat_dir)
     with closing(migrations.readonly(migrations.paths(cfg)['workspace'])) as db:
-        assert migrations.version(db,'workspace') == 2
+        assert migrations.version(db,'workspace') == 3
         assert db.execute('SELECT count(*) FROM chats').fetchone()[0] == 0
 
 

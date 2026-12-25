@@ -121,6 +121,18 @@ class CompactionConfig:
 
 
 @dataclass
+class TitlesConfig:
+    """Automatic chat titles. Every turn counts as one message exchange.
+
+    model is the catalog id of the title model; empty means the chat's own
+    model. mode is "never", "first" (after the first message) or any number
+    N >= 2: then a generated title also appears every N turns.
+    """
+    model: str = ""
+    mode: str = "first"
+
+
+@dataclass
 class RemindersConfig:
     """Self-scheduled reminders: the model can ask Axiomant to wake itself
     up at a given time and run an instruction as a chat turn. Reminders only
@@ -162,6 +174,7 @@ class AppConfig:
     mcp_call_timeout: float = 120.0
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
     reminders: RemindersConfig = field(default_factory=RemindersConfig)
+    titles: TitlesConfig = field(default_factory=TitlesConfig)
     store_thinking: bool = True
     chat_dir: Path = field(default_factory=lambda: config_dir() / "chats")
     reminders_dir: Path = field(default_factory=lambda: config_dir() / "reminders")
@@ -408,6 +421,16 @@ def load_config(args: Any = None) -> AppConfig:
         summarize_model=str(comp_d.get("summarize_model", "")),
     )
 
+    # The mode decides when titling runs; an empty model uses each chat's own.
+    titles_d = data.get("titles") or {}
+    titles_mode = str(titles_d.get("mode", "first")).strip().lower()
+    titles_model = str(titles_d.get("model", "")).strip()
+    if not re.fullmatch(r"never|first|[1-9][0-9]{0,3}", titles_mode):
+        raise ValueError("titles.mode must be never, first or a number of turns (e.g. 10)")
+    if titles_mode == "never" and titles_model:
+        raise ValueError("Remove titles.model when titles are off")
+    titles = TitlesConfig(model=titles_model, mode=titles_mode)
+
     # --- reminders ------------------------------------------------------------------
     rem_d = data.get("reminders") or {}
     reminders = RemindersConfig(
@@ -502,6 +525,7 @@ def load_config(args: Any = None) -> AppConfig:
         mcp_call_timeout=mcp_call_timeout,
         compaction=comp,
         reminders=reminders,
+        titles=titles,
         global_context=str((data.get("context", {}) or {}).get("global", "")),
         topics_enabled=bool((data.get("context", {}) or {}).get("topics_enabled", True)),
         memory_enabled=bool((data.get("context", {}) or {}).get("memory_enabled", True)),

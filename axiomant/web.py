@@ -34,6 +34,7 @@ from .llm import LLMClient
 from .mcp_manager import MCPManager
 from .screenshot_tool import content_to_text
 from .storage import ChatStore
+from .titles import TitleGenerator, due
 
 STATIC = Path(__file__).with_name("static")
 
@@ -171,6 +172,8 @@ class Workspace:
                 "server tasks, not guesses. Commands must be non-interactive. Be concise."
             )
         self.client = client
+        self.titles = TitleGenerator(self)
+        self.title_workers = set()
         self.store = ChatStore(cfg.chat_dir)
         self.mcp = mcp
         self.lock = threading.Lock()
@@ -228,6 +231,33 @@ class Workspace:
             yield client
         finally:
             client.close()
+
+    def title_turn(self, chat_id):
+        """Count one finished exchange and summarise the topic when due.
+
+        Runs after the chat turn, outside the workspace lock: the turn result
+        and errors are already stored, and titling has its own connection.
+        """
+        mode = self.cfg.titles.mode
+        db = self.store.db
+        with self.lock:
+            if self.closing:
+                return False
+            chat = self.store.load(chat_id)
+            if chat is None:
+                return False
+            messages = list(chat.messages)
+        title = ''
+        if due(mode, db, chat_id):
+            try:
+                title = self.titles.generate(messages)
+            except Exception as exc:
+                logging.warning('Title generation failed for %s', chat_id, exc_info=True)
+            # A rename while the model answered keeps the manual title.
+            title = title if due(mode, db, chat_id) else ''
+        changed = db.record_turn(chat_id, title, mode)
+        self.store.drop(chat_id)
+        return changed
 
     def preview(self, body):
         with self.lock:
@@ -343,6 +373,9 @@ class Workspace:
                     logging.exception("Failed to record web notification for %s", chat.id)
                 del self.turns[chat.id]
                 self.dispatcher.wake.set()
+            if not error and reminder is None:
+                # Titling never blocks or fails the chat itself.
+                self.start_title_turn(chat.id)
 
     def notify(self, turn, reminder, error):
         # Track completed turns, not revisions (also changed by tools and renames).
@@ -361,6 +394,20 @@ class Workspace:
             if turn.worker.is_alive():
                 raise TimeoutError(f"Chat {key} still running")
 
+    def start_title_turn(self, chat_id):
+        """Titling is best effort: it never blocks or fails the chat itself."""
+        worker = threading.Thread(target=self.safe_title, args=(chat_id,), daemon=True)
+        self.title_workers.add(worker)
+        worker.start()
+
+    def safe_title(self, chat_id):
+        try:
+            self.title_turn(chat_id)
+        except Exception:
+            logging.warning('Title generation failed for %s', chat_id, exc_info=True)
+        finally:
+            self.title_workers.discard(threading.current_thread())
+
     def close(self):
         self.dispatcher.stop()
         with self.lock:
@@ -370,6 +417,10 @@ class Workspace:
                 turn.stop()
         for turn in turns:
             turn.worker.join()
+        deadline = time.monotonic() + 30
+        while (workers := list(self.title_workers)) and time.monotonic() < deadline:
+            for worker in workers:
+                worker.join(max(0, deadline - time.monotonic()))
         if self.mcp:
             self.mcp.stop()
 
