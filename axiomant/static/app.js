@@ -497,6 +497,17 @@ new MutationObserver(records => {
   }
 }).observe($('messages'), {childList:true});
 
+// Turn stats, most interesting first: generation rate, prefill, tool time,
+// then the whole-turn clock when there is room for it.
+function statsSegments(s) {
+  const parts = [];
+  if (s.tok_s) parts.push(`⚡ ${Number(s.tok_s).toFixed(1)} tok/s${s.tok_est ? ' ~' : ''}`);
+  if (s.ttft) parts.push(`⏳ ${Number(s.ttft).toFixed(2)}s prefill`);
+  if (s.tool_s) parts.push(`🔧 ${Number(s.tool_s).toFixed(1)}s tools`);
+  if (s.turn_s) parts.push(`⏱ ${Number(s.turn_s).toFixed(1)}s turn`);
+  return parts;
+}
+
 function message(item) {
   const {role, text, label, ok} = item;
   if (role === 'tool' || role === 'thinking') {
@@ -519,6 +530,17 @@ function message(item) {
     mediaObserver.observe(figure);
   } else if (!item.nodes) node.append(text);
   else renderMarkdown(node, item.nodes);
+  // A finished turn keeps its stats as a small summary under the answer, so
+  // the mobile status strip never has to hover over the composer.
+  if (item.stats) {
+    const parts = statsSegments(item.stats);
+    if (parts.length) {
+      const summary = element('div', '');
+      summary.className = 'turnstats';
+      parts.forEach(p => summary.append(element('span', p, 'seg')));
+      node.append(summary);
+    }
+  }
   return node;
 }
 
@@ -598,14 +620,10 @@ function render(data) {
   const statsEl = $('stats');
   if (data.stats && data.active) {
     const s = data.stats;
-    const parts = [];
-    if (s.tok_s) parts.push(`⚡ ${Number(s.tok_s).toFixed(1)} tok/s${s.tok_est ? ' ~' : ''}`);
-    if (s.ttft) parts.push(`⏳ ${Number(s.ttft).toFixed(2)}s prefill`);
-    if (s.tool_s) parts.push(`🔧 ${Number(s.tool_s).toFixed(1)}s tools`);
-    if (s.elapsed) parts.push(`⏱ ${Number(s.elapsed).toFixed(1)}s`);
+    const parts = statsSegments(s);
     if (s.prompt_tokens) parts.push(`↑ ${s.prompt_tokens} prompt`);
     if (s.completion_tokens) parts.push(`↓ ${s.completion_tokens} gen`);
-    statsEl.hidden = false;
+    statsEl.hidden = parts.length === 0;
     statsEl.innerHTML = parts.map(p => `<span class="seg">${p}</span>`).join(' · ');
     // mobile toggle via tap
     if (!statsEl.dataset.bound) {
