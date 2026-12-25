@@ -157,6 +157,9 @@ class QueueConfig:
     start_hour: int = 17
     end_hour: int = 9
     poll_interval: float = 60.0
+    # Running tickets that do not finish within this window are returned to
+    # 'ready' (crash recovery); 0 disables the reclaim.
+    claim_timeout: float = 3600.0
 
 
 @dataclass
@@ -491,11 +494,14 @@ def load_config(args: Any = None) -> AppConfig:
         start_hour=int(q_d.get("start_hour", 17)),
         end_hour=int(q_d.get("end_hour", 9)),
         poll_interval=float(q_d.get("poll_interval", 60.0)),
+        claim_timeout=float(q_d.get("claim_timeout", 3600.0)),
     )
     if not 0 <= queue.start_hour <= 23 or not 0 <= queue.end_hour <= 23:
         raise ValueError("queue.start_hour and queue.end_hour must be hours from 0 to 23")
     if queue.poll_interval < 1.0:
         raise ValueError("queue.poll_interval must be at least 1 second")
+    if queue.claim_timeout < 0:
+        raise ValueError("queue.claim_timeout must not be negative")
 
     # --- options ------------------------------------------------------------------
     opts = data.get("options") or {}

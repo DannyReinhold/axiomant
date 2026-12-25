@@ -132,6 +132,29 @@ class TicketQueueDispatcher:
                 if self.stop_after_current:
                     self.paused = True
 
+    def forget_claims(self, stale_before: str):
+        """Drop in-memory locks for tickets whose updated_at is older than
+        ``stale_before`` (or that no longer exist).
+
+        Used after a crash recovery: reclaim_stale_tickets already reset the
+        DB rows to 'ready', and the workspace dropped its chat->claim map.
+        Only registrations older than the cutoff go, so a live claim (whose
+        row was refreshed by the reclaim heartbeat) is never released.
+        Returns the released model ids.
+        """
+        released = []
+        with self.lock:
+            for model_id, ticket_id in list(self.active_model_uses.items()):
+                ticket = self.db.get_ticket(ticket_id, '')
+                if ticket is None or (ticket.updated_at or '') < stale_before:
+                    del self.active_model_uses[model_id]
+                    released.append(model_id)
+            if self.current_ticket is not None:
+                ticket = self.db.get_ticket(self.current_ticket.id, self.current_ticket.project)
+                if ticket is None or (ticket.updated_at or '') < stale_before:
+                    self.current_ticket = None
+        return released
+
 
 class ReminderDispatcher:
     """Skip busy target chats. Never hold queued, unrenewed claims.

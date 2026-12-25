@@ -131,6 +131,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "end hour of the ticket processing window (0-23, exclusive; start>end wraps midnight)"),
     SettingSpec("queue.poll_interval", "queue", "poll_interval", "poll_interval", "float",
                 "seconds between queue scheduler checks"),
+    SettingSpec("queue.claim_timeout", "queue", "claim_timeout", "claim_timeout", "float",
+                "seconds after which a stuck 'running' ticket returns to 'ready' (0 disables recovery)"),
     SettingSpec("mcp.call_timeout", "mcp", "call_timeout", "mcp_call_timeout",
                 "float", "seconds to wait for an MCP tool call"),
 )
@@ -190,6 +192,8 @@ def _validate(spec: SettingSpec, value: Any, cfg: AppConfig | None = None) -> No
         raise ValueError(f"{spec.key} must be an hour from 0 to 23")
     if spec.key == "queue.poll_interval" and float(value) < 1.0:
         raise ValueError("queue.poll_interval must be at least 1 second")
+    if spec.key == "queue.claim_timeout" and float(value) < 0:
+        raise ValueError("queue.claim_timeout must not be negative")
     if spec.key == "llm.base_url" and not str(value).startswith(("http://", "https://")):
         raise ValueError(
             "llm.base_url must start with http:// or https:// "
@@ -318,6 +322,7 @@ def save_queue_settings(path: Path, queue) -> None:
         editor.set_key("queue", "start_hour", serialize_value(int(queue.start_hour)))
         editor.set_key("queue", "end_hour", serialize_value(int(queue.end_hour)))
         editor.set_key("queue", "poll_interval", serialize_value(float(queue.poll_interval)))
+        editor.set_key("queue", "claim_timeout", serialize_value(float(queue.claim_timeout)))
         _write(path, editor.text(), locked=True)
 
 

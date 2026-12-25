@@ -229,24 +229,47 @@ def test_load_config_reads_queue_section(monkeypatch):
 
 def test_web_actions_via_action_dispatch():
     """The ticket op reaches web_controls.ticket_actions and validates input."""
+    import threading
     from axiomant.web_controls import ticket_actions
+    from axiomant.dispatcher import TicketQueueDispatcher
+    from axiomant.config import AppConfig as _AppConfig
+
     class FakeWs:
-        def __init__(self, db):
+        def __init__(self, db, cfg):
             self.store = type('S', (), {'db': db})()
+            self.cfg = cfg
+            self.lock = threading.RLock()
+            self.ticket_claims = {}
+            self.ticket_queue = TicketQueueDispatcher(db, cfg)
+
     with tempfile.TemporaryDirectory() as td:
         db = Database(Path(td))
+        cfg = _AppConfig()
         t = db.create_ticket('p', 't', 'd')
         db.update_ticket_status(t.id, 'p', 'ready')
-        ws = FakeWs(db)
+        ws = FakeWs(db, cfg)
         result = ticket_actions(ws, {'action': 'list', 'project': 'p'})
         assert result['tickets'][0]['id'] == t.id
+        # 'running' is owned by the queue worker; the UI may not set it.
+        with pytest.raises(ValueError):
+            ticket_actions(ws, {'action': 'update_status', 'tid': t.id,
+                                'project': 'p', 'status': 'running'})
         result = ticket_actions(ws, {'action': 'update_status', 'tid': t.id,
-                                     'project': 'p', 'status': 'running'})
-        assert result['ok'] and result['status'] == 'running'
+                                     'project': 'p', 'status': 'needs-human',
+                                     'blocked_reason': 'waiting for input'})
+        assert result['ok'] and result['status'] == 'needs-human'
+        result = ticket_actions(ws, {'action': 'update_status', 'tid': t.id,
+                                     'project': 'p', 'status': 'ready'})
+        assert result['ok'] and result['status'] == 'ready'
         with pytest.raises(ValueError):
             ticket_actions(ws, {'action': 'nope'})
         with pytest.raises(ValueError):
             ticket_actions(ws, {'action': 'list'})  # missing project
+        with pytest.raises(ValueError):
+            ticket_actions(ws, {'action': 'create', 'project': 'p', 'title': ''})
+        created = ticket_actions(ws, {'action': 'create', 'project': 'p',
+                                      'title': 'from web', 'priority': 2})
+        assert created['ticket']['status'] == 'draft' and created['ticket']['priority'] == 2
 
 
 # ------------------------------------------------------------------ e2e (web)
@@ -311,8 +334,32 @@ def test_web_ticket_lifecycle_end_to_end(tmp_path):
                                                   'action': 'queue_config_set',
                                                   'start_hour': 8, 'end_hour': 20,
                                                   'poll_interval': 30}).json()
-            assert conf_set == {'enabled': True, 'start_hour': 8, 'end_hour': 20, 'poll_interval': 30.0}
+            assert conf_set['enabled'] is True and conf_set['start_hour'] == 8
+            assert conf_set['end_hour'] == 20 and conf_set['poll_interval'] == 30.0
+            assert 'claim_timeout' in conf_set
             assert ws.ticket_queue.poll_interval == 30.0
+
+            # The UI panel shape: queue_status carries config + window flag.
+            status = browser.post('/api', json={'id': '', 'op': 'ticket',
+                                                'action': 'queue_status'}).json()
+            assert status['config']['poll_interval'] == 30.0
+            assert isinstance(status['window_open'], bool)
+
+            # Tickets created through the web UI land in draft and can be
+            # moved forward with a validated transition.
+            created = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'create',
+                                                 'project': 'demo', 'title': 'web created',
+                                                 'description': 'd', 'priority': 1}).json()
+            assert created['ticket']['status'] == 'draft'
+            moved = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'update_status',
+                                               'project': 'demo', 'tid': created['ticket']['id'],
+                                               'status': 'ready'}).json()
+            assert moved == {'ok': True, 'status': 'ready'}
+
+            # Manual 'running' is rejected (worker-owned status).
+            rejected = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'update_status',
+                                                  'project': 'demo', 'tid': t.id, 'status': 'running'})
+            assert rejected.status_code == 400
 
             stopped = browser.post('/api', json={'id': '', 'op': 'ticket', 'action': 'queue_stop',
                                                  'cancel_current': True}).json()
@@ -603,15 +650,16 @@ def test_queue_config_set_is_atomic_and_persists(tmp_path):
     try:
         result = ws.queue_config_set({'enabled': True, 'start_hour': 21,
                                       'end_hour': 6, 'poll_interval': 45})
-        assert result == {'enabled': True, 'start_hour': 21, 'end_hour': 6, 'poll_interval': 45.0}
+        assert result['enabled'] is True and result['start_hour'] == 21
+        assert result['end_hour'] == 6 and result['poll_interval'] == 45.0
         # Dispatcher live state follows the new window.
         assert (ws.ticket_queue.work_start, ws.ticket_queue.work_end) == (21, 6)
         assert ws.ticket_queue.poll_interval == 45.0
         # The change is persisted to config.toml.
         import tomllib
         saved = tomllib.loads(cfg.config_path.read_text())
-        assert saved['queue'] == {'enabled': True, 'start_hour': 21,
-                                  'end_hour': 6, 'poll_interval': 45.0}
+        assert saved['queue']['enabled'] is True and saved['queue']['start_hour'] == 21
+        assert saved['queue']['end_hour'] == 6 and saved['queue']['poll_interval'] == 45.0
         # Omitted keys keep their values; invalid hours are rejected.
         partial = ws.queue_config_set({})
         assert partial['start_hour'] == 21 and partial['end_hour'] == 6
@@ -633,3 +681,166 @@ def test_default_window_runs_outside_work_hours():
         assert dq.is_queue_window(_at_hour(h)) is False
     for h in night:
         assert dq.is_queue_window(_at_hour(h)) is True
+
+
+def test_stale_running_ticket_is_reclaimed(tmp_path):
+    """A crashed claim (running, untouched beyond the timeout) returns to ready."""
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    cfg.queue.claim_timeout = 0.05
+    ws = Workspace(cfg, QuietModel())
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('rec', str(proj_dir))
+        t = ws.store.db.create_ticket('rec', 'stuck', 'd')
+        # Simulate a crash: claim directly in the DB, no local claim map.
+        ws.store.db.update_ticket_status(t.id, 'rec', 'ready')
+        ws.store.db.update_ticket_status(t.id, 'rec', 'running')
+        time.sleep(0.12)
+        recovered = ws.reclaim_stale_tickets()
+        assert [x.id for x in recovered] == [t.id]
+        assert ws.store.db.get_ticket(t.id, 'rec').status == 'ready'
+        # A fresh claim is never reclaimed.
+        ws.store.db.update_ticket_status(t.id, 'rec', 'running')
+        assert ws.reclaim_stale_tickets() == []
+        assert ws.store.db.get_ticket(t.id, 'rec').status == 'running'
+    finally:
+        ws.close()
+
+
+def test_live_claim_heartbeat_survives_reclaim(tmp_path):
+    """A registered long-running claim is kept fresh, never reclaimed.
+
+    The QuietModel turn finishes quickly and legitimately releases the
+    claim, so the assertion is on the DB status *while the claim map is
+    still populated*: the heartbeat must prevent reclaim during the turn.
+    """
+    from axiomant.web import Workspace
+
+    class SlowModel:
+        def stream_chat(self, messages, tools):
+            import time as _t
+            _t.sleep(0.6)  # longer than the claim timeout
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    cfg.queue.claim_timeout = 0.2
+    ws = Workspace(cfg, SlowModel())
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('hb', str(proj_dir))
+        t = ws.store.db.create_ticket('hb', 'long turn', 'd')
+        ws.store.db.update_ticket_status(t.id, 'hb', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        started = ws.queue_worker_tick()
+        assert started and started[0]['id'] == t.id
+        # Mid-turn: the claim is registered and the row kept fresh.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and ws.ticket_claims:
+            assert ws.store.db.get_ticket(t.id, 'hb').status == 'running', \
+                'live claim was reclaimed mid-turn'
+            time.sleep(0.05)
+        # After the turn finished the claim was released normally.
+        assert not ws.ticket_claims
+    finally:
+        ws.close()
+
+
+def test_web_status_change_outside_running_does_not_block(tmp_path):
+    """A ticket API call answers while the workspace lock is held by a tick.
+
+    The queue actions that share state with the worker (start/stop/config)
+    deliberately take the workspace lock; plain ticket reads never do, so
+    they must stay responsive even while the worker holds it.
+    """
+    import threading
+    from starlette.testclient import TestClient
+    from axiomant.web import Workspace, create_app
+
+    token = 'e' * 48
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, None)
+    try:
+        proj_dir = tmp_path / 'proj'
+        proj_dir.mkdir()
+        ws.store.db.add_project('resp', str(proj_dir))
+        t = ws.store.db.create_ticket('resp', 't', 'd')
+        ws.store.db.update_ticket_status(t.id, 'resp', 'ready')
+        # Hold the workspace lock like a long tick would. The TestClient is
+        # opened BEFORE the lock is taken: its lifespan shutdown would
+        # otherwise wait for the worker that the lock also guards.
+        app = create_app(ws, token)
+        with TestClient(app, headers={'Authorization': 'Bearer ' + token}) as client:
+            ws.lock.acquire()
+            try:
+                result = {}
+                def call():
+                    result['r'] = client.post('/api', json={
+                        'id': '', 'op': 'ticket', 'action': 'list', 'project': 'resp'})
+                thread = threading.Thread(target=call)
+                thread.start()
+                thread.join(8)
+                assert not thread.is_alive(), 'ticket list blocked behind the workspace lock'
+                assert result['r'].status_code == 200
+                # Control: a queue action DOES take the lock and waits.
+                blocked = threading.Event()
+                def queue_call():
+                    blocked.set()
+                    client.post('/api', json={'id': '', 'op': 'ticket',
+                                              'action': 'queue_stop', 'cancel_current': True})
+                qthread = threading.Thread(target=queue_call)
+                qthread.start()
+                blocked.wait(2)
+                qthread.join(0.5)
+                assert qthread.is_alive(), 'queue_stop should wait for the workspace lock'
+            finally:
+                ws.lock.release()
+                qthread.join(5)
+    finally:
+        ws.close()
+
+
+def test_ui_assets_reference_tickets():
+    """The web UI ships the tickets panel (button, handler, commands)."""
+    import re
+    static = Path(__file__).resolve().parents[1] / 'axiomant' / 'static'
+    html = (static / 'index.html').read_text()
+    js = (static / 'app.js').read_text()
+    assert 'id="tickets"' in html
+    assert "$('tickets').onclick = () => ticketsPanel();" in js
+    assert "action:'queue_start'" in js and "action:'create'" in js
+    assert "'/tickets':'tickets'" in js
+    css = (static / 'style.css').read_text()
+    assert '.ticket' in css and '.badge.running' in css
+
+
+def test_queue_setting_via_generic_settings_ui(tmp_path):
+    """queue.* keys are editable through the generic settings operation."""
+    from axiomant.web_controls import EDITABLE, manage
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, QuietModel())
+    try:
+        assert 'queue.poll_interval' in EDITABLE and 'queue.enabled' in EDITABLE
+        manage(ws, {'op': 'setting', 'id': 'queue.poll_interval', 'value': '12'})
+        assert ws.cfg.queue.poll_interval == 12.0
+        assert ws.ticket_queue.poll_interval == 12.0
+        manage(ws, {'op': 'setting', 'id': 'queue.start_hour', 'value': '5'})
+        assert ws.ticket_queue.work_start == 5
+    finally:
+        ws.close()

@@ -14,7 +14,7 @@ from .reminders import parse_trigger_at
 from .web_mcp import inventory, manage_mcp
 
 
-EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'titles') or s.key in {
+EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'titles', 'queue') or s.key in {
     'llm.temperature', 'llm.max_tokens', 'llm.max_tool_rounds', 'llm.request_timeout',
     'llm.supports_vision', 'llm.system_prompt', 'shell.timeout', 'shell.max_output_chars',
     'ui.show_thinking', 'ui.fold_thinking', 'ui.fold_tools', 'ui.markdown', 'reminders.poll_interval',
@@ -107,6 +107,13 @@ def configure(ws, op, key, value, persist):
     if key == 'reminders.poll_interval':
         ws.dispatcher.interval = value
         ws.dispatcher.wake.set()
+    if key.startswith('queue.'):
+        # The queue worker reads its window and interval from the live config
+        # copy; refresh the dispatcher view so changes take effect at once.
+        with ws.ticket_queue.lock:
+            ws.ticket_queue.work_start = cfg.queue.start_hour
+            ws.ticket_queue.work_end = cfg.queue.end_hour
+            ws.ticket_queue.poll_interval = cfg.queue.poll_interval
 
 
 def manage(ws, body):
@@ -165,58 +172,115 @@ def manage(ws, body):
         raise HTTPException(400)
     return {}
 
-def ticket_list(ws, project):
-    db=ws.store.db
-    tickets=db.list_tickets(project)
-    return [{'id':t.id,'status':t.status,'priority':t.priority,'title':t.title} for t in tickets]
+TICKET_STATUSES = ('draft', 'ready', 'running', 'review', 'done', 'needs-human', 'blocked')
+
+# Statuses the UI may set manually. 'running' belongs to the queue worker
+# (exclusive-model claims); manual transitions into it are rejected.
+MANUAL_STATUSES = ('draft', 'ready', 'review', 'done', 'needs-human', 'blocked')
+
+
+def ticket_list(ws, project, status=None):
+    db = ws.store.db
+    if status and status not in TICKET_STATUSES:
+        raise ValueError('Unknown ticket status')
+    tickets = db.list_tickets(project, status=status)
+    return [dict(t.to_dict()) for t in tickets]
 
 
 def queue_config(ws):
     cfg = ws.cfg.queue
     return {'enabled': bool(cfg.enabled), 'start_hour': int(cfg.start_hour),
-            'end_hour': int(cfg.end_hour), 'poll_interval': float(cfg.poll_interval)}
+            'end_hour': int(cfg.end_hour), 'poll_interval': float(cfg.poll_interval),
+            'claim_timeout': float(cfg.claim_timeout)}
+
+
+def queue_status(ws):
+    """Full queue picture for the UI: config, live status, in-window flag."""
+    with ws.ticket_queue.lock:
+        status = ws._queue_status_locked()
+    status.update(window_open=ws.ticket_queue.is_queue_window(),
+                  config=queue_config(ws))
+    return status
 
 
 def ticket_actions(ws, body):
-    """Handle ticket/queue control actions posted from the web UI."""
+    """Handle ticket/queue control actions posted from the web UI.
+
+    Locking: queue start/stop/config swap shared state with the worker, so
+    they run under the workspace lock. Everything else touches only the
+    SQLite layer (own transactions) and the dispatcher lock, and must never
+    queue behind a busy worker tick.
+    """
     action = str(body.get('action', ''))
     if action == 'list':
         project = str(body.get('project', '')).strip()
         if not project:
             raise ValueError('project required')
-        return {'tickets': ticket_list(ws, project)}
+        return {'tickets': ticket_list(ws, project, body.get('status'))}
     if action == 'detail':
         t = ticket_detail(ws, str(body.get('tid', '')), str(body.get('project', '')))
         if t is None:
             raise HTTPException(404, 'Ticket not found')
         return {'ticket': t}
     if action == 'queue_status':
-        return ws.queue_status()
-    if action == 'queue_start' or action == 'queue_stop':
-        return ws.queue_control(action[6:] if action.startswith('queue_') else action,
-                                cancel_current=bool(body.get('cancel_current')))
+        return queue_status(ws)
+    if action in ('queue_start', 'queue_stop'):
+        with ws.lock:
+            return ws.queue_control(action[len('queue_'):],
+                                    cancel_current=bool(body.get('cancel_current')))
     if action == 'queue_config_set':
-        return ws.queue_config_set(body)
+        with ws.lock:
+            return ws.queue_config_set(body)
     if action == 'update_status':
-        t = ws.store.db.update_ticket_status(str(body.get('tid', '')),
-                                             str(body.get('project', '')),
-                                             str(body.get('status', '')),
+        tid = str(body.get('tid', ''))
+        project = str(body.get('project', ''))
+        status = str(body.get('status', ''))
+        if status not in MANUAL_STATUSES:
+            raise ValueError(f'Manual status changes to {status!r} are not allowed')
+        t = ws.store.db.update_ticket_status(tid, project, status,
                                              body.get('blocked_reason'))
         if t is None:
-            raise ValueError('Ticket not found')
+            raise HTTPException(404, 'Ticket not found')
+        _release_manual_claim(ws, tid, project, status)
         return {'ok': True, 'status': t.status}
     if action == 'update_description':
         t = ws.store.db.update_ticket_description(str(body.get('tid', '')),
                                                   str(body.get('project', '')),
                                                   str(body.get('description', '')))
         if t is None:
-            raise ValueError('Ticket not found')
+            raise HTTPException(404, 'Ticket not found')
         return {'ok': True}
+    if action == 'create':
+        title = str(body.get('title', '')).strip()
+        if not title:
+            raise ValueError('Ticket title required')
+        project = str(body.get('project', '')).strip()
+        if not project:
+            raise ValueError('project required')
+        t = ws.store.db.create_ticket(project, title,
+                                      str(body.get('description', '')),
+                                      int(body.get('priority', 0)),
+                                      str(body.get('model_hint', '')).strip() or None,
+                                      created_by='web')
+        return {'ok': True, 'ticket': dict(t.to_dict())}
     raise ValueError('Unknown ticket action')
 
 
+def _release_manual_claim(ws, tid, project, status):
+    """A manual move out of 'running' ends the claim: release its model lock."""
+    ticket = ws.ticket_claims.pop(tid, None)
+    if ticket is not None:
+        model_id = getattr(ticket, 'model_hint', None) or ws.cfg.llm.model
+        ws.ticket_queue.release(ticket, model_id)
+        return
+    # The claim may live in the dispatcher only (claimed via the agent tool).
+    current = ws.ticket_queue.current_ticket
+    if current is not None and current.id == tid:
+        ws.ticket_queue.release(current, current.model_hint or '')
+
+
 def ticket_detail(ws, ticket_id, project):
-    t=ws.store.db.get_ticket(ticket_id, project)
+    t = ws.store.db.get_ticket(ticket_id, project)
     if not t:
         return None
-    return {'id':t.id,'status':t.status,'title':t.title,'description':t.description,'priority':t.priority}
+    return dict(t.to_dict())

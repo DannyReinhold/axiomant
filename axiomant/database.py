@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -636,11 +636,45 @@ class Database:
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self.transaction() as db:
             cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?", (ticket_id, project)).fetchone()
-            if cur:
-                self._validate_ticket_transition(cur["status"], status)
+            if cur is None:
+                return None
+            self._validate_ticket_transition(cur["status"], status)
             db.execute('UPDATE tickets SET status=?, updated_at=?, blocked_reason=? WHERE id=? AND project=?',
                        (status, now, blocked_reason, ticket_id, project))
         return self.get_ticket(ticket_id, project)
+
+    def touch_ticket(self, ticket: Ticket) -> None:
+        """Refresh updated_at of a running ticket so the reclaim heartbeat
+        keeps a long-running claim from being mistaken for a crashed one."""
+        if ticket.status != 'running':
+            return
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with self.transaction() as db:
+            db.execute("UPDATE tickets SET updated_at=? WHERE id=? AND project=? AND status='running'",
+                       (now, ticket.id, ticket.project))
+
+    def reclaim_stale_tickets(self, timeout_seconds: float) -> list[Ticket]:
+        """Crash recovery: move 'running' tickets whose updated_at is older
+        than timeout_seconds back to 'ready'. Returns the recovered tickets.
+
+        The check and the update run inside one BEGIN IMMEDIATE transaction,
+        so a reclaim can never race a live claim. timeout_seconds <= 0
+        disables the reclaim.
+        """
+        if timeout_seconds <= 0:
+            return []
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(seconds=timeout_seconds)).isoformat(timespec="microseconds")
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT id, project FROM tickets WHERE status='running' AND updated_at < ?",
+                (cutoff,)).fetchall()
+            for row in rows:
+                db.execute("UPDATE tickets SET status='ready', updated_at=?, blocked_reason=? "
+                           "WHERE id=? AND project=? AND status='running'",
+                           (datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                            'claim reclaimed after timeout', row["id"], row["project"]))
+        return [self.get_ticket(r["id"], r["project"]) for r in rows]
 
     def update_ticket_description(self, ticket_id: str, project: str, description: str) -> Ticket | None:
         now = datetime.now(timezone.utc).isoformat(timespec='microseconds')
@@ -649,22 +683,27 @@ class Database:
                        (description, now, ticket_id, project))
         return self.get_ticket(ticket_id, project)
 
-    def claim_next_ticket(self, project: str) -> Ticket | None:
+    def claim_next_ticket(self, project: str, skip_ids: tuple[str, ...] = ()) -> Ticket | None:
         """Atomically move the highest-priority ready ticket to running.
 
         Selection (priority DESC, oldest first) and the ready->running update
         happen inside one BEGIN IMMEDIATE transaction, so two concurrent claims
-        cannot take the same ticket. Returns None when no ready ticket exists.
+        cannot take the same ticket. Candidates in ``skip_ids`` (e.g. busy
+        exclusive models) are skipped, not claimed. Returns None when no
+        claimable ready ticket exists.
         """
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        placeholders = ",".join("?" * len(skip_ids)) if skip_ids else ""
+        exclusion = f"AND id NOT IN ({placeholders})" if skip_ids else ""
         with self.transaction() as db:
-            row = db.execute("SELECT id FROM tickets WHERE project=? AND status='ready' "
-                             "ORDER BY priority DESC, created_at ASC LIMIT 1",
-                             (project,)).fetchone()
-            if row is None:
-                return None
-            db.execute("UPDATE tickets SET status='running', updated_at=? WHERE id=? AND project=?",
-                       (now, row["id"], project))
-            return self._ticket_from_row(db.execute(
-                "SELECT * FROM tickets WHERE id=? AND project=?", (row["id"], project)).fetchone())
+            rows = db.execute(
+                "SELECT id FROM tickets WHERE project=? AND status='ready' "
+                + exclusion + " ORDER BY priority DESC, created_at ASC",
+                (project, *skip_ids)).fetchall()
+            for row in rows:
+                db.execute("UPDATE tickets SET status='running', updated_at=? WHERE id=? AND project=?",
+                           (now, row["id"], project))
+                return self._ticket_from_row(db.execute(
+                    "SELECT * FROM tickets WHERE id=? AND project=?", (row["id"], project)).fetchone())
+            return None
 

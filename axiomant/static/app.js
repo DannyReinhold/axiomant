@@ -584,6 +584,11 @@ function render(data) {
     sidebar();
     showTitle();
   }
+  // Keep the tickets panel in sync with the active project.
+  if (panel.open && $('panelTitle').textContent === 'Tickets & queue' && !fields.inert) {
+    const shown = project;
+    if (shown !== ticketsPanelProject) { ticketsPanelProject = shown; ticketsPanel(); }
+  }
   activeTurn = data.turn || null;
   stopping = !!data.stopping;
   updateSend();
@@ -1150,6 +1155,125 @@ $('reminders').onclick = () => openPanel('Reminders', info => {
   }
 });
 
+// -- Tickets & processing queue ------------------------------------------------
+// Status machine mirrored from Database._TICKET_TRANSITIONS. 'running' is
+// owned by the queue worker, so manual transitions never target it.
+const TICKET_FLOW = {
+  draft: ['ready', 'needs-human'],
+  ready: ['needs-human', 'blocked'],
+  running: ['review', 'needs-human', 'blocked'],
+  review: ['done'],
+  'needs-human': ['ready', 'draft'],
+  blocked: ['ready', 'needs-human'],
+  done: [],
+};
+const STATUS_LABEL = {draft: 'Draft', ready: 'Ready', running: 'Running', review: 'In review',
+  done: 'Done', 'needs-human': 'Needs human', blocked: 'Blocked'};
+function ticketActions(t) {
+  // Buttons offered per status; all map to the same validated API call.
+  const out = [];
+  for (const target of TICKET_FLOW[t.status] || []) out.push([target, `Move to ${STATUS_LABEL[target]}`]);
+  return out;
+}
+let ticketsPanelProject = null;
+async function ticketsPanel() {
+  ticketsPanelProject = project;
+  const gen = ++panelGeneration;
+  $('panelTitle').textContent = 'Tickets & queue';
+  $('feedback').textContent = 'Loading…';
+  fields.replaceChildren();
+  if (!panel.open) panel.showModal();
+  try {
+    const [status, list] = await Promise.all([
+      api('', {op: 'ticket', action: 'queue_status'}),
+      api('', {op: 'ticket', action: 'list', project})]);
+    if (gen !== panelGeneration) return;
+    $('feedback').textContent = '';
+    renderQueue(status);
+    renderTickets(list.tickets);
+  } catch (err) { $('feedback').textContent = err.message; }
+}
+function renderQueue(status) {
+  const reload = () => ticketsPanel();
+  fields.append(element('h3', 'Processing queue'));
+  const line = element('div', '', 'queue-status');
+  const dot = element('span', '', 'queue-dot' + (status.running ? ' on' : ''));
+  const window_note = status.window_open ? 'window open now' : 'outside the work window';
+  line.append(dot, element('span', status.running ? `Queue running · ${window_note}` : `Queue stopped · ${window_note}`));
+  if (status.current) line.append(element('small', `working on ${status.current}`));
+  fields.append(line);
+  const buttons = element('div', '');
+  if (status.running) {
+    buttons.append(button('Stop after current', () => manage({op:'ticket', action:'queue_stop'}, reload)));
+    buttons.append(button('Stop & release now', () => manage({op:'ticket', action:'queue_stop', cancel_current:true}, reload), 'danger'));
+  } else {
+    buttons.append(button('Start queue', () => manage({op:'ticket', action:'queue_start'}, reload), 'accent'));
+  }
+  fields.append(buttons);
+  const cfg = status.config;
+  const enabled = element('input'); enabled.type = 'checkbox'; enabled.checked = !!cfg.enabled;
+  const start = input('number', '17', String(cfg.start_hour)); start.min = 0; start.max = 23;
+  const end = input('number', '9', String(cfg.end_hour)); end.min = 0; end.max = 23;
+  const poll = input('number', '60', String(cfg.poll_interval)); poll.min = 1; poll.step = '1';
+  const timeout = input('number', '3600', String(cfg.claim_timeout)); timeout.min = 0; timeout.step = '1';
+  form('Save queue settings', () => manage({op:'ticket', action:'queue_config_set',
+    enabled: enabled.checked, start_hour: start.value, end_hour: end.value,
+    poll_interval: poll.value, claim_timeout: timeout.value}, reload),
+    field('Automatic processing (enabled on server start)', enabled),
+    field('Window start hour (server time)', start),
+    field('Window end hour (exclusive; start > end wraps midnight)', end),
+    field('Poll interval (seconds)', poll),
+    field('Stuck-claim recovery (seconds, 0 = off)', timeout),
+    element('small', 'Default window 17:00–09:00 = outside work hours. A manual start runs outside the window until stopped. Stuck “running” tickets return to “ready” after the recovery timeout.'));
+}
+function renderTickets(tickets) {
+  const reload = () => ticketsPanel();
+  fields.append(element('h3', `Tickets · ${project || 'No project'}`));
+  if (!project) { fields.append(element('p', 'Open a chat with a project to see its tickets.')); return; }
+  const title = input('text', 'What needs to be done?');
+  const desc = element('textarea', ''); desc.rows = 2;
+  const prio = input('number', '0', '0'); prio.min = -99; prio.max = 99;
+  const hint = input('text', 'optional model id'); hint.required = false;
+  form('Create ticket', () => manage({op:'ticket', action:'create', project,
+    title: title.value, description: desc.value, priority: prio.value, model_hint: hint.value}, reload),
+    field('Title', title), field('Description', desc), field('Priority', prio), field('Model hint', hint));
+  if (!tickets.length) fields.append(element('p', 'No tickets in this project yet.'));
+  for (const t of tickets) {
+    const card = element('section', '', 'ticket');
+    const meta = element('div', '', 'meta');
+    meta.append(element('span', `badge ${t.status}`, 'badge ' + t.status),
+      element('small', `${STATUS_LABEL[t.status] || t.status} · priority ${t.priority}`));
+    if (t.model_hint) meta.append(element('small', `model ${t.model_hint}`));
+    card.append(meta);
+    const titleBox = element('div', t.title, 'title');
+    card.append(titleBox);
+    if (t.description) card.append(element('div', t.description, 'desc'));
+    if (t.blocked_reason) card.append(element('small', `Reason: ${t.blocked_reason}`));
+    const actions = element('div', '');
+    const reason = input('text', 'optional reason');
+    reason.required = false;
+    reason.hidden = true;
+    for (const [target, label] of ticketActions(t)) {
+      const needsReason = target === 'blocked' || target === 'needs-human';
+      const b = button(label, () => {
+        if (needsReason && reason.hidden) { reason.hidden = false; return; }
+        manage({op:'ticket', action:'update_status', project, tid: t.id, status: target,
+          ...(needsReason && reason.value.trim() ? {blocked_reason: reason.value.trim()} : {})}, reload);
+      });
+      actions.append(b);
+    }
+    card.append(reason);
+    if (t.status === 'review') actions.append(button('Approve (done)', () => manage({op:'ticket', action:'update_status', project, tid: t.id, status:'done'}, reload), 'accent'));
+    const descEdit = input('text', 'Edit description'); descEdit.value = t.description;
+    const save = button('Save description', () => manage({op:'ticket', action:'update_description',
+      project, tid: t.id, description: descEdit.value}, reload));
+    actions.append(save);
+    card.append(actions, field('Description', descEdit));
+    fields.append(card);
+  }
+}
+$('tickets').onclick = () => ticketsPanel();
+
 // Composer commands are routed before chat submission. Never send an
 // unrecognized slash command (possibly containing credentials) to the LLM.
 const commands = {
@@ -1158,6 +1282,7 @@ const commands = {
   export:'[json|md] · Download chat', compact:'Summarize older messages with the model',
   model:'[selector] · Select next reply', models:'Browse catalog', tools:'List tools available to the model',
   presets:'Browse shared media presets', mcp:'Manage MCP servers', config:'[get|set|mcp] · Server settings', reminders:'[cancel id] · Scheduled tasks',
+  tickets:'Manage project tickets and the processing queue',
   projects:'Manage projects', project:'[name|off|add name [path]] · Project scope',
   memory:'[list|add key text|show key|remove id|restore id]', topic:'[list|add name description|set name|clear|remove name]',
   context:'[text] · Global context', system:'[text] · Server session prompt', thinking:'[on|off|fold] · Reasoning',
@@ -1235,7 +1360,8 @@ function commandKey(event) {
 async function runCommand(line) {
   const cmd = line.toLowerCase().replace(/\s+/g, ' ');
   const shortcuts = {'/presets':'presets', '/models':'model', '/projects':'projects', '/project list':'projects',
-    '/reminders':'reminders', '/config':'settings', '/config show':'settings', '/config list':'settings',
+    '/reminders':'reminders', '/tickets':'tickets', '/ticket':'tickets',
+    '/config':'settings', '/config show':'settings', '/config list':'settings',
     '/mcp':'mcp', '/mcp list':'mcp', '/mcp add':'mcp', '/config mcp':'mcp', '/config mcp list':'mcp', '/config mcp add':'mcp',
     '/quit':'lock', '/q':'lock', '/exit':'lock', '/help':'commands', '/':'commands'};
   suggestions.hidden = true;
