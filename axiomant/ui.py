@@ -937,6 +937,32 @@ class InteractiveApp(ConfigUI):
             self.console.print(f"[red]{exc}[/]")
 
     # -- slash commands -----------------------------------------------------------
+    def _handle_ticket_detail(self, args):
+        parts=args.split()
+        if not parts:
+            self.console.print('Usage: /ticket <id> [ready|done]')
+            return
+        tid=parts[0]
+        project=self.chat.project or ''
+        if not project:
+            self.console.print('[red]No project selected[/red]')
+            return
+        t=self.store.db.get_ticket(tid, project)
+        if not t:
+            self.console.print('Ticket not found')
+            return
+        if len(parts)>1:
+            new_status=parts[1].lower()
+            try:
+                self.store.db.update_ticket_status(t.id, project, new_status)
+                self.console.print(f'Ticket {t.id[:8]} -> {new_status}')
+            except Exception as e:
+                self.console.print(f'[red]{e}[/red]')
+            return
+        self.console.print(f"{t.id} [{t.status}] p{t.priority}")
+        self.console.print(f"Title: {t.title}")
+        self.console.print(f"Description: {t.description}")
+
     def _handle_tickets(self, args):
         project = self.chat.project or ''
         if not project:
