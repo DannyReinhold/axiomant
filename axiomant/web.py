@@ -168,6 +168,9 @@ class Workspace:
         self.allow_stdio = allow_stdio
         self.cfg = deepcopy(cfg)
         self.cfg.shell.confirm = True
+        from .dispatcher import TicketQueueDispatcher
+        self.dispatcher = ReminderDispatcher
+        self.ticket_queue = TicketQueueDispatcher(self.store.db, self.cfg, work_hours=(self.cfg.queue.start_hour, self.cfg.queue.end_hour))
         self.dispatcher = ReminderDispatcher(cfg.reminders_dir, cfg.reminders.poll_interval, self.dispatch)
         if not self.cfg.llm.system_prompt.strip():
             self.cfg.llm.system_prompt = (
