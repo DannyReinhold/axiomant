@@ -1,13 +1,14 @@
 """Chat titles: the model names the topic; a manual rename always wins."""
 
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 from axiomant import titles
-from axiomant.config import AppConfig
+from axiomant.config import AppConfig, load_config
 from axiomant.config_io import apply_setting
 from axiomant.migrations import STEPS
 from axiomant.storage import ChatStore
@@ -29,6 +30,11 @@ class Model:
 @pytest.fixture(autouse=True)
 def local_source(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+
+
+@pytest.fixture
+def store(ws):
+    return ws.store
 
 
 @pytest.fixture
@@ -61,25 +67,30 @@ def test_first_turn_renames_to_the_topic(ws, monkeypatch):
     assert ws.store.get(key).title == 'Deploy-Fehler im Dockerfile'
 
 
-def test_rename_wins_even_while_titling_runs(ws, monkeypatch):
-    # A rename before any generated title must survive every later attempt.
+def test_rename_during_title_generation_wins(ws, monkeypatch):
+    """A rename during title generation must win over the generated title."""
     key = ws.action({'prompt': 'Erste Nachricht.'})['id']
     ws.wait(key, timeout=10)
+    ws.cfg.titles.mode = '2'
+    calls = []
+
+    def generate(messages):
+        calls.append(messages)
+        return 'Automatisches Ziel'
+
+    monkeypatch.setattr(ws.titles, 'generate', generate)
     deadline = time.monotonic() + 5
     while ws.title_workers and time.monotonic() < deadline:
         time.sleep(0.01)
-    ws.action({'op': 'rename', 'id': key, 'value': 'Mein Titel'})
-    assert ws.store.get(key).title == 'Mein Titel'
-    assert ws.store.db.chat_row(key)['title_auto'] == 'manual'  # Renamed counts as manual now.
+    assert len(calls) == 1
+    assert ws.store.db.chat_row(key)['title'] == 'Automatisches Ziel'
 
-    def generate(messages):
-        return 'Waehrend der Anfrage generiert'
-
-    monkeypatch.setattr(ws.titles, 'generate', generate)
+    ws.action({'op': 'rename', 'id': key, 'value': 'Manuelles Ziel'})
     start(ws, 'Zweite Nachricht.', key)
     start(ws, 'Dritte Nachricht.', key)
     start(ws, 'Vierte Nachricht.', key)
-    assert ws.store.get(key).title == 'Mein Titel'
+    assert ws.store.get(key).title == 'Manuelles Ziel'
+    assert ws.store.db.chat_row(key)['title_auto'] == 'manual'
 
 
 def test_never_counts_but_never_renames(ws, monkeypatch):
@@ -151,14 +162,17 @@ def test_every_message_mode_needs_no_model():
 
 
 def test_existing_titles_stay_manual(tmp_path):
-    """A database from the previous schema keeps its titles untouched."""
+    """Migration preserves titles and counts every chat's user messages."""
     db_dir = tmp_path / 'db'
     store = ChatStore(db_dir)
-    old = store.draft()
-    old.title = 'Frueher angelegt'
-    old.messages = [{'role': 'user', 'content': 'hallo'}, {'role': 'assistant', 'content': 'hi'},
-                    {'role': 'user', 'content': 'hey'}]
-    store.save(old)
+    named = store.draft()
+    named.title = 'Frueher angelegt'
+    named.messages = [{'role': 'user', 'content': 'hallo'}, {'role': 'assistant', 'content': 'hi'},
+                      {'role': 'user', 'content': 'hey'}]
+    store.save(named)
+    fallback = store.draft()
+    fallback.messages = [{'role': 'user', 'content': 'noch einer'}]
+    store.save(fallback)
     path = db_dir / 'axiomant.sqlite3'
     raw = sqlite3.connect(path)
     try:
@@ -174,6 +188,108 @@ def test_existing_titles_stay_manual(tmp_path):
             STEPS['workspace'][-1](conn)
     finally:
         conn.close()
-    row = ChatStore(db_dir).db.chat_row(old.id)
-    assert (row['title'], row['title_auto'], row['turns']) == ('Frueher angelegt', '', 2)
+    db = ChatStore(db_dir).db
+    assert dict(db.chat_row(named.id))['turns'] == 2
+    assert dict(db.chat_row(named.id))['title_auto'] == ''
+    assert dict(db.chat_row(fallback.id))['turns'] == 1
 
+
+def test_stale_full_save_cannot_replace_a_manual_title(store):
+    chat = store.create(title='fallback')
+    chat.messages = [{'role': 'user', 'content': ' Frage '}]
+    store.save(chat)
+    store.rename(chat.id, 'Manuell')
+
+    # This is an agent holding an older in-memory Chat object.
+    stale = store.get(chat.id)
+    stale.title = 'fallback'
+    stale.title_auto = ''
+    stale.messages.append({'role': 'assistant', 'content': 'Antwort'})
+    store.save(stale)
+    row = store.db.chat_row(chat.id)
+    assert row['title'] == 'Manuell'
+    assert row['title_auto'] == 'manual'
+
+
+def test_automatic_title_cannot_overwrite_a_concurrent_rename(store):
+    chat = store.create(title='fallback')
+    before = store.db.chat_row(chat.id)
+    store.rename(chat.id, 'Manuell waehrend Generierung')
+    changed = store.db.record_turn(chat.id, 'Automatisch', '2')
+    assert not changed
+    row = store.db.chat_row(chat.id)
+    assert row['title'] == 'Manuell waehrend Generierung'
+    assert row['title_auto'] == 'manual'
+    assert row['turns'] == before['turns'] + 1
+
+
+def test_only_one_automatic_title_wins_a_concurrent_update(store):
+    chat = store.create(title='fallback')
+    barrier = threading.Barrier(2)
+    results = []
+    errors = []
+
+    def update(title):
+        try:
+            barrier.wait(timeout=5)
+            results.append(store.db.record_turn(chat.id, title, '2'))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=update, args=(name,)) for name in ('Erstes Thema', 'Zweites Thema')]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not errors
+    assert all(not thread.is_alive() for thread in threads)
+    row = store.db.chat_row(chat.id)
+    assert sum(results) == 1
+    assert row['title'] in ('Erstes Thema', 'Zweites Thema')
+    assert row['title_auto'] == '2'
+
+
+def test_title_settings_are_applied_and_persisted_together(ws):
+    response = ws.action({'op': 'setting', 'id': 'titles', 'value': {'model': '', 'mode': '3'}})
+    assert response == {}
+    assert ws.cfg.titles.model == ''
+    assert ws.cfg.titles.mode == '3'
+    assert 'mode = "3"' in ws.cfg.config_path.read_text()
+    with pytest.raises(ValueError):
+        ws.action({'op': 'setting', 'id': 'titles', 'value': {'model': '', 'mode': '1'}})
+    assert ws.cfg.titles.mode == '3'
+
+
+def test_title_settings_survive_a_config_reload(ws):
+    ws.action({'op': 'setting', 'id': 'titles', 'value': {'model': '', 'mode': '3'}})
+    class Args:
+        config = ws.cfg.config_path
+    assert load_config(Args()).titles.mode == '3'
+
+
+def test_title_generation_uses_and_closes_a_dedicated_client(ws, monkeypatch):
+    import axiomant.llm as llm_module
+
+    created = []
+
+    class Client:
+        def __init__(self, cfg):
+            self.cfg = cfg
+            self.closed = False
+            created.append(self)
+
+        def stream_chat(self, messages, tools=None, model=None, max_tokens=None):
+            assert model == 'test'
+            assert max_tokens == 120
+            yield 'content', '  **Docker-Titel**  '
+            yield 'done', 'stop'
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(llm_module, 'LLMClient', Client)
+    title = ws.titles.generate([{'role': 'user', 'content': 'Docker Problem'}])
+    assert title == 'Docker-Titel'
+    assert len(created) == 1
+    assert created[0].closed
+    assert created[0] is not ws.client

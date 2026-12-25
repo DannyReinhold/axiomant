@@ -245,6 +245,8 @@ def get_setting(cfg: AppConfig, key: str) -> Any:
 
 def apply_setting(cfg: AppConfig, key: str, raw: str) -> Any:
     """Validate, coerce and apply one setting to the live config. Returns value."""
+    if key == "titles":
+        return apply_title_settings(cfg, raw)
     spec = find_setting(key)
     if spec is None:
         raise ValueError(f"unknown setting {key!r} - see /config list")
@@ -256,6 +258,20 @@ def apply_setting(cfg: AppConfig, key: str, raw: str) -> Any:
     return value
 
 
+def apply_title_settings(cfg: AppConfig, raw: Any) -> None:
+    """Apply title model and cadence together, validating their combination."""
+    if not isinstance(raw, dict) or set(raw) != {"model", "mode"}:
+        raise ValueError("titles requires model and mode")
+    model = str(raw.get("model") or "").strip()
+    mode = str(raw.get("mode") or "").strip().lower()
+    if mode not in ("never", "first") and (not mode.isdigit() or not 2 <= int(mode) <= 999):
+        raise ValueError("titles.mode must be never, first or a whole number from 2 to 999")
+    if mode == "never":
+        model = ""
+    cfg.titles.model = model
+    cfg.titles.mode = mode
+
+
 # -- persistence --------------------------------------------------------------------
 
 
@@ -264,6 +280,15 @@ def save_setting(path: Path, spec: SettingSpec, value: Any) -> None:
     with file_lock(path.with_name(path.name + ".lock")):
         editor = TomlEditor(_read_text(path))
         editor.set_key(spec.section, spec.toml_key, serialize_value(value))
+        _write(path, editor.text(), locked=True)
+
+
+def save_title_settings(path: Path, value: dict) -> None:
+    """Write title model and cadence together, preserving comments."""
+    with file_lock(path.with_name(path.name + ".lock")):
+        editor = TomlEditor(_read_text(path))
+        editor.set_key("titles", "model", serialize_value(value["model"]))
+        editor.set_key("titles", "mode", serialize_value(value["mode"]))
         _write(path, editor.text(), locked=True)
 
 

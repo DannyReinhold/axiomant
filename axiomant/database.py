@@ -326,31 +326,45 @@ class Database:
         """True when the current title is a fallback that may be replaced automatically."""
         return not (self.chat_row(chat_id)['title_auto'] or '').strip()
 
-    def record_turn(self, chat_id: str, title: str, auto: str) -> bool:
-        """Count one finished exchange and adopt an automatic title when due.
+    def record_turn(self, chat_id: str, title: str = '', auto: str = '') -> bool:
+        """Count an exchange and conditionally adopt an automatic title.
 
-        Returns True when the title changed. A renamed chat keeps its title:
-        only an empty title or a previously generated one is replaced.
+        The title write is conditional on the metadata seen before the model
+        request. A manual rename or newer generated title therefore wins.
+        Turn counting still happens when no title update is allowed.
         """
         with self.transaction() as db:
             row = db.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
             if row is None:
                 raise ValueError("Chat not found")
-            fallback = not row['title_auto'].strip()
-            turns = row['turns'] + 1
-            old = row['revision']
-            db.execute("UPDATE chats SET turns=? WHERE id=?", (turns, chat_id))
-            if not auto.strip() or not fallback or not title or title == row['title']:
-                return False
-            db.execute("UPDATE chats SET title=?,title_auto=?,updated_at=? WHERE id=? AND revision=?",
-                       (title, auto, time.time(), chat_id, old))
-            return bool(title)
+            now = time.time()
+            can_adopt = not row['title_auto'].strip() and title.strip() and title != row['title']
+            if auto.strip() and can_adopt:
+                changed = db.execute(
+                    """UPDATE chats SET title=?,title_auto=?,updated_at=?,revision=revision+1,
+                       turns=turns+1 WHERE id=? AND revision=? AND title_auto=''""",
+                    (title, auto, now, chat_id, row['revision']),
+                ).rowcount
+                return bool(changed)
+            # A denied title update still counts the completed exchange exactly once.
+            db.execute("UPDATE chats SET turns=turns+1 WHERE id=?", (chat_id,))
+            return False
 
     def set_title(self, chat_id: str, title: str) -> bool:
-        """Rename a chat; automatic titles stop replacing it for good."""
+        """Set a manual title and lock it against automatic replacement."""
+        title = title.strip()
+        if not title:
+            raise ValueError('Enter a title')
         with self.transaction() as db:
-            return bool(db.execute("UPDATE chats SET title=?,title_auto='manual' WHERE id=?",
-                                   (title, chat_id)).rowcount)
+            row = db.execute("SELECT revision FROM chats WHERE id=?", (chat_id,)).fetchone()
+            if row is None:
+                return False
+            changed = db.execute(
+                """UPDATE chats SET title=?,title_auto='manual',updated_at=?,revision=revision+1
+                   WHERE id=? AND revision=?""",
+                (title, time.time(), chat_id, row['revision']),
+            ).rowcount
+            return bool(changed)
 
     def get_chat(self, chat_id: str) -> Chat | None:
         rows = self.read("SELECT * FROM chats WHERE id=?", (chat_id,))
@@ -373,11 +387,13 @@ class Database:
                 """INSERT INTO chats
                    (id,title,created_at,updated_at,model,messages,revision,topic,topic_source,project,title_auto,turns)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(id) DO UPDATE SET title=excluded.title,
+                   ON CONFLICT(id) DO UPDATE SET
                    created_at=excluded.created_at,updated_at=excluded.updated_at,
                    model=excluded.model,messages=excluded.messages,revision=excluded.revision,
                    topic=excluded.topic,topic_source=excluded.topic_source,project=excluded.project,
-                   title_auto=excluded.title_auto,turns=excluded.turns""",
+                   title=CASE WHEN chats.title_auto='manual' THEN chats.title ELSE excluded.title END,
+                   title_auto=CASE WHEN chats.title_auto='manual' THEN 'manual' ELSE excluded.title_auto END,
+                   turns=CASE WHEN chats.title_auto='manual' THEN chats.turns ELSE excluded.turns END""",
                 (chat.id, chat.title, chat.created_at, chat.updated_at, chat.model,
                  json.dumps(chat.messages, ensure_ascii=False), chat.revision,
                  chat.topic, chat.topic_source, chat.project, chat.title_auto, chat.turns),

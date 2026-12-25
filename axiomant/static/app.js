@@ -1007,29 +1007,34 @@ async function maintenancePanel(action = 'status') {
     for (const name of report.backups) fields.append(element('div', name));
   } catch (err) { if (gen === panelGeneration) $('feedback').textContent = err.message; }
 }
-// Only the title model and its interval are configurable here.
+// Title model and cadence are saved together as one validated server operation.
 function titleSettings(info) {
   if (!catalog) return;
   fields.append(element('h3', 'Chat titles'));
   const spec = key => info.settings.find(s => s.key === key);
   const models = choose([['Each chat’s own model', ''], ...catalog.map(m => [m.name || m.id, m.id])]);
   models.value = spec('titles.model').value ?? '';
-  const when = choose([['After the first message', 'first'], ['Every message', 'never']]);
+  const when = choose([
+    ['After the first message', 'first'],
+    ['Every N messages', 'every'],
+    ['Never', 'never'],
+  ]);
   const mode = spec('titles.mode').value ?? 'first';
-  when.value = ['never', 'first'].includes(mode) ? mode : 'never';
-  const every = input('number', '5', /^[0-9]+$/.test(mode) && mode !== '1' ? mode : '');
+  when.value = ['never', 'first'].includes(mode) ? mode : 'every';
+  const every = input('number', '5', /^\d+$/.test(mode) ? mode : '');
   every.min = 2;
-  every.placeholder = 'leave empty when not every N messages';
-  fields.append(field('Title model', models),
-    element('small', 'Only user and assistant text is sent to it. Names you set yourself stay.'));
+  every.max = 999;
+  fields.append(field('Model that writes titles', models), field('Titles change', when),
+    field('Messages between title updates (when “Every N messages”)', every),
+    element('small', 'Only user and assistant text is sent to it. Manual names always stay.'));
   form('Save title settings', () => {
-    const turnOn = when.value === 'never' || !every.value.trim();
-    if (turnOn && models.value) manage({op:'setting', id:'titles.model', value:''});
-    else if (!turnOn) manage({op:'setting', id:'titles.model', value:models.value},
-      () => manage({op:'setting', id:'titles.mode', value:when.value === 'never' ? '' : every.value.trim()}));
-    else manage({op:'setting', id:'titles.mode', value:'never'});
+    const modeValue = when.value === 'every' ? every.value.trim() : when.value;
+    if (when.value === 'every' && (!/^\d+$/.test(modeValue) || Number(modeValue) < 2 || Number(modeValue) > 999)) {
+      $('feedback').textContent = 'Choose a whole number from 2 to 999.';
+      return;
+    }
+    manage({op:'setting', id:'titles', value:{model:models.value, mode:modeValue}}, () => panel.close());
   });
-  fields.append(when, every);
 }
 
 $('settings').onclick = () => openPanel('Settings', info => {
