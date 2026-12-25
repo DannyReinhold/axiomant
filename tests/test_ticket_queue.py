@@ -36,3 +36,20 @@ def test_queue_exclusive():
         db.update_ticket_status(t2.id,'p','ready')
         claimed2=dq.dispatch_one('p')
         assert claimed2 is None
+
+def test_queue_start_stop():
+    from axiomant.dispatcher import TicketQueueDispatcher
+    from axiomant.config import AppConfig
+    from axiomant.database import Database
+    from pathlib import Path
+    import tempfile
+    cfg=AppConfig()
+    with tempfile.TemporaryDirectory() as td:
+        db=Database(Path(td))
+        dq=TicketQueueDispatcher(db,cfg)
+        assert dq.is_running()==False
+        dq.start()
+        assert dq.is_running()==True
+        dq.stop(cancel_current=True)
+        assert dq.is_running()==False
+
