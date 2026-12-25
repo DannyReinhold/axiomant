@@ -519,7 +519,7 @@ class Workspace:
         if key:
             sug = self.project_suggestion(key)
             if sug:
-                data['projectSuggestion'] = {'project': sug['project'], 'confidence': sug['confidence'], 'reason': sug.get('reason',''), 'auto': sug.get('auto', False)}
+                data['projectSuggestion'] = {'project': sug['project'], 'confidence': sug['confidence'], 'reason': sug.get('reason',''), 'auto': sug.get('auto', False), 'new': sug.get('new', False)}
         if ui.markdown:
             for item in data.get('items', []):
                 if item['role'] == 'assistant':
@@ -603,14 +603,28 @@ class Workspace:
                         raise HTTPException(400, 'Specify a chat or the global policy')
                     self.store.db.set_web_tool_policy(kind, key, body.get('mode'))
                     return self.policy(kind, key)
+                if body["op"] == "create_project_and_assign":
+                    key = body.get("id","")
+                    proj = body.get("project","")
+                    if key and proj:
+                        db = self.store.db
+                        try:
+                            db.add_project(proj, create_under=self.cfg.projects_dir)
+                        except Exception:
+                            pass
+                        with self.store.turn_lock(key):
+                            chat = self.chat(key)
+                            chat.project = proj
+                            self.store.save(chat)
+                    return {}
                 if body["op"] == "project_assign":
                     key = body.get("id","")
                     proj = body.get("project","")
                     if key and proj:
-                        with ws.store.turn_lock(key):
-                            chat = ws.chat(key)
+                        with self.store.turn_lock(key):
+                            chat = self.chat(key)
                             chat.project = proj
-                            ws.store.save(chat)
+                            self.store.save(chat)
                     return {}
                 if body["op"] == "presets":
                     return media_presets.manage(self.store.db, self.cfg.catalog, body)

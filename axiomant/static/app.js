@@ -164,12 +164,20 @@ function setProject(name) {
 
 function showProjectSuggestion(sug){
   const bar = element('div','', 'project-suggest');
-  bar.textContent = `Project vorschlagen: ${sug.project} • ${Math.round(sug.confidence*100)}%`;
-  const accept = button('Zuordnen', ()=>{ post({op:'project_assign', id:id, project:sug.project}); });
+  const isNew = sug.new;
+  bar.textContent = `${isNew ? 'Neues Projekt vorschlagen' : 'Project vorschlagen'}: ${sug.project} • ${Math.round(sug.confidence*100)}%`;
+  const accept = button(isNew ? 'Projekt erstellen & zuordnen' : 'Zuordnen', ()=>{
+    if (isNew) {
+      // Create project then assign
+      post({op:'create_project_and_assign', id:id, project:sug.project});
+    } else {
+      post({op:'project_assign', id:id, project:sug.project});
+    }
+  });
   const ignore = button('Ignorieren', ()=>{ bar.remove(); });
   bar.append(accept, ignore);
   $('welcome').prepend(bar);
-  setTimeout(()=>bar.remove(), 30000);
+  setTimeout(()=>bar.remove(), 60000);
 }
 function showTitle() {
   const chat = chats.find(c => c.id === id);
