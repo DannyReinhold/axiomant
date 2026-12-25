@@ -955,6 +955,10 @@ class InteractiveApp(ConfigUI):
         if len(parts)>1:
             new_status=parts[1].lower()
             try:
+                if t.status == 'running' and new_status != 'running' and \
+                        self.agent is not None and self.agent.ticket_queue is not None and \
+                        t.id in self.agent.ticket_queue.claims:
+                    raise ValueError('Stop the running ticket turn before changing its status')
                 self.store.db.update_ticket_status(t.id, project, new_status)
                 self.console.print(f'Ticket {t.id[:8]} -> {new_status}')
             except Exception as e:

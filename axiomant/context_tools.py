@@ -143,15 +143,14 @@ def execute_ticket_tool(name: str, args: dict, db: Database, chat_id: str = "",
         if name == "update_ticket_status":
             tid = str(args.get("id"))
             before = db.get_ticket(tid, proj) if args.get("id") else None
-            t = db.update_ticket_status(tid, proj, str(args.get("status")),
+            target = str(args.get("status"))
+            if before is not None and before.status == "running" and target != "running":
+                if dispatcher is not None and tid in dispatcher.claims:
+                    return "ERROR: stop the running ticket turn before changing its status", False
+            t = db.update_ticket_status(tid, proj, target,
                                         args.get("blocked_reason"))
             if t is None:
                 return "Not found", False
-            # Leaving 'running' ends the claim: free the dispatcher's
-            # exclusive-model lock so the queue can keep working.
-            if before is not None and before.status == "running" and t.status != "running" \
-                    and dispatcher is not None:
-                dispatcher.release(before, before.model_hint or "")
             return f"Ticket {t.id} status -> {t.status}", True
         if name == "update_ticket_description":
             t = db.update_ticket_description(str(args.get("id")), proj, str(args.get("description")))
@@ -165,12 +164,13 @@ def execute_ticket_tool(name: str, args: dict, db: Database, chat_id: str = "",
         if name == "finish_ticket":
             tid = str(args.get("id"))
             before = db.get_ticket(tid, proj)
-            t = db.update_ticket_status(tid, proj, "review")
+            if before is not None and before.status == "running" \
+                    and dispatcher is not None and tid in dispatcher.claims:
+                return "ERROR: stop the running ticket turn before finishing it", False
+            t = db.update_ticket_status(tid, proj, "review",
+                                        expected_status=before.status if before else None)
             if t is None:
-                return "Not found", False
-            # Finishing a running ticket releases its exclusive-model lock.
-            if before is not None and before.status == "running" and dispatcher is not None:
-                dispatcher.release(before, before.model_hint or "")
+                return "Not found or ticket changed", False
             return f"Ticket {t.id} -> review", True
     except Exception as e:
         return f"ERROR: {e}", False

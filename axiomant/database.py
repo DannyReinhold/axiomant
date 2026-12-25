@@ -167,7 +167,8 @@ class Database:
     _TICKET_TRANSITIONS = {
         "draft": {"ready","needs-human"},
         "ready": {"running","needs-human","blocked"},
-        "running": {"review","needs-human","blocked"},
+        # Failed/cancelled queue turns must be able to return their claim.
+        "running": {"review","ready","needs-human","blocked"},
         "review": {"done","running"},
         "needs-human": {"ready","draft"},
         "blocked": {"ready","needs-human"},
@@ -616,8 +617,11 @@ class Database:
                       created_at=r['created_at'], updated_at=r['updated_at'], created_by=r['created_by'],
                       assignee=r['assignee'], blocked_reason=r['blocked_reason'])
 
-    def get_ticket(self, ticket_id: str, project: str = '') -> Ticket | None:
-        rows = self.read('SELECT * FROM tickets WHERE id=? AND project=?', (ticket_id, project))
+    def get_ticket(self, ticket_id: str, project: str | None = None) -> Ticket | None:
+        if project is None:
+            rows = self.read('SELECT * FROM tickets WHERE id=?', (ticket_id,))
+        else:
+            rows = self.read('SELECT * FROM tickets WHERE id=? AND project=?', (ticket_id, project))
         if not rows:
             return None
         return self._ticket_from_row(rows[0])
@@ -632,26 +636,34 @@ class Database:
         args.append(limit)
         return [self._ticket_from_row(r) for r in self.read(sql, tuple(args))]
 
-    def update_ticket_status(self, ticket_id: str, project: str, status: str, blocked_reason: str | None = None) -> Ticket | None:
+    def update_ticket_status(self, ticket_id: str, project: str, status: str,
+                             blocked_reason: str | None = None,
+                             expected_status: str | None = None) -> Ticket | None:
+        """Validate and conditionally update a ticket in one transaction."""
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self.transaction() as db:
-            cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?", (ticket_id, project)).fetchone()
+            cur = db.execute("SELECT status FROM tickets WHERE id=? AND project=?",
+                             (ticket_id, project)).fetchone()
             if cur is None:
                 return None
-            self._validate_ticket_transition(cur["status"], status)
-            db.execute('UPDATE tickets SET status=?, updated_at=?, blocked_reason=? WHERE id=? AND project=?',
-                       (status, now, blocked_reason, ticket_id, project))
+            if expected_status is not None and cur['status'] != expected_status:
+                return None
+            self._validate_ticket_transition(cur['status'], status)
+            db.execute('UPDATE tickets SET status=?, updated_at=?, blocked_reason=? '
+                       'WHERE id=? AND project=? AND status=?',
+                       (status, now, blocked_reason, ticket_id, project, cur['status']))
         return self.get_ticket(ticket_id, project)
 
-    def touch_ticket(self, ticket: Ticket) -> None:
-        """Refresh updated_at of a running ticket so the reclaim heartbeat
-        keeps a long-running claim from being mistaken for a crashed one."""
+    def touch_ticket(self, ticket: Ticket) -> bool:
+        """Keep a live running claim fresh without resurrecting finished work."""
         if ticket.status != 'running':
-            return
+            return False
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with self.transaction() as db:
-            db.execute("UPDATE tickets SET updated_at=? WHERE id=? AND project=? AND status='running'",
-                       (now, ticket.id, ticket.project))
+            changed = db.execute(
+                "UPDATE tickets SET updated_at=? WHERE id=? AND project=? AND status='running'",
+                (now, ticket.id, ticket.project)).rowcount
+        return bool(changed)
 
     def reclaim_stale_tickets(self, timeout_seconds: float) -> list[Ticket]:
         """Crash recovery: move 'running' tickets whose updated_at is older
@@ -706,4 +718,3 @@ class Database:
                 return self._ticket_from_row(db.execute(
                     "SELECT * FROM tickets WHERE id=? AND project=?", (row["id"], project)).fetchone())
             return None
-

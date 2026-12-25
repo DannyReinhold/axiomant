@@ -132,7 +132,7 @@ def test_stop_after_current_pauses_on_release():
         assert dq.dispatch_one('p') is None
 
 
-def test_cancel_current_frees_exclusive_lock():
+def test_cancel_current_releases_only_after_claim_release():
     with tempfile.TemporaryDirectory() as td:
         dq, db = make_dispatcher(td)
         dq.start(allow_outside_window=True)
@@ -141,9 +141,15 @@ def test_cancel_current_frees_exclusive_lock():
         claimed = dq.dispatch_one('p')
         assert claimed is not None
         dq.stop(cancel_current=True)
+        # Scheduler pauses immediately; the workspace releases the claim only
+        # after cancelling and joining the actual turn.
+        assert dq.current_ticket == claimed
+        assert dq.active_model_uses
+        assert dq.is_running() is False
+        assert dq.dispatch_one('p') is None
+        dq.release(claimed, dq.cfg.llm.model)
         assert dq.current_ticket is None
         assert dq.active_model_uses == {}
-        assert dq.is_running() is False
 
 
 def test_queue_next_tool_claims_atomically():
@@ -571,8 +577,8 @@ def test_concurrent_claims_never_take_the_same_ticket():
         assert sorted(claimed) == sorted(ids)  # every ticket exactly once
 
 
-def test_finish_and_status_change_release_exclusive_lock(tmp_path):
-    """Leaving 'running' via tools frees the dispatcher model lock."""
+def test_running_claim_cannot_be_finished_without_turn_completion(tmp_path):
+    """Tool status changes cannot release a claim out from under its turn."""
     from axiomant.catalog import ModelSpec
     from axiomant.config import AppConfig
     from axiomant.context_tools import execute_ticket_tool
@@ -585,21 +591,24 @@ def test_finish_and_status_change_release_exclusive_lock(tmp_path):
     db = Database(Path(tmp_path))
     dq = TicketQueueDispatcher(db, cfg, work_hours=(9, 17))
     dq.start(allow_outside_window=True)
-
-    t = db.create_ticket('p', 't', '')
-    db.update_ticket_status(t.id, 'p', 'ready')
+    ticket = db.create_ticket('p', 't', '')
+    db.update_ticket_status(ticket.id, 'p', 'ready')
     text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
     assert ok and dq.active_model_uses
 
-    # finish_ticket on the running claim releases its lock.
-    text, ok = execute_ticket_tool('finish_ticket', {'id': t.id, 'project': 'p'}, db, dispatcher=dq)
-    assert ok and text.endswith('-> review')
-    assert dq.active_model_uses == {}
-    # The same claim can now be re-claimed by another queue_next.
-    t2 = db.create_ticket('p', 't2', '')
-    db.update_ticket_status(t2.id, 'p', 'ready')
-    text, ok = execute_ticket_tool('queue_next', {'project': 'p'}, db, dispatcher=dq)
-    assert ok and t2.id in text
+    text, ok = execute_ticket_tool('finish_ticket', {'id': ticket.id, 'project': 'p'}, db, dispatcher=dq)
+    assert not ok and 'stop the running ticket turn' in text
+    assert db.get_ticket(ticket.id, 'p').status == 'running'
+    assert dq.active_model_uses
+
+    # Once the actual turn has completed, its normal finalizer releases the
+    # claim and the ticket can be reviewed.
+    dq.release(ticket, dq.cfg.llm.model)
+    db.update_ticket_status(ticket.id, 'p', 'review', expected_status='running')
+    text, ok = execute_ticket_tool('finish_ticket', {'id': ticket.id, 'project': 'p'}, db, dispatcher=dq)
+    # review is idempotent for the tool's explicit finish operation only when
+    # the row is still running; a second finish is rejected by the state machine.
+    assert not ok
 
 
 def test_web_update_status_leaves_no_stale_claim(tmp_path):
@@ -815,13 +824,13 @@ def test_ui_assets_reference_tickets():
     """The web UI ships the tickets panel (button, handler, commands)."""
     import re
     static = Path(__file__).resolve().parents[1] / 'axiomant' / 'static'
-    html = (static / 'index.html').read_text()
-    js = (static / 'app.js').read_text()
+    html = (static / 'index.html').read_text(encoding='utf-8')
+    js = (static / 'app.js').read_text(encoding='utf-8')
     assert 'id="tickets"' in html
     assert "$('tickets').onclick = () => ticketsPanel();" in js
     assert "action:'queue_start'" in js and "action:'create'" in js
     assert "'/tickets':'tickets'" in js
-    css = (static / 'style.css').read_text()
+    css = (static / 'style.css').read_text(encoding='utf-8')
     assert '.ticket' in css and '.badge.running' in css
 
 
@@ -846,3 +855,278 @@ def test_queue_setting_via_generic_settings_ui(tmp_path):
         assert ws.ticket_queue.work_start == 5
     finally:
         ws.close()
+
+
+def test_unknown_model_hint_does_not_bypass_exclusive_lock(tmp_path):
+    from axiomant.catalog import ModelSpec
+    cfg = AppConfig()
+    cfg.llm.model = 'default-exclusive'
+    cfg.catalog = [ModelSpec(id='default-exclusive', exclusive=True)]
+    db = Database(tmp_path)
+    dq = TicketQueueDispatcher(db, cfg)
+    dq.start(allow_outside_window=True)
+    tickets = [db.create_ticket('p', f't{i}', '', model_hint='missing') for i in range(2)]
+    for ticket in tickets:
+        db.update_ticket_status(ticket.id, 'p', 'ready')
+    assert dq.dispatch_one('p') is None
+    assert all(db.get_ticket(t.id, 'p').status == 'ready' for t in tickets)
+    assert dq.active_model_uses == {}
+
+
+def test_reclaim_releases_only_recovered_claim(tmp_path):
+    from axiomant.catalog import ModelSpec
+    cfg = AppConfig()
+    cfg.llm.model = 'exclusive-a'
+    cfg.catalog = [ModelSpec(id='exclusive-a', exclusive=True),
+                   ModelSpec(id='exclusive-b', exclusive=True)]
+    db = Database(tmp_path)
+    dq = TicketQueueDispatcher(db, cfg)
+    dq.start(allow_outside_window=True)
+    live = db.create_ticket('a', 'live', '', model_hint='exclusive-a')
+    stale = db.create_ticket('b', 'stale', '', model_hint='exclusive-b')
+    for ticket in (live, stale):
+        db.update_ticket_status(ticket.id, ticket.project, 'ready')
+    claimed_live = dq.dispatch_one('a')
+    claimed_stale = dq.dispatch_one('b')
+    assert claimed_stale is not None
+    with db.transaction() as conn:
+        conn.execute('UPDATE tickets SET updated_at=? WHERE id=?',
+                     ('2000-01-01T00:00:00+00:00', stale.id))
+    recovered = db.reclaim_stale_tickets(1)
+    assert [t.id for t in recovered] == [stale.id]
+    dq.forget_claims([t.id for t in recovered])
+    assert dq.claims[claimed_live.id] is claimed_live
+    assert dq.active_model_uses == {'exclusive-a': claimed_live.id}
+
+
+def test_successful_queue_turn_moves_ticket_to_review(tmp_path):
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    cfg.queue.claim_timeout = 0
+    ws = Workspace(cfg, QuietModel())
+    try:
+        (tmp_path / 'proj').mkdir()
+        ws.store.db.add_project('p', str(tmp_path / 'proj'))
+        ticket = ws.store.db.create_ticket('p', 'work', 'do it')
+        ws.store.db.update_ticket_status(ticket.id, 'p', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        started = ws.queue_worker_tick()
+        assert len(started) == 1
+        ws.wait(started[0]['chat'], 5)
+        deadline = time.monotonic() + 5
+        while ws.ticket_claims and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ws.store.db.get_ticket(ticket.id, 'p').status == 'review'
+        assert ws.ticket_claims == {}
+        assert ws.ticket_queue.claims == {}
+    finally:
+        ws.close()
+
+
+def test_fast_queue_turn_cannot_leave_orphan_claim(tmp_path, monkeypatch):
+    """A finalizer may run before launch() returns; registration must still win."""
+    import threading
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    cfg.queue.claim_timeout = 0
+    ws = Workspace(cfg, QuietModel())
+    finalized = threading.Event()
+    original_release = ws.release_ticket_claim
+
+    def release_and_signal(*args, **kwargs):
+        result = original_release(*args, **kwargs)
+        finalized.set()
+        return result
+
+    monkeypatch.setattr(ws, 'release_ticket_claim', release_and_signal)
+    original_launch = ws.launch
+
+    def launch_and_wait_for_finalizer(*args, **kwargs):
+        result = original_launch(*args, **kwargs)
+        assert finalized.wait(5), 'agent finalizer did not run'
+        return result
+
+    monkeypatch.setattr(ws, 'launch', launch_and_wait_for_finalizer)
+    try:
+        (tmp_path / 'proj').mkdir()
+        ws.store.db.add_project('p', str(tmp_path / 'proj'))
+        ticket = ws.store.db.create_ticket('p', 'fast', 'done')
+        ws.store.db.update_ticket_status(ticket.id, 'p', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        started = ws.queue_worker_tick()
+        assert len(started) == 1
+        ws.wait(started[0]['chat'], 5)
+        assert ws.ticket_claims == {}
+        assert ws.ticket_queue.claims == {}
+        assert ws.store.db.get_ticket(ticket.id, 'p').status == 'review'
+    finally:
+        ws.close()
+
+
+def test_queue_stop_cancels_turn_before_releasing_model(tmp_path):
+    import threading
+    from axiomant.catalog import ModelSpec
+    from axiomant.web import Workspace
+
+    class BlockingModel:
+        def __init__(self):
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def stream_chat(self, messages, tools):
+            self.started.set()
+            while not self.release.is_set():
+                self.release.wait(0.01)
+                # Let cancellation be observed between stream chunks.
+                from axiomant import cancellation
+                cancellation.check()
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    cfg.llm.model = 'e2e'
+    cfg.catalog = [ModelSpec(id='e2e', exclusive=True)]
+    model = BlockingModel()
+    ws = Workspace(cfg, model)
+    try:
+        (tmp_path / 'proj').mkdir()
+        ws.store.db.add_project('p', str(tmp_path / 'proj'))
+        first = ws.store.db.create_ticket('p', 'first', 'work')
+        ws.store.db.update_ticket_status(first.id, 'p', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        started = ws.queue_worker_tick()
+        assert len(started) == 1 and model.started.wait(2)
+
+        result = {}
+        errors = []
+        def stop_queue():
+            try:
+                result.update(status=ws.queue_control('stop', cancel_current=True))
+            except Exception as exc:
+                errors.append(exc)
+
+        stopper = threading.Thread(target=stop_queue)
+        stopper.start()
+        stopper.join(2)
+        assert not stopper.is_alive(), 'stop deadlocked while joining the agent'
+        assert not errors
+        assert result['status']['running'] is False
+        assert ws.ticket_claims == {}
+        assert ws.ticket_queue.claims == {}
+        assert ws.ticket_queue.active_model_uses == {}
+        assert ws.store.db.get_ticket(first.id, 'p').status == 'ready'
+    finally:
+        model.release.set()
+        ws.close()
+
+
+def test_background_worker_close_cannot_join_unstarted_thread(tmp_path, monkeypatch):
+    import threading
+    from axiomant.web import Workspace
+
+    class QuietModel:
+        def stream_chat(self, messages, tools):
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    ws = Workspace(cfg, QuietModel())
+    original_start = threading.Thread.start
+    at_window = threading.Event()
+    release = threading.Event()
+
+    def delayed_start(thread):
+        if getattr(thread._target, '__name__', '') == 'safe_title':
+            at_window.set()
+            release.wait(5)
+        return original_start(thread)
+
+    monkeypatch.setattr(threading.Thread, 'start', delayed_start)
+    starter = threading.Thread(target=ws.start_title_turn, args=('missing-chat',))
+    closer = None
+    try:
+        starter.start()
+        assert at_window.wait(2)
+        errors = []
+        def close():
+            try:
+                ws.close()
+            except Exception as exc:
+                errors.append(exc)
+        closer = threading.Thread(target=close)
+        closer.start()
+        closer.join(1)
+        assert closer.is_alive(), 'close should wait for the lock held by starter'
+        release.set()
+        starter.join(2)
+        closer.join(5)
+        assert not errors
+    finally:
+        release.set()
+        starter.join(5)
+        if closer is not None:
+            closer.join(5)
+        ws.close()
+
+
+def test_manual_status_change_is_rejected_while_turn_is_running(tmp_path):
+    import threading
+    from axiomant.catalog import ModelSpec
+    from axiomant.web import Workspace
+    from axiomant.web_controls import ticket_actions
+
+    class BlockingModel:
+        def __init__(self):
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def stream_chat(self, messages, tools):
+            self.started.set()
+            self.release.wait(5)
+            yield 'content', 'done'
+            yield 'done', 'stop'
+
+    cfg = _e2e_cfg(tmp_path)
+    cfg.llm.model = 'e2e'
+    cfg.catalog = [ModelSpec(id='e2e', exclusive=True)]
+    model = BlockingModel()
+    ws = Workspace(cfg, model)
+    try:
+        (tmp_path / 'proj').mkdir()
+        ws.store.db.add_project('p', str(tmp_path / 'proj'))
+        ticket = ws.store.db.create_ticket('p', 'manual', 'work')
+        ws.store.db.update_ticket_status(ticket.id, 'p', 'ready')
+        ws.ticket_queue.start(allow_outside_window=True)
+        assert len(ws.queue_worker_tick()) == 1 and model.started.wait(2)
+        with pytest.raises(ValueError, match='running ticket'):
+            ticket_actions(ws, {'action': 'update_status', 'project': 'p',
+                                'tid': ticket.id, 'status': 'review'})
+        assert ws.store.db.get_ticket(ticket.id, 'p').status == 'running'
+        assert ws.ticket_claims
+    finally:
+        model.release.set()
+        ws.close()
+
+
+def test_ticket_tools_do_not_depend_on_memory_setting(tmp_path):
+    from axiomant.agent import Agent
+    from axiomant.config import AppConfig
+    from axiomant.database import Database
+
+    cfg = AppConfig(chat_dir=tmp_path, memory_enabled=False)
+    db = Database(tmp_path)
+    agent = Agent(cfg, type('Store', (), {'db': db})(), None)
+    names = {tool['function']['name'] for tool in agent.tools()}
+    assert {'create_ticket', 'queue_next', 'finish_ticket'} <= names

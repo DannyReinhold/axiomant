@@ -146,9 +146,9 @@ class Agent:
         if self.cfg.reminders.enabled and self.reminder_store is not None:
             out.extend(reminders.build_reminder_tool_schemas())
         if self.db is not None:
+            out.extend(context_tools.build_ticket_tool_schemas())
             if self.cfg.memory_enabled:
                 out.extend(context_tools.build_memory_tool_schemas())
-                out.extend(context_tools.build_ticket_tool_schemas())
             if self.cfg.topics_enabled:
                 out.extend(context_tools.build_topic_tool_schemas())
         if self.mcp is not None:
@@ -734,7 +734,7 @@ class Agent:
             return text, ToolResult("memory", text), ok
 
         # -- project ticket and queue tools -----------------------------------
-        if name in context_tools.TICKET_TOOL_NAMES and self.db is not None and self.cfg.memory_enabled:
+        if name in context_tools.TICKET_TOOL_NAMES and self.db is not None:
             try:
                 args = json.loads(raw_args) if raw_args.strip() else {}
                 if not isinstance(args, dict):

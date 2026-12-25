@@ -225,23 +225,22 @@ def ticket_actions(ws, body):
     if action == 'queue_status':
         return queue_status(ws)
     if action in ('queue_start', 'queue_stop'):
-        with ws.lock:
-            return ws.queue_control(action[len('queue_'):],
-                                    cancel_current=bool(body.get('cancel_current')))
+        # Never hold ws.lock while queue_control joins cancelled agent turns.
+        return ws.queue_control(action[len('queue_'):],
+                                cancel_current=bool(body.get('cancel_current')))
     if action == 'queue_config_set':
-        with ws.lock:
-            return ws.queue_config_set(body)
+        return ws.queue_config_set(body)
     if action == 'update_status':
         tid = str(body.get('tid', ''))
         project = str(body.get('project', ''))
         status = str(body.get('status', ''))
         if status not in MANUAL_STATUSES:
             raise ValueError(f'Manual status changes to {status!r} are not allowed')
+        _release_manual_claim(ws, tid, project, status)
         t = ws.store.db.update_ticket_status(tid, project, status,
                                              body.get('blocked_reason'))
         if t is None:
             raise HTTPException(404, 'Ticket not found')
-        _release_manual_claim(ws, tid, project, status)
         return {'ok': True, 'status': t.status}
     if action == 'update_description':
         t = ws.store.db.update_ticket_description(str(body.get('tid', '')),
@@ -267,16 +266,12 @@ def ticket_actions(ws, body):
 
 
 def _release_manual_claim(ws, tid, project, status):
-    """A manual move out of 'running' ends the claim: release its model lock."""
-    ticket = ws.ticket_claims.pop(tid, None)
-    if ticket is not None:
-        model_id = getattr(ticket, 'model_hint', None) or ws.cfg.llm.model
-        ws.ticket_queue.release(ticket, model_id)
-        return
-    # The claim may live in the dispatcher only (claimed via the agent tool).
-    current = ws.ticket_queue.current_ticket
-    if current is not None and current.id == tid:
-        ws.ticket_queue.release(current, current.model_hint or '')
+    """Reject manual edits while a queue turn still owns the ticket."""
+    with ws.lock:
+        turn = getattr(ws, '_ticket_turns', {}).get(tid)
+        claimed = any(t.id == tid for t in ws.ticket_queue.claims.values())
+    if turn is not None or claimed:
+        raise ValueError('Cannot manually change a running ticket; stop its queue turn first')
 
 
 def ticket_detail(ws, ticket_id, project):
