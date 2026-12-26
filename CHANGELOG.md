@@ -15,7 +15,13 @@
 - Project suggestions appear only inside an existing chat after its first
   finished answer — never before the first prompt — as a single dismissible
   bar that is never stacked by repeated polls; "ignore" is remembered on the
-  chat so it never comes back.
+  chat so it never comes back. The suggestion itself is now judged by the
+  chat's own text model (or the configured default when that is a text
+  model): one call decides whether the conversation matches an existing
+  project, deserves a properly named new one — or needs no project at all,
+  which is then remembered instead of re-asking. New-project names are no
+  longer the raw first line of the prompt. Instant "auto" assignment stays
+  deterministic and costs no extra model call.
 - Voice chat is a normal chat: spoken turns use the same tools as text chats,
   and tool approvals can be answered right in the voice overlay.
 - Project tickets with priorities, statuses, blockers and a time-windowed

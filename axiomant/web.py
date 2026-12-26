@@ -91,7 +91,7 @@ from .mcp_manager import MCPManager
 from .screenshot_tool import content_to_text
 from .storage import ChatStore
 from .titles import TitleGenerator
-from .project_auto import best_project_for_text, suggest_new_project_name
+from .project_auto import best_project_for_text, judge_with_llm
 from .titles import due
 
 STATIC = Path(__file__).with_name("static")
@@ -273,6 +273,10 @@ class Workspace:
         self.client = client
         self.titles = TitleGenerator(self)
         self.title_workers = set()
+        # Project suggestion answers, cached per chat revision so repeated
+        # polls reuse one LLM verdict instead of asking again. Value:
+        # (revision, suggestion-or-None).
+        self._suggest_cache: dict[str, tuple] = {}
         self.mcp = mcp
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()
@@ -356,6 +360,48 @@ class Workspace:
                 logging.warning('Title generation failed for %s', chat_id, exc_info=True)
         return db.record_turn(chat_id, title, mode)
 
+    def suggestion_model(self, chat):
+        """The model that judges project suggestions: the chat's own text
+        model when it has one, else the configured default when that is a
+        text model, else None (no suggestion at all)."""
+        from .catalog import missing_key_warning
+        if any(m.output != 'text' for m in self.cfg.catalog if m.id == self.cfg.llm.model):
+            return None
+        candidates = [(chat.model if chat.messages else ''), self.cfg.llm.model]
+        for model_id in candidates:
+            model_id = (model_id or '').strip()
+            if not model_id:
+                continue
+            spec = next((m for m in self.cfg.catalog if m.id == model_id and m.enabled), None)
+            if spec is not None:
+                if spec.output != 'text' or missing_key_warning(spec):
+                    return None
+                cfg = model_config(self.cfg, model_id).llm
+            elif model_id == self.cfg.llm.model:
+                # A custom default outside the catalog still serves this server.
+                cfg = deepcopy(self.cfg.llm)
+            else:
+                continue
+            cfg.temperature = 0.0
+            return cfg, model_id
+        return None
+
+    def remember_suggestion(self, chat_id, verdict):
+        """Persist a settled LLM verdict so later polls do not re-ask.
+        'llm:none' means the model decided the topic needs no project."""
+        try:
+            with self.store.turn_lock(chat_id):
+                rows = self.store.db.read("SELECT project, project_ignored FROM chats WHERE id=?",
+                                          (chat_id,))
+                if rows and not rows[0]['project']:
+                    ignored = json.loads(rows[0]['project_ignored'] or '{}')
+                    ignored[verdict] = True
+                    with self.store.db.transaction() as db:
+                        db.execute("UPDATE chats SET project_ignored=? WHERE id=?",
+                                   (json.dumps(ignored), chat_id))
+        except Exception:
+            logging.warning('Could not store suggestion verdict for %s', chat_id, exc_info=True)
+
     def project_suggestion(self, chat_id):
         if not self.cfg.project_auto.enabled:
             return None
@@ -363,6 +409,9 @@ class Workspace:
         chat = self.store.get(chat_id)
         if not chat or chat.project:
             return None
+        ignored = chat.project_ignored or {}
+        mode = self.cfg.project_auto.mode
+        auto_thr = self.cfg.project_auto.confidence_auto
         # Use the first user messages as text. Message content may be a
         # list of content parts (vision turns), not just a plain string.
         texts = []
@@ -377,30 +426,42 @@ class Workspace:
                 texts.append(str(content))
         if not texts:
             return None
-        text = '\n'.join(texts[:3])
-        name, score, reason = best_project_for_text(text, db, allow_create=self.cfg.project_auto.create_new)
-        if not name:
-            return None
-        if name in (chat.project_ignored or {}):
-            # Ignored once, ignored forever: a dismissed suggestion must not
-            # come back on every later turn of the same chat.
-            return None
-        mode = self.cfg.project_auto.mode
-        auto_thr = self.cfg.project_auto.confidence_auto
-        suggest_thr = self.cfg.project_auto.confidence_suggest
-        # Detect new project suggestion
-        is_new = reason == 'new'
-        if is_new:
-            # For new project, bypass score thresholds
-            return {'project': name, 'confidence': 0.0, 'reason': reason, 'auto': False, 'new': True}
-        if mode == 'auto' and score >= auto_thr:
-            # auto assign
-            chat.project = name
-            self.store.save(chat)
+        if mode == 'auto':
+            # Instant assignment stays deterministic and cheap: token overlap
+            # only, never an extra model call.
+            text = '\n'.join(texts[:3])
+            name, score, reason = best_project_for_text(text, db)
+            if not name or name in ignored or score < auto_thr:
+                return None
+            with self.store.turn_lock(chat_id):
+                chat = self.store.get(chat_id)
+                if not chat or chat.project:
+                    return None
+                chat.project = name
+                self.store.save(chat)
             return {'project': name, 'confidence': score, 'reason': reason, 'auto': True, 'new': False}
-        if mode in ('suggest','auto') and score >= suggest_thr:
-            return {'project': name, 'confidence': score, 'reason': reason, 'auto': False, 'new': False}
-        return None
+        # Suggest mode: one LLM call decides match / new named project / none.
+        if not chat.messages or len(chat.messages) < 2:
+            return None  # The first exchange is still running; wait for it.
+        if 'llm:none' in ignored:
+            return None
+        chosen = self.suggestion_model(chat)
+        if not chosen:
+            return None
+        cfg, model_id = chosen
+        action, name = judge_with_llm(chat.messages, db.projects(), db, cfg, model_id)
+        if action == 'none':
+            self.remember_suggestion(chat_id, 'llm:none')
+            return None
+        if name in ignored:
+            return None
+        if action == 'project':
+            return {'project': name, 'confidence': 1.0, 'reason': f"Suggested by {model_id}",
+                    'auto': False, 'new': False}
+        if not self.cfg.project_auto.create_new:
+            return None
+        return {'project': name, 'confidence': 1.0, 'reason': f"Suggested by {model_id}",
+                'auto': False, 'new': True}
 
     def preview(self, body):
         with self.lock:
@@ -544,7 +605,9 @@ class Workspace:
                 # Titling never blocks or fails the chat itself.
                 self.start_title_turn(chat.id)
 
-                # Project auto suggestion never blocks.
+                # Project auto suggestion never blocks. The cache must not
+                # serve a pre-turn verdict for the new conversation state.
+                self._suggest_cache.pop(chat.id, None)
                 self.start_project_suggestion(chat.id)
 
     def notify(self, turn, reminder, error):
@@ -687,10 +750,15 @@ class Workspace:
             # A brand-new chat has no message to judge yet; a project that is
             # already assigned never needs a suggestion. While a turn runs its
             # history is not saved yet, so a suggestion can only appear once
-            # the first exchange has finished.
+            # the first exchange has finished. The judging model answers once
+            # per conversation state (revision); later polls reuse the answer.
             sug = None
             if row and row['has_messages'] and not row['project'] and key not in self.turns:
-                sug = self.project_suggestion(key)
+                cached = self._suggest_cache.get(key)
+                if cached is None or cached[0] != row['revision']:
+                    cached = (row['revision'], self.project_suggestion(key))
+                    self._suggest_cache[key] = cached
+                sug = cached[1]
             if sug:
                 data['projectSuggestion'] = {'project': sug['project'], 'confidence': sug['confidence'], 'reason': sug.get('reason',''), 'auto': sug.get('auto', False), 'new': sug.get('new', False)}
         if ui.markdown:
@@ -784,6 +852,7 @@ class Workspace:
                 if body["op"] == "create_project_and_assign":
                     key = body.get("id","")
                     proj = body.get("project","")
+                    self._suggest_cache.pop(key, None)
                     if key and proj:
                         db = self.store.db
                         try:
@@ -800,6 +869,7 @@ class Workspace:
                 if body["op"] == "project_assign":
                     key = body.get("id","")
                     proj = body.get("project","")
+                    self._suggest_cache.pop(key, None)
                     if key and proj:
                         with self.store.turn_lock(key):
                             chat = self.chat(key)
@@ -809,6 +879,7 @@ class Workspace:
                 if body["op"] == "project_suggestion_dismiss":
                     key = body.get("id","")
                     proj = body.get("project","")
+                    self._suggest_cache.pop(key, None)
                     if key and proj:
                         with self.store.turn_lock(key):
                             chat = self.chat(key)
