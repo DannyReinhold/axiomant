@@ -606,9 +606,12 @@ function message(item) {
     return node;
   }
   if (role !== 'assistant') {
+    const wrap = element('div', '');
     const article = element('article', text, role);
     if (item.mediaLabels) article.append(element('small', item.mediaLabels.join('  /  '), 'ref-history'));
-    return article;
+    wrap.append(article);
+    if (item.ts) wrap.append(element('time', timeLabel(item.ts), 'msgtime'));
+    return wrap;
   }
   const node = element('article', '');
   node.append(element('div', item.model ? `AXIOMANT / ${item.model}` : 'AXIOMANT', 'author'));
@@ -622,8 +625,9 @@ function message(item) {
   // A finished turn keeps its summary under the answer: chat-wide tok/s
   // average, every other value as its total. The live strip is hidden as
   // soon as the turn ends.
-  if (item.stats || item.totals) {
+  if (item.stats || item.totals || item.ts) {
     const parts = summarySegments(item);
+    if (item.ts) parts.unshift(timeLabel(item.ts));
     if (parts.length) {
       const summary = element('div', '');
       summary.className = 'turnstats';
@@ -632,6 +636,18 @@ function message(item) {
     }
   }
   return node;
+}
+
+// Compact chat timestamps: today shows the clock, older messages the date.
+function timeLabel(ts) {
+  const d = new Date(ts * 1000);
+  if (isNaN(d)) return '';
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  const date = d.toLocaleDateString(undefined, sameYear
+    ? {day: '2-digit', month: '2-digit'}
+    : {day: '2-digit', month: '2-digit', year: '2-digit'});
+  const clock = d.toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit'});
+  return `${date} ${clock}`;
 }
 
 const containers = new Set('h1 h2 h3 h4 h5 h6 blockquote p ol ul li a em strong s table thead tbody tr th td'.split(' '));
@@ -973,6 +989,14 @@ updateComposerPreview();
 
 $('gate').showModal();
 $('gate').oncancel = e => e.preventDefault();
+// Show when the running version was deployed, so a restart during an update
+// is visible before any token is entered.
+fetch('/release').then(r => r.ok ? r.json() : {}).then(info => {
+  if (!info || !info.deployed) return;
+  const d = new Date(info.deployed * 1000);
+  const when = d.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+  $('deployInfo').textContent = `Running version deployed ${when}` + (info.sha ? ` (${info.sha})` : '');
+}).catch(() => {});
 $('login').onsubmit = e => {
   e.preventDefault();
   token = $('token').value.trim();

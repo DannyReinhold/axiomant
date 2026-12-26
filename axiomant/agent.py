@@ -252,7 +252,7 @@ class Agent:
                               'keep answers short because they are spoken aloud.')
         elif self.confirm_interactive and self.detailed_review and not spec:
             system_prompt += '\nSave automated browser test screenshots directly in ~/axiomant/test-screenshots/ (create if needed).'
-        chat.messages.append({"role": "user", "content": user_text})
+        chat.messages.append({"role": "user", "content": user_text, "ts": time.time()})
         inputs, self.media_input = self.media_input, None
         if spec and inputs:
             chat.messages[-1]["media_labels"] = inputs.labels
@@ -268,7 +268,7 @@ class Agent:
                     media.generate(self.cfg, spec, user_text))
             message = f"Generated {spec.output}: {name}"
             chat.messages.append({"role": "assistant", "content": message, "model": spec.id,
-                                  "media": name})
+                                  "media": name, "ts": time.time()})
             renderer.content(message)
             return
 
@@ -444,6 +444,7 @@ class Agent:
                 if thinking_parts and self.cfg.store_thinking:
                     message["thinking"] = "".join(thinking_parts)
                 message["model"] = chat.model
+                message["ts"] = time.time()
                 if self.voice_turn:
                     message['voice_turn'] = self.voice_turn
                 if final_only:
@@ -592,7 +593,8 @@ class Agent:
         thinking = "".join(thinking_parts)
         if not text.strip() and not thinking:
             return
-        message: dict[str, Any] = {"role": "assistant", "content": text or None, "interrupted": True, "model": chat.model}
+        message: dict[str, Any] = {"role": "assistant", "content": text or None, "interrupted": True,
+                                   "model": chat.model, "ts": time.time()}
         if thinking and self.cfg.store_thinking:
             message["thinking"] = thinking
         chat.messages.append(message)

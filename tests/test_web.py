@@ -46,6 +46,31 @@ def workspace(tmp_path):
     ws.close()
 
 
+def test_release_endpoint_and_message_timestamps(workspace):
+    """The login gate can learn when the running version was deployed, and
+    finished exchanges carry a timestamp that reaches the transcript."""
+    ws = workspace
+    ws.client = Answer()
+    app = create_app(ws, TOKEN)
+    with TestClient(app, headers=AUTH) as browser:
+        # Public: no token needed, and it only exposes a timestamp.
+        info = browser.get('/release').json()
+        assert 'deployed' not in info or isinstance(info['deployed'], float)
+        key = browser.post('/api', json={'prompt': 'hello there'}).json()['id']
+        ws.wait(key, 3)
+        state = browser.get('/api?id=' + key, headers=AUTH).json()
+        items = [i for i in state['items'] if i['role'] in ('user', 'assistant')]
+        assert items and all(isinstance(i.get('ts'), float) for i in items)
+        # Old chats without timestamps simply render without one.
+        old = ws.store.get(key)
+        for msg in old.messages:
+            msg.pop('ts', None)
+        ws.store.save(old)
+        state = browser.get('/api?id=' + key + '&version=unknown', headers=AUTH).json()
+        items = [i for i in state['items'] if i['role'] in ('user', 'assistant')]
+        assert items and all('ts' not in i for i in items)
+
+
 def test_entry_and_auth(workspace):
     assert build_parser().parse_args([]).command is None
     assert build_parser().parse_args(['web']).port == 8765

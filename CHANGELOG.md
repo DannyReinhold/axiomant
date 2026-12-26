@@ -8,6 +8,12 @@
   lists every active share with its download button, so files shared outside a
   chat turn are reachable from the UI too. Downloads always keep the original
   file name with its extension; an optional title is display-only.
+- Chat messages carry a quiet timestamp: user messages show a small dim date
+  and clock under the bubble, answers fold it into the existing turn-stats
+  line. Old chats without timestamps simply render without one. The login
+  dialog now shows when the running version was deployed (public `/release`
+  endpoint, timestamp + commit prefix only), so a restart during an update is
+  visible before entering the token.
 - Turn stats: the live strip shows the current round; the saved line under a
   finished answer shows chat-wide averages and totals (tok/s averaged, every
   other value accumulated across the conversation). The mobile overlay strip

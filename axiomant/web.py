@@ -120,6 +120,8 @@ def transcript(chat, thinking):
             items.append(item)
         elif text:
             item = dict(role=role, text=text, model=msg.get("model", ""))
+            if isinstance(msg.get("ts"), (int, float)):
+                item["ts"] = msg["ts"]
             if role == 'assistant' and isinstance(msg.get('stats'), dict):
                 item['stats'] = msg['stats']
             if role == 'assistant' and isinstance(msg.get('totals'), dict):
@@ -140,7 +142,7 @@ class LiveTurn:
     def __init__(self, chat, prompt, thinking, model):
         self.model = model
         self.chat_id = chat.id
-        self.items = transcript(chat, thinking) + [dict(role="user", text=prompt)]
+        self.items = transcript(chat, thinking) + [dict(role="user", text=prompt, ts=time.time())]
         self.offset = len(self.items) - 1
         self.prefix = secrets.token_hex(8) + ":"
         self.show_thinking = thinking
@@ -1131,6 +1133,30 @@ def create_app(workspace, token):
                                       f"Bearer {token}".encode()):
             raise HTTPException(401, "Invalid access token")
 
+    def release_info():
+        """When the running release was activated, read from the deploy
+        layout (~/axiomant-ops/current). Absent outside deployments."""
+        try:
+            current = Path.home() / 'axiomant-ops' / 'current'
+            if not current.exists():
+                return {}
+            activated = current / 'activated'
+            info = {'deployed': activated.stat().st_mtime if activated.exists()
+                    else current.stat().st_mtime}
+            built = (current / 'built')
+            if built.exists():
+                sha = built.read_text().strip()
+                if re.fullmatch(r'[0-9a-f]{7,40}', sha):
+                    info['sha'] = sha[:12]
+            return info
+        except OSError:
+            return {}
+
+    async def release(request):
+        # Public on purpose: the login gate shows the deploy time before any
+        # token exists. It exposes nothing but a timestamp and a commit prefix.
+        return JSONResponse(release_info(), headers={'Cache-Control': 'no-store'})
+
     async def health(request):
         if request.url.path == '/health/live':
             return JSONResponse({'status': 'live'})
@@ -1308,6 +1334,7 @@ def create_app(workspace, token):
             await run_in_threadpool(workspace.close)
 
     return Starlette(lifespan=lifespan, routes=[Route('/health/live', health), Route('/health/ready', health),
+                             Route('/release', release),
                              Route('/maintenance/drain', drain, methods=['POST']),
                              Route("/api", api, methods=["GET", "POST"]),
                              Route("/references/{key}", photo),

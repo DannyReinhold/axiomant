@@ -56,6 +56,9 @@ footer{padding:8px 0 max(20px,env(safe-area-inset-bottom))}
 .turnstats{color:var(--dim);font:600 .72rem monospace;display:flex;flex-wrap:wrap;
   gap:4px 10px;opacity:.85;margin:-16px 0 24px;white-space:normal}
 .turnstats .seg{opacity:.9}
+/* Quiet timestamps: small, dim, never competing with the message itself. */
+.msgtime{display:block;text-align:right;color:var(--dim);opacity:.55;
+  font:600 .68rem monospace;margin:-20px 14px 24px 0;letter-spacing:.4px}
 
 #composerBox{padding:5px;border-radius:20px;box-shadow:0 10px 40px #0003}
 #compose{align-items:flex-end;gap:4px}
