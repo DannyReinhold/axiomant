@@ -118,6 +118,18 @@ button.cmd{display:grid;grid-template-columns:7rem 1fr;align-items:center;text-a
 .media img,.media video,.media audio{display:block;max-width:100%;max-height:60dvh;border-radius:14px;background:#080e10}
 .media audio,.media video{width:100%}
 .media a{display:inline-block;color:var(--mint);padding:10px 0;font-size:.9rem}
+
+/* Download card for shared files */
+.share-wrap{white-space:normal;margin:12px 0}
+.download-card{display:flex;align-items:center;gap:14px;background:linear-gradient(135deg,#16211f,#1b262a);
+  border:1px solid #2e4a42;border-radius:16px;padding:14px 16px;box-shadow:0 6px 22px #0004}
+.dl-icon{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:12px;
+  background:#203533;color:var(--mint);font-size:1.25rem}
+.dl-body{flex:1;min-width:0}
+.dl-name{font-weight:600;overflow-wrap:anywhere}
+.dl-meta{display:block;margin-top:2px}
+.dl-button{flex:none;min-height:40px;padding:8px 16px}
+@media(max-width:740px){.download-card{flex-wrap:wrap}.dl-button{width:100%}}
 #mediaOptions[hidden]{display:none}
 #fields audio{width:100%}#fields [role=status]{color:#ffce91}#fields [role=status]:empty{display:none}
 #fields select[name=voice]{color:var(--mint)}

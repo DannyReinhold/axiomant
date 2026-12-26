@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import platform
+from pathlib import Path
 import threading
 import time
 from typing import Any, Callable
@@ -18,7 +19,7 @@ from .events import ToolResult, TurnSink
 from .config import AppConfig
 from .compaction import compact_history, estimate_tokens, is_context_overflow, should_compact
 from .llm import LLMClient, LLMError, is_tool_calling_rejection
-from . import github_push, media, reminders
+from . import github_push, media, reminders, sharing
 from . import shell_tool
 from . import screenshot_tool
 from .storage import Chat, messages_for_api
@@ -144,6 +145,8 @@ class Agent:
         if self.cfg.shell.enabled:
             out.append(shell_tool.build_tool_schema(self.cfg.shell.shell))
         out.append(screenshot_tool.TOOL_SCHEMA)
+        if self.db is not None:
+            out.append(sharing.TOOL_SCHEMA)
         if self.cfg.reminders.enabled and self.reminder_store is not None:
             out.extend(reminders.build_reminder_tool_schemas())
         if self.db is not None:
@@ -502,7 +505,11 @@ class Agent:
                     interrupted = False
                 tool_message = {"role": "tool", "tool_call_id": call["id"], "content": result_text}
                 # Keep display metadata out of provider requests.
-                chat.messages.append({**tool_message, "tool_ok": ok})
+                stored = {**tool_message, "tool_ok": ok}
+                extra = getattr(result, "extra", None)
+                if extra:
+                    stored["extra"] = extra
+                chat.messages.append(stored)
                 api_messages.append(tool_message)
                 since_request.append(tool_message)
                 renderer.tool_done(result, ok=ok)
@@ -694,6 +701,32 @@ class Agent:
             self._pending_images.append(image)
             text = f"Screenshot loaded: {image['image_path']}"
             return text, ToolResult(name, text), True
+
+        # -- managed file shares ----------------------------------------------
+        if name == sharing.TOOL_NAME:
+            if self.db is None:
+                return self._argument_error(name, ValueError('Requires a chat store'))
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+                if not isinstance(args, dict) or set(args) - {'path', 'title'} \
+                        or not isinstance(args.get('path'), str):
+                    raise ValueError("expected arguments: path (string), optional title (string)")
+            except (json.JSONDecodeError, ValueError) as exc:
+                return self._argument_error(name, exc)
+            label = f"{name}: {args['path']}"
+            if not self._approve_tool(label, kind=sharing.POLICY_KIND):
+                return self._declined_tool(name, label)
+            renderer.tool_start(f"share: {Path(args['path']).name}")
+            try:
+                meta = sharing.publish(sharing.shares_dir(self.cfg.files_dir), self.db,
+                                       args['path'], title=str(args.get('title') or ''))
+            except (OSError, ValueError) as exc:
+                text = f"ERROR: cannot share file: {exc}"
+                return text, ToolResult(name, text, label, kind='tool'), False
+            text = (f"Shared {meta['name']} ({meta['size']} bytes). The web UI shows a download "
+                    f"card for it automatically; do not paste any URL into your answer.")
+            extra = dict(share=dict(token=meta['token'], name=meta['name'], size=meta['size']))
+            return text, ToolResult(name, text, label, kind='tool', extra=extra), True
 
         # -- reminder tools ----------------------------------------------------
         if name in reminders.REMINDER_TOOL_NAMES:

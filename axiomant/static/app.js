@@ -541,9 +541,63 @@ function summarySegments(item) {
   return parts;
 }
 
+function formatSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  const units = ['KiB', 'MiB', 'GiB'];
+  let value = n / 1024, i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
+  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+// A shared file becomes a proper download card instead of a bare link. The
+// token is opaque; the browser fetches with the chat's bearer authorization.
+function downloadCard(share) {
+  const card = element('div', '', 'download-card');
+  const icon = element('div', '⬇', 'dl-icon');
+  const body = element('div', '', 'dl-body');
+  body.append(element('div', String(share.name), 'dl-name'));
+  body.append(element('small', `Bereit zum Download · ${formatSize(share.size)}`, 'dl-meta'));
+  const btn = button('Download', async () => {
+    btn.disabled = true;
+    const original = btn.textContent;
+    try {
+      const response = await fetch('/download/' + encodeURIComponent(share.token), {
+        headers: {Authorization: 'Bearer ' + token}, redirect: 'error', cache: 'no-store'});
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = element('a', '');
+      link.href = url;
+      link.download = String(share.name);
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch {
+      btn.textContent = 'Fehlgeschlagen — erneut versuchen';
+      btn.disabled = false;
+      return;
+    }
+    btn.textContent = 'Gespeichert ✓';
+    setTimeout(() => { btn.textContent = original; }, 4000);
+  }, 'accent dl-button');
+  card.append(icon, body, btn);
+  return card;
+}
+
 function message(item) {
   const {role, text, label, ok} = item;
   if (role === 'tool' || role === 'thinking') {
+    if (item.share && typeof item.share.token === 'string') {
+      const wrapper = element('div', '', 'share-wrap');
+      wrapper.append(downloadCard(item.share));
+      const details = element('details', '');
+      details.open = false;
+      details.append(element('summary', label || 'share_file', ok === false ? 'failed' : ''), element('pre', text));
+      wrapper.append(details);
+      return wrapper;
+    }
     const node = element('details', '');
     node.open = !folding[role] || ok === false;
     node.append(element('summary', label || 'Reasoning', ok === false ? 'failed' : ''), element('pre', text));
@@ -1020,7 +1074,8 @@ panel.onclose = () => {
   fields.replaceChildren();
 };
 const otherPolicies = {test_screenshot:'test screenshots', schedule_reminder:'creating reminders', list_reminders:'listing reminders',
-  cancel_reminder:'cancelling reminders', remember:'saving memories', forget_memory:'forgetting memories'};
+  cancel_reminder:'cancelling reminders', remember:'saving memories', forget_memory:'forgetting memories',
+  share_file:'sharing files for download'};
 function confirmAuto(kind, scope) {
   if (otherPolicies[kind]) return true;  // Narrow, clearly labelled actions.
   const warning = kind === 'mcp'

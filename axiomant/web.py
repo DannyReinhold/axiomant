@@ -7,7 +7,9 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
+import urllib.parse
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager, suppress
@@ -24,7 +26,7 @@ from starlette.routing import Route
 
 from . import cancellation, uploads, maintenance, backups, migrations, web_controls
 from .agent import Agent
-from . import media, media_options, media_presets, problems, references, voice
+from . import media, media_options, media_presets, problems, references, sharing, voice
 from .database import WEB_POLICIES
 from .dispatcher import ReminderDispatcher, TicketQueueDispatcher
 from .config_io import save_queue_settings
@@ -109,8 +111,12 @@ def transcript(chat, thinking):
             items.append(dict(role="thinking", text=msg["thinking"]))
         text = content_to_text(msg.get("content"))
         if role == "tool":
-            items.append(dict(role=role, text=text, label=calls.get(msg.get("tool_call_id"), "Tool"),
-                              ok=msg.get("tool_ok", True)))
+            item = dict(role=role, text=text, label=calls.get(msg.get("tool_call_id"), "Tool"),
+                        ok=msg.get("tool_ok", True))
+            extra = msg.get("extra")
+            if isinstance(extra, dict) and isinstance(extra.get("share"), dict):
+                item["share"] = extra["share"]
+            items.append(item)
         elif text:
             item = dict(role=role, text=text, model=msg.get("model", ""))
             if role == 'assistant' and isinstance(msg.get('stats'), dict):
@@ -212,7 +218,11 @@ class LiveTurn:
             self.version += 1
 
     def tool_done(self, result: ToolResult, ok=True):
-        self._add("tool", result.output + result.stderr, label=result.detail or result.name, ok=ok)
+        extra = {}
+        if result.extra and isinstance(result.extra.get("share"), dict):
+            extra["share"] = result.extra["share"]
+        self._add("tool", result.output + result.stderr, label=result.detail or result.name,
+                  ok=ok, **extra)
         self.tool_start("Working")
 
     def checkpoint(self):
@@ -1090,6 +1100,24 @@ def create_app(workspace, token):
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'"})
 
+    async def download(request):
+        # The token is the only addressing scheme: it must exist in app_state
+        # and match the stored copy. No path or filename input reaches this.
+        authenticate(request)
+        token = request.path_params['token']
+        try:
+            path, meta = await run_in_threadpool(sharing.resolve, sharing.shares_dir(workspace.cfg.files_dir),
+                                                 workspace.store.db, token)
+        except (ValueError, OSError):
+            raise HTTPException(404) from None
+        # RFC 6266: ASCII fallback plus UTF-8 name for modern browsers.
+        safe = re.sub(r'[^\w .()\[\]-]', '_', str(meta.get('name') or 'download'))[:180].strip() or 'download'
+        quoted = urllib.parse.quote(safe, safe='')
+        return FileResponse(path, headers={
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'",
+            'Content-Disposition': f"attachment; filename=\"{safe}\"; filename*=UTF-8''{quoted}"})
+
     audio_slots = threading.BoundedSemaphore(2)
 
     async def audio(request):
@@ -1141,6 +1169,8 @@ def create_app(workspace, token):
         while True:
             try:
                 await run_in_threadpool(uploads.cleanup, workspace.cfg.uploads_dir)
+                await run_in_threadpool(sharing.cleanup, sharing.shares_dir(workspace.cfg.files_dir),
+                                        workspace.store.db)
             except OSError:
                 logging.exception('Upload cleanup failed')
             await asyncio.sleep(3600)
@@ -1210,7 +1240,8 @@ def create_app(workspace, token):
                              Route("/references/{key}", photo),
                              Route("/voice/{action}", audio, methods=["POST"]),
                              Route("/upload", upload, methods=["POST"]),
-                             Route("/files/{name}", generated), Route("/", asset),
+                             Route("/files/{name}", generated),
+                             Route("/download/{token}", download), Route("/", asset),
                              Route("/vendor/{file:path}", asset), Route("/{file}", asset)])
 
 
