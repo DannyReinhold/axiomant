@@ -4,7 +4,9 @@
   which copies a file into a managed share folder under an unguessable token.
   The web UI shows a proper download card (name, size, button) instead of a raw
   link; downloads stay behind the chat's bearer authentication and expire after
-  seven days. URL manipulation cannot reach any other file.
+  seven days. URL manipulation cannot reach any other file. A new "Files" panel
+  lists every active share with its download button, so files shared outside a
+  chat turn are reachable from the UI too.
 - Turn stats: the live strip shows the current round; the saved line under a
   finished answer shows chat-wide averages and totals (tok/s averaged, every
   other value accumulated across the conversation). The mobile overlay strip

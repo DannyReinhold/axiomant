@@ -1234,6 +1234,21 @@ $('settings').onclick = () => openPanel('Settings', info => {
   }, field('Setting', keys), description, editor);
   fields.append(element('small', 'Applies immediately. Credentials, endpoints, tool permissions and service startup options are managed on the server.'));
 });
+$('shares').onclick = () => openPanel('Shared files', info => {
+  const reload = () => $('shares').click();
+  if (!(info.shares || []).length) {
+    fields.append(element('p', 'No shared files yet. Ask me to share a file and it will appear here with a download button.'));
+  }
+  for (const share of info.shares || []) {
+    const card = element('section', '', 'share-wrap');
+    card.append(downloadCard(share));
+    const when = new Date(share.created * 1000).toLocaleString();
+    card.append(element('small', 'Expires ' + when + ' (+7 days)'));
+    fields.append(card);
+  }
+  fields.append(button('Refresh list', reload));
+});
+
 $('reminders').onclick = () => openPanel('Reminders', info => {
   const reload = () => $('reminders').click();
   if (info.enabled) {

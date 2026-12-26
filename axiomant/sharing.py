@@ -97,6 +97,26 @@ def resolve(directory: Path, db: Database, token: str) -> tuple[Path, dict]:
     return path, meta
 
 
+def list_shares(directory: Path, db: Database) -> list[dict]:
+    """All live shares, newest first. Entries whose file vanished are dropped."""
+    out = []
+    for row in db.read("SELECT value FROM app_state WHERE key LIKE 'share.%'"):
+        try:
+            meta = json.loads(row['value'])
+            token = str(meta['token'])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if not TOKEN.fullmatch(token):
+            continue
+        path = directory / f'{token}.dat'
+        if directory.is_symlink() or path.is_symlink() or not path.is_file():
+            continue
+        out.append(dict(token=token, name=str(meta.get('name') or 'download'),
+                        size=int(meta.get('size') or 0), created=float(meta.get('created') or 0)))
+    out.sort(key=lambda item: item['created'], reverse=True)
+    return out
+
+
 def cleanup(directory: Path, db: Database) -> None:
     if not directory.is_dir() or directory.is_symlink():
         return

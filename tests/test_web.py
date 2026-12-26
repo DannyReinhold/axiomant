@@ -919,3 +919,19 @@ def test_share_cleanup_expires_old_tokens(workspace, tmp_path):
         sharing.resolve(directory, db, old['token'])
     # The fresh one survives.
     assert sharing.resolve(directory, db, meta['token'])[1]['name'] == 'old.bin'
+
+
+def test_controls_list_active_shares(workspace, tmp_path):
+    from axiomant import sharing
+    directory = sharing.shares_dir(workspace.cfg.files_dir)
+    db = workspace.store.db
+    source = tmp_path / 'listed.bin'
+    source.write_bytes(b'z' * 7)
+    meta = sharing.publish(directory, db, source, title='Listed file')
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        shares = browser.get('/api?controls').json()['shares']
+        entry = next(s for s in shares if s['token'] == meta['token'])
+        assert entry['name'] == 'Listed file' and entry['size'] == 7
+        # The listed token downloads through the same authenticated route.
+        response = browser.get('/download/' + meta['token'])
+        assert response.status_code == 200 and response.content == b'z' * 7

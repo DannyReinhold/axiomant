@@ -10,6 +10,7 @@ from .config_io import (SETTINGS, _BY_KEY, _validate, apply_title_settings,
                         get_setting, apply_setting, save_setting, save_title_settings)
 from .llm import LLMClient
 from .media_options import controls as media_controls
+from . import sharing
 from .reminders import parse_trigger_at
 from .web_mcp import inventory, manage_mcp
 
@@ -37,6 +38,7 @@ def controls(ws):
         settings=[dict(key=k, kind=s.kind, help=s.help, value=get_setting(cfg, k))
                   for k, s in EDITABLE.items()],
         projects=ws.store.db.projects(), projectBase=str(cfg.projects_dir),
+        shares=sharing.list_shares(sharing.shares_dir(cfg.files_dir), ws.store.db),
         enabled=cfg.reminders.enabled,
         reminders=[dict(id=r.id, status=r.status, prompt=r.prompt, trigger=r.trigger_at,
                         recurrence=r.recurrence, target=r.target_session_id, last=r.last_trigger_at,
