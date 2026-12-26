@@ -6,7 +6,8 @@
   link; downloads stay behind the chat's bearer authentication and expire after
   seven days. URL manipulation cannot reach any other file. A new "Files" panel
   lists every active share with its download button, so files shared outside a
-  chat turn are reachable from the UI too.
+  chat turn are reachable from the UI too. Downloads always keep the original
+  file name with its extension; an optional title is display-only.
 - Turn stats: the live strip shows the current round; the saved line under a
   finished answer shows chat-wide averages and totals (tok/s averaged, every
   other value accumulated across the conversation). The mobile overlay strip

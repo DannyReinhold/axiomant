@@ -725,7 +725,8 @@ class Agent:
                 return text, ToolResult(name, text, label, kind='tool'), False
             text = (f"Shared {meta['name']} ({meta['size']} bytes). The web UI shows a download "
                     f"card for it automatically; do not paste any URL into your answer.")
-            extra = dict(share=dict(token=meta['token'], name=meta['name'], size=meta['size']))
+            extra = dict(share=dict(token=meta['token'], name=meta['name'],
+                                    title=meta.get('title') or meta['name'], size=meta['size']))
             return text, ToolResult(name, text, label, kind='tool', extra=extra), True
 
         # -- reminder tools ----------------------------------------------------

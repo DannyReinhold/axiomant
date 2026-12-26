@@ -556,7 +556,9 @@ function downloadCard(share) {
   const card = element('div', '', 'download-card');
   const icon = element('div', '⬇', 'dl-icon');
   const body = element('div', '', 'dl-body');
-  body.append(element('div', String(share.name), 'dl-name'));
+  // Display the friendly title when there is one; the download itself always
+  // keeps the original file name with its extension.
+  body.append(element('div', String(share.title || share.name), 'dl-name'));
   body.append(element('small', `Bereit zum Download · ${formatSize(share.size)}`, 'dl-meta'));
   const btn = button('Download', async () => {
     btn.disabled = true;

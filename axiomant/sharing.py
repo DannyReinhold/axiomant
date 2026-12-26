@@ -58,7 +58,10 @@ def publish(directory: Path, db: Database, source, *, title: str = '') -> dict:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink():
         raise ValueError('Invalid share directory')
-    name = str(title or '').strip()[:NAME_MAX] or path.name
+    # The download always keeps the original file name (extension intact);
+    # the title is a display-only label for cards and panels.
+    name = path.name
+    label = str(title or '').strip()[:NAME_MAX] or name
     for _ in range(5):
         token = secrets.token_urlsafe(24)
         dest = directory / f'{token}.dat'
@@ -72,7 +75,7 @@ def publish(directory: Path, db: Database, source, *, title: str = '') -> dict:
         finally:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)
-        meta = dict(token=token, name=name, size=size, created=time.time())
+        meta = dict(token=token, name=name, title=label, size=size, created=time.time())
         with db.transaction() as conn:
             taken = conn.execute('SELECT 1 FROM app_state WHERE key=?', (_meta_key(token),)).fetchone()
             if taken:
@@ -112,6 +115,7 @@ def list_shares(directory: Path, db: Database) -> list[dict]:
         if directory.is_symlink() or path.is_symlink() or not path.is_file():
             continue
         out.append(dict(token=token, name=str(meta.get('name') or 'download'),
+                        title=str(meta.get('title') or meta.get('name') or 'download'),
                         size=int(meta.get('size') or 0), created=float(meta.get('created') or 0)))
     out.sort(key=lambda item: item['created'], reverse=True)
     return out

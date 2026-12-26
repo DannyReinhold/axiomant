@@ -847,13 +847,15 @@ def test_share_file_download_is_token_only_and_authenticated(workspace, tmp_path
             assert tools and tools[0].get('share')
             share = tools[0]['share']
             token, name = share['token'], share['name']
-            assert name == 'Rapport final.pdf' and share['size'] == source.stat().st_size
+            # The download keeps the original file name; the title is display-only.
+            assert name == 'report.pdf' and share['title'] == 'Rapport final.pdf'
+            assert share['size'] == source.stat().st_size
             # The download works only through the opaque token, authenticated.
             response = browser.get('/download/' + token)
             assert response.status_code == 200
             assert response.content == b'%PDF-1.4 fake report'
             assert 'attachment' in response.headers['content-disposition']
-            assert 'Rapport%20final.pdf' in response.headers['content-disposition']
+            assert 'filename="report.pdf"' in response.headers['content-disposition']
             # Without the bearer header the very same URL is refused.
             anon = TestClient(create_app(ws, TOKEN))
             try:
@@ -931,7 +933,8 @@ def test_controls_list_active_shares(workspace, tmp_path):
     with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
         shares = browser.get('/api?controls').json()['shares']
         entry = next(s for s in shares if s['token'] == meta['token'])
-        assert entry['name'] == 'Listed file' and entry['size'] == 7
+        assert entry['name'] == 'listed.bin' and entry['title'] == 'Listed file'
+        assert entry['size'] == 7
         # The listed token downloads through the same authenticated route.
         response = browser.get('/download/' + meta['token'])
         assert response.status_code == 200 and response.content == b'z' * 7
