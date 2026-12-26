@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -32,6 +33,7 @@ def workspace(tmp_path):
     cfg.llm.model = 'test'
     cfg.shell.confirm = False
     cfg.ui.show_thinking = False
+    cfg.memory_enabled = False
     ws = Workspace(cfg, Model())
     yield ws
     ws.close()
@@ -811,3 +813,109 @@ def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, 
         # Empty prompts are rejected, so a content-less chat can never appear
         # through the API; its state simply carries no suggestion.
         assert browser.post('/api', json={'prompt': ''}, headers=AUTH).status_code == 400
+
+
+class ShareModel:
+    """One turn that shares a file, then finishes."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def stream_chat(self, messages, tools):
+        if messages[-1]['role'] == 'user':
+            import json as _json
+            yield 'tool_calls', [{'id': 'share1', 'function': {
+                'name': 'share_file',
+                'arguments': _json.dumps({'path': self.path, 'title': 'Rapport final.pdf'})}}]
+        else:
+            yield 'content', 'Fertig.'
+        yield 'done', 'stop'
+
+
+def test_share_file_download_is_token_only_and_authenticated(workspace, tmp_path):
+    workspace.store.db.set_web_tool_policy('share_file', '', 'auto')
+    source = tmp_path / 'report.pdf'
+    source.write_bytes(b'%PDF-1.4 fake report')
+    model = ShareModel(str(source))
+    ws = Workspace(workspace.cfg, model)
+    try:
+        with TestClient(create_app(ws, TOKEN), headers=AUTH) as browser:
+            key = browser.post('/api', json={'prompt': 'teile mir den Bericht'}).json()['id']
+            ws.wait(key, 5)
+            state = browser.get('/api?id=' + key).json()
+            tools = [i for i in state['items'] if i['role'] == 'tool']
+            assert tools and tools[0].get('share')
+            share = tools[0]['share']
+            token, name = share['token'], share['name']
+            assert name == 'Rapport final.pdf' and share['size'] == source.stat().st_size
+            # The download works only through the opaque token, authenticated.
+            response = browser.get('/download/' + token)
+            assert response.status_code == 200
+            assert response.content == b'%PDF-1.4 fake report'
+            assert 'attachment' in response.headers['content-disposition']
+            assert 'Rapport%20final.pdf' in response.headers['content-disposition']
+            # Without the bearer header the very same URL is refused.
+            anon = TestClient(create_app(ws, TOKEN))
+            try:
+                assert anon.get('/download/' + token).status_code == 401
+            finally:
+                anon.close()
+            # Path manipulation cannot reach anything else: names, traversal
+            # and guesses all fail, even though the original file exists.
+            for bad in ('../config.toml', str(source), 'report.pdf', '../../etc/passwd',
+                        'a' * 32, token.upper()):
+                assert browser.get('/download/' + bad).status_code in (404, 400), bad
+            # A token nobody issued does not resolve.
+            assert browser.get('/download/' + 'b' * 32).status_code == 404
+            # The saved history keeps the card payload for reloads.
+            saved = ws.store.get(key)
+            assert any(isinstance(m.get('extra'), dict)
+                       and m['extra'].get('share', {}).get('token') == token
+                       for m in saved.messages)
+    finally:
+        ws.close()
+
+
+def test_share_publish_rejects_links_dirs_and_empty(workspace, tmp_path):
+    from axiomant import sharing
+    directory = sharing.shares_dir(workspace.cfg.files_dir)
+    db = workspace.store.db
+    real = tmp_path / 'real.txt'
+    real.write_text('data')
+    meta = sharing.publish(directory, db, real)
+    assert meta['name'] == 'real.txt' and meta['size'] == 4
+    path, resolved = sharing.resolve(directory, db, meta['token'])
+    assert resolved['name'] == 'real.txt' and path.read_text() == 'data'
+    link = tmp_path / 'link.txt'
+    try:
+        link.symlink_to(real)
+    except OSError:
+        return
+    for bad in (link, tmp_path, real.with_name('missing.txt')):
+        with pytest.raises(ValueError):
+            sharing.publish(directory, db, bad)
+    empty = tmp_path / 'empty.txt'
+    empty.write_text('')
+    with pytest.raises(ValueError):
+        sharing.publish(directory, db, empty)
+
+
+def test_share_cleanup_expires_old_tokens(workspace, tmp_path):
+    from axiomant import sharing
+    directory = sharing.shares_dir(workspace.cfg.files_dir)
+    db = workspace.store.db
+    source = tmp_path / 'old.bin'
+    source.write_bytes(b'x' * 10)
+    meta = sharing.publish(directory, db, source)
+    stale = tmp_path / 'stale.bin'
+    stale.write_bytes(b'y' * 10)
+    old = sharing.publish(directory, db, stale)
+    with db.transaction() as conn:
+        conn.execute("UPDATE app_state SET value=? WHERE key=?",
+                     (json.dumps({**old, 'created': time.time() - sharing.TTL - 1}),
+                      f"share.{old['token']}"))
+    sharing.cleanup(directory, db)
+    with pytest.raises(FileNotFoundError):
+        sharing.resolve(directory, db, old['token'])
+    # The fresh one survives.
+    assert sharing.resolve(directory, db, meta['token'])[1]['name'] == 'old.bin'

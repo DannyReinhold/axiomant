@@ -452,6 +452,7 @@ class InteractiveApp(ConfigUI):
         if self.cfg.shell.enabled:
             parts.append(f"[green]{tool_name(self.cfg.shell.shell)}[/]")
         parts.append(f"[green]{SCREENSHOT_TOOL_SCHEMA['function']['name']}[/]")
+        parts.append("[green]share_file[/]")
         if self.cfg.reminders.enabled:
             parts.append("[cyan]reminders[/]")
         if self.mcp:
@@ -1257,6 +1258,9 @@ class InteractiveApp(ConfigUI):
             table.add_row(fn["name"], "builtin", fn["description"])
         fn = SCREENSHOT_TOOL_SCHEMA["function"]
         table.add_row(fn["name"], "builtin", fn["description"])
+        from .sharing import TOOL_SCHEMA as SHARE_TOOL_SCHEMA
+        fn = SHARE_TOOL_SCHEMA["function"]
+        table.add_row(fn["name"], "builtin", (fn.get("description") or "")[:120])
         if self.cfg.reminders.enabled:
             for tool in build_reminder_tool_schemas():
                 fn = tool["function"]

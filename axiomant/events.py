@@ -10,6 +10,9 @@ class ToolResult:
     detail: str = ""
     stderr: str = ""
     kind: str = "tool"
+    # Structured display payload for the web UI (e.g. a download card).
+    # Never sent to the model; only rendered by presentation layers.
+    extra: dict | None = None
 
 
 class TurnSink(Protocol):
