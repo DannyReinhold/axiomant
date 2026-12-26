@@ -133,7 +133,9 @@ def test_voice_turn(make, monkeypatch):
         result = web.post('/api', json={'prompt': 'Hi', 'spoken': True}).json()
         ws.wait(result['id'], 3)
         messages, tools = model.seen[0]
-        assert not tools and 'spoken conversation' in messages[0]['content']
+        # A voice turn is a normal chat turn: same tool catalog, only the
+        # spoken style changes.
+        assert tools and 'spoken conversation' in messages[0]['content']
         item = web.get('/api?id=' + result['id']).json()['items'][-1]
         assert item['voiceTurn'] == result['voiceTurn'] and item['text'] == 'Hello there'
         assert web.post('/api', json={'prompt': 'x', 'spoken': True, 'attachments': ['a']}).status_code == 400

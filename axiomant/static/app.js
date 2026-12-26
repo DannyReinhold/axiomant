@@ -163,11 +163,12 @@ function setProject(name) {
 }
 
 // One suggestion per project and chat, kept away for the rest of the
-// session once ignored, so repeated polls never stack bars up.
+// session once ignored, so repeated polls never stack bars up. Suggestions
+// only ever appear inside an existing chat after its first finished answer.
 const dismissedSuggestions = new Set();
 let suggestionBar = null;
 function showProjectSuggestion(sug){
-  if (!id) return;
+  if (!id || !$('messages').childElementCount) return;
   const key = id + ':' + sug.project;
   if (dismissedSuggestions.has(key)) return;
   if (suggestionBar && suggestionBar.isConnected) return;
@@ -191,8 +192,9 @@ function showProjectSuggestion(sug){
     post({op:'project_suggestion_dismiss', id:id, project:sug.project});
   });
   bar.append(accept, ignore);
-  $('welcome').prepend(bar);
+  $('messages').append(bar);
   suggestionBar = bar;
+  bar.scrollIntoView({block:'nearest'});
   setTimeout(()=>{ bar.remove(); if (suggestionBar === bar) suggestionBar = null; }, 60000);
 }
 function showTitle() {

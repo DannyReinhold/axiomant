@@ -12,7 +12,8 @@ $('mic').append(icon('mic'));
 
 const phases = {
   listening:['Listening…','Send now'], transcribing:['Understanding…',''], thinking:['Thinking…','Stop'],
-  speaking:['Speaking…','Interrupt'], paused:['Paused','Continue'], starting:['Starting microphone…','']
+  speaking:['Speaking…','Interrupt'], paused:['Paused','Continue'], starting:['Starting microphone…',''],
+  approving:['Waiting for your approval…','']
 };
 function phase(session, name, note = '') {
   if (talk !== session) return;
@@ -69,16 +70,36 @@ function record(session) {
     recorder.start(250);
   });
 }
+// A voice turn may request tools like any normal chat. Show its approval in
+// the overlay and answer it without leaving the conversation.
+async function decide(session, approval, allow) {
+  $('voiceReview').hidden = true;
+  phase(session, 'thinking', '“' + session.question + '”');
+  try { await api('', {id:approval.id, allow}); } catch { /* the poll reports the outcome */ }
+}
+function showApproval(session, approval) {
+  phase(session, 'approving');
+  $('voiceCommand').textContent = String(approval.label || '').replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,
+    c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  $('voiceAllow').onclick = () => decide(session, approval, true);
+  $('voiceDeny').onclick = () => decide(session, approval, false);
+  $('voiceReview').hidden = false;
+}
 async function answer(session, text) {
   const result = await api('', {id, prompt:text, project, model:picker.value, spoken:true});
   rememberModel(picker.value);
   session.turn = {op:'stop', id:result.id, turn:result.voiceTurn};
   if (id === result.id) refresh(); else select(result.id);
-  let known = '';
+  let known = '', asked = '';
   while (talk === session) {
     await new Promise(r => setTimeout(r, 500));
     const data = await api('?' + new URLSearchParams({id:result.id, version:known}));
     known = data.version;
+    if (data.approval) {
+      // One decision per request; re-polls must not stack dialogs.
+      if (asked !== data.approval.id) { asked = data.approval.id; session.question = text; showApproval(session, data.approval); }
+    } else if (!asked) continue;
+    else { asked = ''; $('voiceReview').hidden = true; phase(session, 'thinking', '“' + text + '”'); }
     if (data.turn === result.voiceTurn) continue;
     session.turn = null;
     const item = (data.items || []).findLast(i => i.voiceTurn === result.voiceTurn);
