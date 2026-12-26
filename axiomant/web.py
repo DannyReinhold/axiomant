@@ -115,7 +115,8 @@ def transcript(chat, thinking):
                         ok=msg.get("tool_ok", True))
             extra = msg.get("extra")
             if isinstance(extra, dict) and isinstance(extra.get("share"), dict):
-                item["share"] = extra["share"]
+                item["share"] = {k: v for k, v in extra["share"].items()
+                                 if k in ("token", "name", "title", "size")}
             items.append(item)
         elif text:
             item = dict(role=role, text=text, model=msg.get("model", ""))
@@ -220,7 +221,8 @@ class LiveTurn:
     def tool_done(self, result: ToolResult, ok=True):
         extra = {}
         if result.extra and isinstance(result.extra.get("share"), dict):
-            extra["share"] = result.extra["share"]
+            share = result.extra["share"]
+            extra["share"] = {k: share[k] for k in ("token", "name", "title", "size") if k in share}
         self._add("tool", result.output + result.stderr, label=result.detail or result.name,
                   ok=ok, **extra)
         self.tool_start("Working")
