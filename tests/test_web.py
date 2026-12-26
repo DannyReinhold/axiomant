@@ -25,6 +25,13 @@ class Model:
         yield 'done', 'stop'
 
 
+@pytest.fixture(autouse=True)
+def _no_project_judge(workspace):
+    # Ordinary tests never let the suggestion poll dial a real endpoint and
+    # never wait for its background verdict before asserting chat state.
+    workspace.cfg.project_auto.enabled = False
+
+
 @pytest.fixture
 def workspace(tmp_path):
     cfg = AppConfig(chat_dir=tmp_path / 'chats', reminders_dir=tmp_path / 'reminders',
@@ -776,14 +783,34 @@ def test_saved_summary_shows_averages_and_totals(workspace):
         assert folded['completion_tokens'] == 40
 
 
+class ProjectJudge:
+    """Stands in for the LLM that judges project suggestions."""
+    def __init__(self, verdict='{"action":"match","project":"axiomant"}'):
+        self.verdict = verdict
+        self.calls = 0
+
+    def stream_chat(self, messages, tools, model=None, max_tokens=None):
+        self.calls += 1
+        yield 'content', self.verdict
+        yield 'done', 'stop'
+
+    def close(self):
+        pass
+
+
 def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, monkeypatch):
     """The suggestion poll must never stack bars: no suggestion before the
     first prompt or while its answer runs, one suggestion per project, and
-    'ignore' is remembered server-side so it never comes back."""
+    'ignore' is remembered server-side so it never comes back. The judging
+    model answers once per conversation state, not once per poll."""
     # The turn itself stays tool-free; titling must not dial the test endpoint.
     monkeypatch.setattr('axiomant.web.due', lambda mode, db, chat_id: False)
     ws = workspace
     ws.client = TimingModel()
+    judge = ProjectJudge()
+    import axiomant.llm as llm_module
+    monkeypatch.setattr(llm_module, 'LLMClient', lambda cfg: judge)
+    ws.cfg.project_auto.enabled = True
     ws.cfg.projects_dir = tmp_path / 'projects'
     ws.store.db.add_project('axiomant', create_under=ws.cfg.projects_dir)
     app = create_app(ws, TOKEN)
@@ -797,11 +824,17 @@ def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, 
         assert 'projectSuggestion' not in browser.get('/api?id=' + key, headers=AUTH).json()
         ws.wait(key, 3)
         assert not ws.errors
-        # Every poll repeats the same suggestion ...
+        # Every poll repeats the same suggestion, but the judge is asked
+        # only once for this conversation state.
         first = browser.get('/api?id=' + key, headers=AUTH).json().get('projectSuggestion')
         assert first and first['project'] == 'axiomant' and not first['auto']
+        # The verdict is cached per conversation state (revision), so the
+        # judge may be asked once more after the background suggestion pass,
+        # but repeated polls never ask again.
+        first_calls = judge.calls
         for _ in range(3):
             assert browser.get('/api?id=' + key, headers=AUTH).json()['projectSuggestion']['project'] == 'axiomant'
+        assert judge.calls == first_calls
         # ... but ignoring it is stored on the chat and ends the proposal.
         assert browser.post('/api', json={'op': 'project_suggestion_dismiss', 'id': key,
                                           'project': 'axiomant'}, headers=AUTH).status_code == 200
@@ -813,6 +846,46 @@ def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, 
         # Empty prompts are rejected, so a content-less chat can never appear
         # through the API; its state simply carries no suggestion.
         assert browser.post('/api', json={'prompt': ''}, headers=AUTH).status_code == 400
+
+
+def test_project_suggestion_none_verdict_is_remembered(workspace, tmp_path, monkeypatch):
+    """When the judge decides the topic needs no project, that verdict is
+    stored on the chat and never re-asked; a media-model default also means
+    no suggestion at all."""
+    from axiomant.catalog import ModelSpec
+    monkeypatch.setattr('axiomant.web.due', lambda mode, db, chat_id: False)
+    ws = workspace
+    ws.client = TimingModel()
+    judge = ProjectJudge('{"action":"none"}')
+    import axiomant.llm as llm_module
+    monkeypatch.setattr(llm_module, 'LLMClient', lambda cfg: judge)
+    ws.cfg.project_auto.enabled = True
+    ws.cfg.projects_dir = tmp_path / 'projects'
+    app = create_app(ws, TOKEN)
+    with TestClient(app, headers=AUTH) as browser:
+        key = browser.post('/api', json={'prompt': 'what is the capital of france'}).json()['id']
+        ws.wait(key, 3)
+        assert not ws.errors
+        # Trigger the judging pass explicitly (the background worker races
+        # the assertion below, so the test drives it deterministically).
+        assert ws.project_suggestion(key) is None
+        for _ in range(2):
+            assert 'projectSuggestion' not in browser.get('/api?id=' + key, headers=AUTH).json()
+        # The none-verdict lives on the chat, so restarts do not re-ask.
+        stored = ws.store.get(key)
+        assert stored and stored.project_ignored.get('llm:none') is True
+        calls_before = judge.calls
+        ws._suggest_cache.pop(key, None)
+        browser.get('/api?id=' + key, headers=AUTH)
+        assert judge.calls == calls_before
+        # A speech-only default model offers nothing to judge with.
+        ws.cfg.llm.model = 'voxtral-tts'
+        ws.cfg.catalog.append(ModelSpec(id='voxtral-tts', output='speech'))
+        ws._suggest_cache.clear()
+        other = browser.post('/api', json={'prompt': 'tell me a short joke about pirates'}).json()['id']
+        ws.wait(other, 3)
+        assert ws.project_suggestion(other) is None
+        assert 'projectSuggestion' not in browser.get('/api?id=' + other, headers=AUTH).json()
 
 
 class ShareModel:

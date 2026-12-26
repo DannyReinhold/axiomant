@@ -41,6 +41,7 @@ def make(tmp_path, monkeypatch):
         cfg = AppConfig(chat_dir=tmp_path / 'chats', reminders_dir=tmp_path / 'reminders',
                         config_path=tmp_path / 'config.toml', catalog=load_catalog())
         cfg.reminders.enabled = False
+        cfg.project_auto.enabled = False
         cfg.llm.model = 'test'
         cfg.llm.supports_vision = True
         made.append(Workspace(cfg, model, **kw))
