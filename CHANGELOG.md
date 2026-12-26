@@ -4,9 +4,12 @@
   finished answer shows chat-wide averages and totals (tok/s averaged, every
   other value accumulated across the conversation). The mobile overlay strip
   is gone for good.
-- Project suggestions stay a single dismissible bar: never stacked by
-  repeated polls, no suggestion for content-less chats, and "ignore" is
-  remembered on the chat so it never comes back.
+- Project suggestions appear only inside an existing chat after its first
+  finished answer — never before the first prompt — as a single dismissible
+  bar that is never stacked by repeated polls; "ignore" is remembered on the
+  chat so it never comes back.
+- Voice chat is a normal chat: spoken turns use the same tools as text chats,
+  and tool approvals can be answered right in the voice overlay.
 - Project tickets with priorities, statuses, blockers and a time-windowed
   processing queue that works through them automatically; full Tickets & queue
   panel in the web UI.

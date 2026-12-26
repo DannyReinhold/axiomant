@@ -673,9 +673,11 @@ class Workspace:
         if key:
             row = next((r for r in rows if r['id'] == key), None)
             # A brand-new chat has no message to judge yet; a project that is
-            # already assigned never needs a suggestion.
+            # already assigned never needs a suggestion. While a turn runs its
+            # history is not saved yet, so a suggestion can only appear once
+            # the first exchange has finished.
             sug = None
-            if row and row['has_messages'] and not row['project']:
+            if row and row['has_messages'] and not row['project'] and key not in self.turns:
                 sug = self.project_suggestion(key)
             if sug:
                 data['projectSuggestion'] = {'project': sug['project'], 'confidence': sug['confidence'], 'reason': sug.get('reason',''), 'auto': sug.get('auto', False), 'new': sug.get('new', False)}

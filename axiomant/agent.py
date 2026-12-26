@@ -137,7 +137,8 @@ class Agent:
     # ------------------------------------------------------------------ tools
 
     def tools(self) -> list[dict]:
-        if self.voice_turn or media.generator(self.cfg):
+        # A voice turn is a normal chat turn: same tools, same approvals.
+        if media.generator(self.cfg):
             return []
         out: list[dict] = []
         if self.cfg.shell.enabled:
@@ -244,7 +245,8 @@ class Agent:
         system_prompt = "" if spec else build_system_prompt(self.cfg, chat=chat, store=self.store)
         if self.voice_turn:
             system_prompt += ('\nThis is a spoken conversation. Reply in the user’s language, naturally and '
-                              'concisely, in a few sentences without Markdown. Tools are unavailable.')
+                              'concisely, in a few sentences without Markdown. Tools work as in a normal chat; '
+                              'keep answers short because they are spoken aloud.')
         elif self.confirm_interactive and self.detailed_review and not spec:
             system_prompt += '\nSave automated browser test screenshots directly in ~/axiomant/test-screenshots/ (create if needed).'
         chat.messages.append({"role": "user", "content": user_text})
@@ -428,8 +430,6 @@ class Agent:
                     stats["tok_est"] = False
             renderer.set_stats(stats)
 
-            if self.voice_turn and tool_calls:
-                raise LLMError('Tools are disabled in voice chat')
             if final_only and (tool_calls or not ''.join(text_parts).strip()):
                 self._record_round_limit(chat, renderer, max_rounds)
                 return

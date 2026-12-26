@@ -77,7 +77,12 @@
     <button id="voiceAction" class="accent"></button>
     <label>Voice <select id="voicePick"></select></label>
     <button id="voiceClose">End voice chat</button>
-    <small>AI-generated voice. Speech is sent to OpenAI only after you speak, not saved as audio. The text stays in this chat. Tools are off here.</small>
+    <section id="voiceReview" hidden>
+      <strong>Allow this action on the server?</strong>
+      <pre id="voiceCommand"></pre>
+      <div id="voiceButtons"><button id="voiceDeny">Decline</button><button id="voiceAllow" class="accent">Allow once</button></div>
+    </section>
+    <small>AI-generated voice. Speech is sent to OpenAI only after you speak, not saved as audio. The text stays in this chat. Voice chats use the same tools and approvals as a normal chat.</small>
   </dialog>
   <main>
     <header><button id="menu" aria-label="Show chats">☰</button><button id="title" title="Rename chat" disabled>New chat</button><button id="model" aria-haspopup="dialog" aria-keyshortcuts="Alt+M" disabled><span id="modelName">Model</span></button><button id="edit" aria-label="Permissions" title="Permissions" aria-haspopup="dialog" hidden></button></header>

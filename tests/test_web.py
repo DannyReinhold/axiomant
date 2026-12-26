@@ -775,9 +775,9 @@ def test_saved_summary_shows_averages_and_totals(workspace):
 
 
 def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, monkeypatch):
-    """The suggestion poll must never stack bars: no suggestion for a chat
-    without content, one suggestion per project, and 'ignore' is remembered
-    server-side so it never comes back."""
+    """The suggestion poll must never stack bars: no suggestion before the
+    first prompt or while its answer runs, one suggestion per project, and
+    'ignore' is remembered server-side so it never comes back."""
     # The turn itself stays tool-free; titling must not dial the test endpoint.
     monkeypatch.setattr('axiomant.web.due', lambda mode, db, chat_id: False)
     ws = workspace
@@ -786,7 +786,13 @@ def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, 
     ws.store.db.add_project('axiomant', create_under=ws.cfg.projects_dir)
     app = create_app(ws, TOKEN)
     with TestClient(app, headers=AUTH) as browser:
+        # Before any prompt exists there is nothing to suggest from.
+        draft = ws.store.draft(ws.cfg.llm.model)
+        ws.store.save(draft)
+        assert 'projectSuggestion' not in browser.get('/api?id=' + draft.id, headers=AUTH).json()
         key = browser.post('/api', json={'prompt': 'fix the axiomant web ui'}).json()['id']
+        # While the first answer runs, no suggestion may appear either.
+        assert 'projectSuggestion' not in browser.get('/api?id=' + key, headers=AUTH).json()
         ws.wait(key, 3)
         assert not ws.errors
         # Every poll repeats the same suggestion ...

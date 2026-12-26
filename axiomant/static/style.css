@@ -248,6 +248,13 @@ dialog.compact::backdrop{background:#04090b80}
 #voiceBox{text-align:center;width:min(400px,94%)}
 #voiceBox[open]{display:grid;gap:14px;justify-items:center}
 #voiceBox>button{min-width:190px}
+/* Tool approvals inside a voice turn reuse the normal review layout. */
+#voiceReview{width:100%;text-align:left}
+#voiceReview strong{display:block;margin-bottom:6px}
+#voiceCommand{max-height:20dvh;margin:0 0 8px;font-size:.8rem}
+#voiceButtons{display:flex;gap:8px;justify-content:center}
+.project-suggest{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:10px 12px;margin:0 auto 16px;width:fit-content;max-width:100%}
+.project-suggest button{min-height:36px;padding:7px 12px}
 #voiceState{margin:4px 0 0;font-size:1.25rem}
 #voiceNote{margin:0;min-height:3em;max-height:28dvh;overflow:auto;overflow-wrap:anywhere}
 #voicePick{margin-left:8px}
