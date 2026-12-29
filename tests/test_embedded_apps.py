@@ -204,3 +204,35 @@ def test_terminal_delete_never_uses_shell_always_approval(tmp_path):
     text, result, ok = agent._execute_tool('story_delete', json.dumps({'id':world['id']}))
     assert not ok and AppService(db).get_entity('novel', world['id']) is not None
     assert 'declined' in text
+
+
+def test_app_service_rejects_invalid_json_types(tmp_path):
+    service = AppService(make_db(tmp_path))
+    for project in (None, 42, ['novel']):
+        with pytest.raises(AppError, match='text'):
+            service.list_entities(project)
+    with pytest.raises(AppError, match='text'):
+        service.list_entities('novel', query=['Nordhafen'])
+    with pytest.raises(AppError, match='text'):
+        service.create_entity('novel', STORY.id, ['world'], {'name': 'World'})
+    world = service.create_entity('novel', STORY.id, 'world', {'name': 'World'})
+    with pytest.raises(AppError, match='text'):
+        service.create_relation('novel', STORY.id, 'character_in_world', world['id'], 42, {})
+    with pytest.raises(AppError, match='text'):
+        service.update_entity('novel', 42, {'name': 'Other'})
+
+
+def test_noninteractive_terminal_delete_is_denied(tmp_path):
+    from axiomant.agent import Agent
+    from axiomant.storage import ChatStore
+    db = make_db(tmp_path)
+    store = ChatStore(db.dir, db)
+    chat = store.draft(); chat.project = 'novel'; store.save(chat)
+    cfg = AppConfig(); cfg.shell.confirm = False
+    agent = Agent(cfg, store, None, confirm_fn=lambda label: 'always')
+    agent.chat = chat
+    agent._renderer = type('Renderer', (), {'tool_start':lambda self, label: None})()
+    world = AppService(db).create_entity('novel', STORY.id, 'world', {'name': 'World'})
+    text, result, ok = agent._execute_tool('story_delete', json.dumps({'id':world['id']}))
+    assert not ok and AppService(db).get_entity('novel', world['id']) is not None
+    assert 'declined' in text

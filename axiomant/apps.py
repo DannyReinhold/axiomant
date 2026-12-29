@@ -136,6 +136,8 @@ APPS: dict[str, AppSpec] = {STORY.id: STORY}
 
 
 def get_app(app_id: str) -> AppSpec:
+    if not isinstance(app_id, str):
+        raise AppError("Application id must be text.")
     try:
         return APPS[app_id]
     except KeyError as exc:
@@ -176,7 +178,9 @@ def apps_metadata() -> list[dict]:
 
 
 def validate_project(project: str) -> str:
-    project = str(project or "").strip()
+    if not isinstance(project, str):
+        raise AppError("Project scope must be text.")
+    project = project.strip()
     if not project:
         raise AppError("Open a chat with an active project first.")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", project):
@@ -281,6 +285,8 @@ class AppService:
         return item
 
     def list_entities(self, project: str, app_id: str = STORY.id, entity_type: str = "", query: str = "") -> list[dict]:
+        if not isinstance(query, str):
+            raise AppError("Search query must be text.")
         project = self.require_project(project)
         spec = get_app(app_id)
         if entity_type and entity_type not in spec.entities:
@@ -307,6 +313,8 @@ class AppService:
 
     def _relation_definition(self, spec: AppSpec, relation_type: str, source_type: str,
                              target: dict, values: dict[str, Any]) -> tuple[RelationSpec, dict]:
+        if not isinstance(relation_type, str):
+            raise AppError("Relationship type must be text.")
         relation = spec.relations.get(relation_type)
         if relation is None:
             raise AppError("Unknown relationship type for this application.")
@@ -329,6 +337,8 @@ class AppService:
     def create_entity(self, project: str, app_id: str, entity_type: str, values: dict[str, Any],
                       relations: list[dict] | None = None) -> dict:
         """Create an entity and outgoing relations in one transaction."""
+        if not isinstance(entity_type, str):
+            raise AppError("Entity type must be text.")
         project = self.require_project(project)
         spec = get_app(app_id)
         data = validate_values(spec, entity_type, values)
@@ -342,14 +352,14 @@ class AppService:
         for item in relations:
             if not isinstance(item, dict) or set(item) - {"type", "target_id", "data"}:
                 raise AppError("Each relation needs type, target_id and optional data.")
-            target_id = str(item.get("target_id") or "")
-            if not target_id or target_id == entity_id:
+            target_id = item.get("target_id")
+            if not isinstance(target_id, str) or not target_id.strip() or target_id == entity_id:
                 raise AppError("Relationship target not found in this project.")
             target = self.get_entity(project, target_id, app_id)
             if target is None:
                 raise AppError("Relationship target not found in this project.")
             relation, relation_data = self._relation_definition(
-                spec, str(item.get("type") or ""), entity_type, target, item.get("data") or {})
+                spec, item.get("type"), entity_type, target, item.get("data") or {})
             for old_type, old_target, _ in prepared:
                 if relation.type == old_type and target_id == old_target:
                     raise AppError("This relationship already exists.")
@@ -368,6 +378,8 @@ class AppService:
 
     def update_entity(self, project: str, entity_id: str, values: dict[str, Any], *,
                       app_id: str = STORY.id, expected_revision: int | None = None) -> dict:
+        if not isinstance(entity_id, str):
+            raise AppError("Entity id must be text.")
         project = self.require_project(project)
         spec = get_app(app_id)
         current = self.get_entity(project, entity_id, app_id)
@@ -394,6 +406,8 @@ class AppService:
         return self.get_entity(project, entity_id, app_id)
 
     def delete_entity(self, project: str, entity_id: str, app_id: str = STORY.id) -> dict:
+        if not isinstance(entity_id, str):
+            raise AppError("Entity id must be text.")
         project = self.require_project(project)
         get_app(app_id)
         current = self.get_entity(project, entity_id, app_id)
@@ -407,6 +421,8 @@ class AppService:
         return current
 
     def list_relations(self, project: str, app_id: str = STORY.id, entity_id: str = "") -> list[dict]:
+        if not isinstance(entity_id, str):
+            raise AppError("Entity id must be text.")
         project = self.require_project(project)
         get_app(app_id)
         sql = "SELECT * FROM app_relations WHERE project=? AND app_id=?"
@@ -419,6 +435,8 @@ class AppService:
 
     def create_relation(self, project: str, app_id: str, relation_type: str,
                         source_id: str, target_id: str, values: dict[str, Any]) -> dict:
+        if not isinstance(source_id, str) or not isinstance(target_id, str):
+            raise AppError("Relationship entity ids must be text.")
         project = self.require_project(project)
         spec = get_app(app_id)
         source = self.get_entity(project, source_id, app_id)
@@ -457,6 +475,8 @@ class AppService:
         return self._row(rows[0])
 
     def delete_relation(self, project: str, relation_id: str, app_id: str = STORY.id) -> None:
+        if not isinstance(relation_id, str):
+            raise AppError("Relationship id must be text.")
         project = self.require_project(project)
         get_app(app_id)
         with self.db.transaction() as tx:

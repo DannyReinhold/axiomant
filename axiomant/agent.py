@@ -813,9 +813,11 @@ class Agent:
                 if kind == 'app_delete':
                     if self.confirm_interactive is not None:
                         return self.confirm_interactive(kind, label) == 'yes'
-                    # Terminal turns must not inherit shell auto-approval for
-                    # irreversible application data changes.
-                    return bool(self.confirm_fn and self.confirm_fn(label) == 'yes')
+                    # Terminal turns must always ask for irreversible app
+                    # deletion, even when shell confirmation was disabled.
+                    if self.confirm_fn is None or self.cfg.shell.confirm is False:
+                        return False
+                    return self.confirm_fn(label) == 'yes'
                 return self._approve_tool(label, kind=kind)
 
             text, ok, extra = app_tools.execute_app_tool(

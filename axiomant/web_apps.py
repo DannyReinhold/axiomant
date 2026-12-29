@@ -5,9 +5,13 @@ from .apps import AppError, AppService, STORY, apps_metadata, get_app, story_con
 
 
 def _scope(ws, body: dict) -> tuple[str, AppService]:
-    project = str(body.get("project") or "").strip()
+    if not isinstance(body.get("project", ""), str):
+        raise AppError("Project scope must be text.")
+    project = body.get("project", "").strip()
     if body.get("id") and not project:
-        project = ws.chat(str(body["id"])).project
+        if not isinstance(body["id"], str):
+            raise AppError("Chat id must be text.")
+        project = ws.chat(body["id"]).project
     service = AppService(ws.store.db)
     # AppService validates both syntax and that this is a known project.
     project = service.require_project(project)
@@ -19,7 +23,9 @@ def app_actions(ws, body: dict) -> dict:
         raise AppError("Invalid app request.")
     action = str(body.get("action") or "")
     project, service = _scope(ws, body)
-    app_id = str(body.get("app") or STORY.id)
+    app_id = body.get("app") or STORY.id
+    if not isinstance(app_id, str):
+        raise AppError("Application id must be text.")
     get_app(app_id)
     if action == "list":
         return {"apps": apps_metadata(), "project": project}
@@ -32,17 +38,17 @@ def app_actions(ws, body: dict) -> dict:
                 "entities": entities, "relations": relations,
                 "consistency": story_consistency(service, project) if app_id == STORY.id else {}}
     if action == "entity":
-        entity_id = str(body.get("entity_id") or "")
+        entity_id = body.get("entity_id") or ""
         entity = service.get_entity(project, entity_id, app_id)
         if entity is None:
             raise AppError("Entity not found in this project.")
         return {"entity": entity, "relations": service.list_relations(project, app_id, entity_id)}
     if action == "create":
-        entity = service.create_entity(project, app_id, str(body.get("entity_type") or ""),
+        entity = service.create_entity(project, app_id, body.get("entity_type") or "",
                                        body.get("data") or {}, body.get("relations") or [])
         return {"entity": entity}
     if action == "update":
-        entity = service.update_entity(project, str(body.get("entity_id") or ""),
+        entity = service.update_entity(project, body.get("entity_id") or "",
                                        body.get("data") or {}, app_id=app_id,
                                        expected_revision=body.get("expected_revision"))
         return {"entity": entity}
@@ -51,17 +57,17 @@ def app_actions(ws, body: dict) -> dict:
         # second confirmation argument so an accidental API call cannot delete.
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to delete.")
-        entity = service.delete_entity(project, str(body.get("entity_id") or ""), app_id)
+        entity = service.delete_entity(project, body.get("entity_id") or "", app_id)
         return {"deleted": entity["id"]}
     if action == "link":
-        relation = service.create_relation(project, app_id, str(body.get("type") or ""),
-                                           str(body.get("source_id") or ""),
-                                           str(body.get("target_id") or ""), body.get("data") or {})
+        relation = service.create_relation(project, app_id, body.get("type") or "",
+                                           body.get("source_id") or "",
+                                           body.get("target_id") or "", body.get("data") or {})
         return {"relation": relation}
     if action == "unlink":
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to delete a relationship.")
-        service.delete_relation(project, str(body.get("relation_id") or ""), app_id)
+        service.delete_relation(project, body.get("relation_id") or "", app_id)
         return {"ok": True}
     if action == "consistency":
         if app_id != STORY.id:

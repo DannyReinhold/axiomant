@@ -143,7 +143,10 @@ def execute_app_tool(name: str, raw_args: str, service: AppService, project: str
         if name == "story_get":
             entity = _one(service, project, _string(args, "id"))
             result = {"entity": entity}
-            if args.get("include_links", True):
+            include_links = args.get("include_links", True)
+            if not isinstance(include_links, bool):
+                raise AppError("include_links must be true or false.")
+            if include_links:
                 result["relations"] = service.list_relations(project, entity_id=entity["id"])
             return json.dumps(result, ensure_ascii=False), True, None
         if name == "story_create":

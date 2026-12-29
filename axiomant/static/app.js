@@ -1097,6 +1097,7 @@ async function manage(body, done) {
   } finally { fields.inert = false; }
 }
 async function openPanel(title, draw) {
+  delete panel.dataset.storyOwner;
   const gen = ++panelGeneration;
   document.body.classList.remove('drawer');
   $('panelTitle').textContent = title;

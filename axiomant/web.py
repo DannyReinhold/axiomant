@@ -118,8 +118,6 @@ def transcript(chat, thinking):
             if isinstance(extra, dict) and isinstance(extra.get("share"), dict):
                 item["share"] = {k: v for k, v in extra["share"].items()
                                  if k in ("token", "name", "title", "size")}
-            if isinstance(extra, dict) and extra.get("app"):
-                item["appChanged"] = True
             items.append(item)
         elif text:
             item = dict(role=role, text=text, model=msg.get("model", ""))

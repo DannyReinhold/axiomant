@@ -34,6 +34,9 @@ function appNotice(text, error=false) {
   $('feedback').style.color = error ? '#ffb9a3' : '';
 }
 function appTitle(title) {
+  // Explicit user navigation always takes ownership of the shared panel.
+  // Background AI updates only call the refresh helpers below.
+  storyPanel.dataset.storyOwner = 'story';
   $('panelTitle').textContent = title;
   if (!storyPanel.open) storyPanel.showModal();
 }
@@ -312,13 +315,16 @@ async function storyCreateForm() {
 
 // Keep native app state in sync with the active project and AI tool changes.
 function syncStoryPanel() {
-  if (!storyPanel.open || storyFields.inert) return;
+  if (!storyPanel.open || storyPanel.dataset.storyOwner === 'story' || storyFields.inert) return;
   if (storyViewName.startsWith('entity:') || storyViewName === 'overview' || storyViewName === 'create' || storyViewName.startsWith('link:')) {
     if (storyProject !== project) storyOverview();
   }
 }
 function noteStoryChange(item, index) {
-  if (!item.appChanged || !storyPanel.open || storyFields.inert) return;
+  if (!item.appChanged || !storyPanel.open || storyPanel.dataset.storyOwner === 'story' || storyFields.inert || storyViewName === 'create' || storyViewName.startsWith('link:')) return;
+  // Saved history is replayed on every full reload.  Only refresh when the
+  // current view has not already consumed this change.  Live turns carry the
+  // same item once, which is sufficient for the native panel.
   const key = `${id}:${storyProject}:${storyViewName}:${index}`;
   if (storySeenChanges.has(key)) return;
   storySeenChanges.add(key);
@@ -329,4 +335,4 @@ function noteStoryChange(item, index) {
 }
 
 $('storyApps').onclick = storyOverview;
-storyPanel.addEventListener('close', () => { storyRequest++; storyOpenEntity = null; storyViewName = 'overview'; storyFormDirty = false; storySeenChanges.clear(); });
+storyPanel.addEventListener('close', () => { delete storyPanel.dataset.storyOwner; storyRequest++; storyOpenEntity = null; storyViewName = 'overview'; storyFormDirty = false; storySeenChanges.clear(); });
