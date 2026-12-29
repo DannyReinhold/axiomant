@@ -601,6 +601,63 @@ def _llm_client_with_completions(completions):
     return client
 
 
+def test_structured_content_blocks_keep_answer_and_reasoning_separate():
+    from axiomant.llm import _content_parts
+
+    reasoning, answer = _content_parts([
+        {"type": "thinking", "thinking": [{"type": "text", "text": "first thought"}]},
+        {"type": "text", "text": "Hello "},
+        {"type": "thinking", "thinking": [{"type": "text", "text": "second thought"}]},
+        {"type": "text", "text": "world"},
+    ])
+    assert reasoning == "first thought\nsecond thought"
+    assert answer == "Hello world"
+    assert _content_parts("plain text") == ("", "plain text")
+    assert _content_parts(None) == ("", "")
+
+
+def test_streaming_structured_content_is_not_dropped_by_openai_model():
+    class Delta:
+        def __init__(self, content):
+            self.content = content
+        def model_dump(self, exclude_none=True):
+            # The OpenAI model declares string content, but Mistral's typed
+            # blocks can survive deserialization as a list.
+            return {"content": self.content}
+
+    class Chunk:
+        usage = None
+        timings = None
+        model_extra = None
+        def __init__(self, content, finish_reason=None):
+            self.choices = [SimpleNamespace(
+                finish_reason=finish_reason, delta=Delta(content),
+            )]
+
+    class Completions:
+        def create(self, **kwargs):
+            return iter([
+                Chunk([{"type": "thinking", "thinking": [
+                    {"type": "text", "text": "private thought"},
+                ]}]),
+                Chunk([
+                    {"type": "thinking", "thinking": [{"type": "text", "text": "more"}]},
+                    {"type": "text", "text": "Hello "},
+                ]),
+                Chunk("world", "stop"),
+            ])
+
+    client = _llm_client_with_completions(Completions())
+    events = list(client._stream_chat_once([{"role": "user", "content": "x"}]))
+    assert [event for event in events if event[0] == "thinking"] == [
+        ("thinking", "private thought"), ("thinking", "more"),
+    ]
+    assert [event for event in events if event[0] == "content"] == [
+        ("content", "Hello "), ("content", "world"),
+    ]
+    assert events[-1] == ("done", "stop")
+
+
 def test_reasoning_temperature_conflict_retries_without_temperature_but_with_tools():
     class Completions:
         def __init__(self):

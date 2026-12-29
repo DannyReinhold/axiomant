@@ -35,3 +35,12 @@ def test_composer_editor_is_packaged_with_its_license():
         assert (root / name).is_file()
     assert 'MIT License' in (root / 'LICENSE').read_text(encoding='utf-8')
     assert 'CodeMirror 5.65.20' in (root / 'NOTICE').read_text(encoding='utf-8')
+
+
+def test_touch_composer_uses_native_textarea_for_stable_mobile_scrolling():
+    script = read_source('app.js')
+    assert "const composerTouch = matchMedia('(pointer: coarse)').matches;" in script
+    assert 'const composerEditor = composerTouch ? null : CodeMirror.fromTextArea' in script
+    assert 'if (composerEditor) {' in script
+    assert "composerEditor?.on('change'" in script
+    assert "composerEditor?.on('keydown'" in script

@@ -122,6 +122,42 @@ def _extract_reasoning(delta: dict) -> str:
     return ""
 
 
+def _content_parts(value: Any) -> tuple[str, str]:
+    """Split provider content deltas into reasoning and visible answer text.
+
+    Most Chat Completions endpoints use a string for ``delta.content``. Mistral
+    can instead send a list of typed blocks, including ``thinking`` blocks with
+    nested text and ordinary ``text`` blocks. The OpenAI Python model only
+    declares ``content: str | None``, so a non-conforming provider can survive
+    deserialization as a list and must not be silently discarded here.
+    """
+    if value is None:
+        return "", ""
+    if isinstance(value, str):
+        return "", value
+    if not isinstance(value, list):
+        return "", str(value)
+    reasoning: list[str] = []
+    answer: list[str] = []
+    for part in value:
+        if isinstance(part, str):
+            answer.append(part)
+            continue
+        if not isinstance(part, dict):
+            continue
+        kind = str(part.get("type") or "")
+        text = part.get("text") or part.get("content") or part.get("summary")
+        if kind in ("thinking", "reasoning", "reasoning_content"):
+            nested = part.get("thinking")
+            reasoning.append(_as_text(nested if nested is not None else text))
+        elif kind in ("text", "output_text", "input_text"):
+            answer.append(text if isinstance(text, str) else _as_text(text))
+        elif not kind and text:
+            # Gateways that omit ``type`` use the same plain-text block shape.
+            answer.append(text if isinstance(text, str) else _as_text(text))
+    return "\n".join(part for part in reasoning if part), "".join(answer)
+
+
 # Provider-typical key env vars, matched against the endpoint host.
 _PROVIDER_KEY_VARS = [
     ("openrouter.ai", "OPENROUTER_API_KEY"),
@@ -386,8 +422,11 @@ class LLMClient:
                     t_last = time.monotonic()
                     yield ("thinking", reasoning)
 
-                content = d.get("content")
-                if isinstance(content, str) and content:
+                reasoning_from_content, content = _content_parts(d.get("content"))
+                if reasoning_from_content:
+                    t_last = time.monotonic()
+                    yield ("thinking", reasoning_from_content)
+                if content:
                     t_last = time.monotonic()
                     yield ("content", content)
 
