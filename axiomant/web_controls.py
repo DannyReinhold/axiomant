@@ -14,6 +14,7 @@ from . import sharing
 from .database import FUTURE_PERMISSIONS
 from .reminders import parse_trigger_at
 from .web_mcp import inventory, manage_mcp
+from .web_apps import app_actions
 
 
 EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'titles', 'queue') or s.key in {

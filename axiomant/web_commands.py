@@ -130,6 +130,14 @@ def command(ws, body):
     if cmd == '/model' and arg:
         model = resolve_model(cfg.catalog, arg)
         return dict(promptModel=ws.turn_config(chat, model.id).llm.model)
+    if cmd in ('/story', '/apps'):
+        if not project:
+            raise ValueError('Open a chat with an active project first')
+        from .apps import AppService
+        service = AppService(db)
+        entities = service.list_entities(project)
+        lines = [f'{e["id"]} [{e["entity_type"]}] {e["data"].get("name", "")}' for e in entities]
+        return dict(text='\n'.join(lines) if lines else 'No story entries yet. Ask Axiomant to create a world, character, location or scene.')
     if cmd == '/memory':
         return dict(text=memory(db, arg, project, key))
     if cmd == '/topic':
