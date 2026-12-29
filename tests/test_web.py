@@ -849,10 +849,11 @@ def test_project_suggestions_stay_a_single_dismissible_bar(workspace, tmp_path, 
         assert 'projectSuggestion' not in browser.get('/api?id=' + key, headers=AUTH).json()
         ws.wait(key, 3)
         assert not ws.errors
-        # Every poll repeats the same suggestion, but the judge is asked
-        # only once for this conversation state.
-        first = browser.get('/api?id=' + key, headers=AUTH).json().get('projectSuggestion')
-        assert first and first['project'] == 'axiomant' and not first['auto']
+        # Polling is non-blocking; the background judge publishes its verdict
+        # once for this conversation state.
+        wait_until(lambda: browser.get('/api?id=' + key, headers=AUTH).json().get('projectSuggestion'))
+        first = browser.get('/api?id=' + key, headers=AUTH).json()['projectSuggestion']
+        assert first['project'] == 'axiomant' and not first['auto']
         # The verdict is cached per conversation state (revision), so the
         # judge may be asked once more after the background suggestion pass,
         # but repeated polls never ask again.
@@ -1036,3 +1037,138 @@ def test_controls_list_active_shares(workspace, tmp_path):
         # The listed token downloads through the same authenticated route.
         response = browser.get('/download/' + meta['token'])
         assert response.status_code == 200 and response.content == b'z' * 7
+
+
+def test_project_judge_cannot_block_or_break_chat_polling(workspace, monkeypatch):
+    """Optional project suggestions must never hold up chat loading or Stop."""
+    import threading
+    import axiomant.llm as llm_module
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowJudge:
+        def stream_chat(self, *args, **kwargs):
+            started.set()
+            release.wait(3)
+            yield 'content', '{"action":"match","project":"axiomant"}'
+            yield 'done', 'stop'
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('axiomant.web.due', lambda *args: False)
+    monkeypatch.setattr(llm_module, 'LLMClient', lambda cfg: SlowJudge())
+    workspace.client = Answer()
+    workspace.cfg.project_auto.enabled = True
+    workspace.cfg.projects_dir = workspace.cfg.chat_dir / 'projects'
+    workspace.store.db.add_project('axiomant', create_under=workspace.cfg.projects_dir)
+
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        key = browser.post('/api', json={'prompt': 'project this chat'}).json()['id']
+        workspace.wait(key, 3)
+        assert started.wait(2)
+        # A poll returns while the judge is still running; it does not call or
+        # wait for the provider and does not turn a provider failure into a 500.
+        response = browser.get('/api?id=' + key)
+        assert response.status_code == 200
+        assert 'projectSuggestion' not in response.json()
+        release.set()
+        wait_until(lambda: not workspace._suggest_pending)
+        assert browser.get('/api?id=' + key).json()['projectSuggestion']['project'] == 'axiomant'
+
+
+class ToolOnlyHistoryModel(Answer):
+    pass
+
+
+def test_project_judge_handles_long_tool_only_history(workspace, monkeypatch):
+    """Regression for the chat whose last 40 messages were all tool calls."""
+    from axiomant.titles import transcript
+
+    messages = [{'role': 'user', 'content': 'Kontextlänge prüfen'},
+                {'role': 'assistant', 'content': 'Ich prüfe die Context Konfiguration.'}]
+    for i in range(60):
+        messages += [
+            {'role': 'assistant', 'content': None,
+             'tool_calls': [{'id': f'c{i}', 'function': {'name': 'bash', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': f'c{i}', 'content': 'tool output'},
+        ]
+    history = transcript(messages)
+    assert 'Kontextlänge prüfen' in history
+    assert 'Ich prüfe die Context Konfiguration.' in history
+
+    monkeypatch.setattr('axiomant.web.due', lambda *args: False)
+    workspace.cfg.project_auto.enabled = True
+    workspace.cfg.projects_dir = workspace.cfg.chat_dir / 'projects'
+    workspace.store.db.add_project('axiomant', create_under=workspace.cfg.projects_dir)
+    chat = workspace.store.create(title='tool only history')
+    chat.messages = messages
+    workspace.store.save(chat)
+    # Polling must not raise "no conversation text" or make a provider call.
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        response = browser.get('/api?id=' + chat.id)
+        assert response.status_code == 200
+        assert response.json()['items']
+
+
+def test_round_decision_survives_metadata_revision_change(workspace):
+    """Title/project metadata must not invalidate a visible round decision."""
+    workspace.cfg.llm.max_tool_rounds = 1
+    workspace.cfg.titles.mode = 'never'
+    key = workspace.start('', 'start')['id']
+    wait_until(lambda: workspace.state(key, '').get('approval'))
+    workspace.action(dict(id=workspace.state(key, '')['approval']['id'], allow=False))
+    workspace.wait(key, 3)
+    state = workspace.state(key, '')
+    decision = state['roundLimit']['decision']
+    assert decision
+
+    # Simulate the title worker winning the metadata race after the browser
+    # received the decision but before the user clicked Continue.
+    chat = workspace.store.get(key)
+    chat.title = 'Neuer automatischer Titel'
+    chat.title_auto = 'first'
+    workspace.store.save(chat)
+    assert workspace.store.get(key).revision != state['roundLimit']['revision']
+
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        response = browser.post('/api', json={
+            'op': 'finish_rounds', 'id': key,
+            'revision': state['roundLimit']['revision'], 'decision': decision,
+        })
+        assert response.status_code == 200, response.text
+        assert 'roundLimit' not in browser.get('/api?id=' + key).json()
+
+
+def test_stop_after_turn_end_is_harmless(workspace):
+    workspace.client = Answer()
+    key = workspace.start('', 'short')['id']
+    workspace.wait(key, 3)
+    old_turn = 'already-ended:'
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        response = browser.post('/api', json={'op': 'stop', 'id': key, 'turn': old_turn})
+        assert response.status_code == 200
+        assert response.json() == {}
+
+
+def test_unexpected_api_error_is_controlled_and_chat_remains_available(workspace, monkeypatch):
+    monkeypatch.setattr(workspace, 'state', lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('boom')))
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH, raise_server_exceptions=False) as browser:
+        response = browser.get('/api')
+        assert response.status_code == 503
+        assert response.json()['retry'] is True
+        assert 'boom' not in response.text
+        assert browser.get('/health/live').status_code == 200
+
+
+def test_project_suggestion_start_is_safe_while_workspace_lock_is_held(workspace):
+    """Polling calls start_project_suggestion with self.lock already held."""
+    workspace.cfg.project_auto.enabled = True
+    chat = workspace.store.create(title='lock regression')
+    chat.messages = [{'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'answer'}]
+    workspace.store.save(chat)
+    with workspace.lock:
+        # Must return rather than deadlock on the non-reentrant lock.
+        workspace.start_project_suggestion(chat.id)
+    wait_until(lambda: chat.id not in workspace._suggest_pending)

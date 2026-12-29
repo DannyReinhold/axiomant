@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import platform
+import secrets
 from pathlib import Path
 import threading
 import time
@@ -449,6 +450,7 @@ class Agent:
                     message['voice_turn'] = self.voice_turn
                 if final_only:
                     message['round_limit'] = max_rounds
+                    message['round_decision'] = secrets.token_urlsafe(18)
                 chat.messages.append(message)
                 return
 
@@ -559,7 +561,8 @@ class Agent:
         # Live notices disappear when the web UI switches to saved history.
         text = (f'Tool round limit ({limit}) reached. No final answer was available. '
                 'The task may be incomplete. Ask me to continue from the last result.')
-        chat.messages.append(dict(role='assistant', content=text, model=chat.model, interrupted=True, round_limit=limit))
+        chat.messages.append(dict(role='assistant', content=text, model=chat.model, interrupted=True,
+                                  round_limit=limit, round_decision=secrets.token_urlsafe(18)))
         renderer.notice(text)
 
     def _compact_if_needed(

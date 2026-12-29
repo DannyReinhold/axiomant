@@ -21,7 +21,7 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 from . import cancellation, uploads, maintenance, backups, migrations, web_controls
@@ -279,8 +279,9 @@ class Workspace:
         # polls reuse one LLM verdict instead of asking again. Value:
         # (revision, suggestion-or-None).
         self._suggest_cache: dict[str, tuple] = {}
+        self._suggest_pending: set[str] = set()
         self.mcp = mcp
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.turns: dict[str, LiveTurn] = {}
         self.closing = False
@@ -384,7 +385,7 @@ class Workspace:
                 cfg = deepcopy(self.cfg.llm)
             else:
                 continue
-            cfg.temperature = 0.0
+            cfg.temperature = None
             return cfg, model_id
         return None
 
@@ -647,14 +648,51 @@ class Workspace:
         self._start_background(self.safe_title, chat_id)
 
     def start_project_suggestion(self, chat_id):
-        self._start_background(self.safe_project_suggestion, chat_id)
+        # This method is called both from request handlers (already holding
+        # self.lock) and from the background worker (not holding it). Use the
+        # reentrant lock so both paths are safe and no nested acquire deadlocks.
+        with self.lock:
+            if self.closing or chat_id in self._suggest_pending:
+                return
+            self._suggest_pending.add(chat_id)
+        try:
+            self._start_background(self.safe_project_suggestion, chat_id)
+        except Exception:
+            with self.lock:
+                self._suggest_pending.discard(chat_id)
+            raise
 
     def safe_project_suggestion(self, chat_id):
         try:
-            self.project_suggestion(chat_id)
+            chat = self.store.get(chat_id)
+            if chat is None:
+                return
+            suggestion = self.project_suggestion(chat_id)
+            with self.lock:
+                fresh = self.store.get(chat_id)
+                if (not self.closing and fresh is not None and fresh.revision == chat.revision
+                        and not fresh.project and not self.turns.get(chat_id)):
+                    self._suggest_cache[chat_id] = (chat.revision, suggestion)
         except Exception:
             logging.warning('Project suggestion failed for %s', chat_id, exc_info=True)
+            with self.lock:
+                # Cache a failed verdict for this revision too. Otherwise every
+                # poll retries a broken provider and can delay the chat again.
+                fresh = self.store.get(chat_id)
+                if fresh is not None and fresh.revision == chat.revision and not fresh.project:
+                    self._suggest_cache[chat_id] = (chat.revision, None)
         finally:
+            with self.lock:
+                self._suggest_pending.discard(chat_id)
+                # If the chat changed while the request ran, schedule one fresh
+                # pass for the new revision. This also covers a restart where
+                # the first poll arrived before the original worker finished.
+                fresh = self.store.get(chat_id)
+                needed = (not self.closing and fresh is not None and not fresh.project
+                          and not self.turns.get(chat_id)
+                          and self._suggest_cache.get(chat_id, (None, None))[0] != fresh.revision)
+            if needed:
+                self.start_project_suggestion(chat_id)
             self.title_workers.discard(threading.current_thread())
 
     def safe_title(self, chat_id):
@@ -744,25 +782,24 @@ class Workspace:
                     data["items"] = transcript(chat, self.cfg.ui.show_thinking)
                     last = chat.messages[-1] if chat.messages else {}
                     if last.get('round_limit') and not last.get('limit_dismissed'):
-                        data['roundLimit'] = dict(limit=last['round_limit'], revision=chat.revision)
+                        data['roundLimit'] = dict(limit=last['round_limit'], revision=chat.revision,
+                                            decision=last.get('round_decision') or
+                                            f"legacy:{chat.id}:{len(chat.messages) - 1}:{last['round_limit']}")
                 data['nextRounds'] = self.cfg.llm.max_tool_rounds
-        # project suggestion
+        # Project suggestions are best-effort background work. Polling only
+        # reads the cache and schedules a missing pass; a slow or broken
+        # provider must never make a chat unloadable or block Stop.
         if key:
             row = next((r for r in rows if r['id'] == key), None)
-            # A brand-new chat has no message to judge yet; a project that is
-            # already assigned never needs a suggestion. While a turn runs its
-            # history is not saved yet, so a suggestion can only appear once
-            # the first exchange has finished. The judging model answers once
-            # per conversation state (revision); later polls reuse the answer.
-            sug = None
-            if row and row['has_messages'] and not row['project'] and key not in self.turns:
+            with self.lock:
                 cached = self._suggest_cache.get(key)
-                if cached is None or cached[0] != row['revision']:
-                    cached = (row['revision'], self.project_suggestion(key))
-                    self._suggest_cache[key] = cached
-                sug = cached[1]
-            if sug:
+                running = key in self.turns or key in self._suggest_pending
+            sug = cached[1] if row and cached and cached[0] == row['revision'] else None
+            if row and row['has_messages'] and not row['project'] and not running and sug:
                 data['projectSuggestion'] = {'project': sug['project'], 'confidence': sug['confidence'], 'reason': sug.get('reason',''), 'auto': sug.get('auto', False), 'new': sug.get('new', False)}
+            elif (row and row['has_messages'] and not row['project'] and not running
+                  and not data.get('error') and (cached is None or cached[0] != row['revision'])):
+                self.start_project_suggestion(key)
         if ui.markdown:
             for item in data.get('items', []):
                 if item['role'] == 'assistant':
@@ -814,8 +851,10 @@ class Workspace:
                     with self.store.turn_lock(key):
                         chat = self.chat(key)
                         last = chat.messages[-1] if chat.messages else {}
-                        if (chat.revision != body.get('revision') or not last.get('round_limit')
-                                or last.get('limit_dismissed')):
+                        decision = last.get('round_decision') or f"legacy:{chat.id}:{len(chat.messages) - 1}:{last.get('round_limit')}"
+                        valid = (decision == body.get('decision') if 'decision' in body
+                                 else chat.revision == body.get('revision'))
+                        if not valid or not last.get('round_limit') or last.get('limit_dismissed'):
                             raise HTTPException(409, 'This decision is no longer available')
                         if body['op'] == 'continue_rounds':
                             return self.launch(chat, 'Continue the previous task from the last result. '
@@ -825,7 +864,9 @@ class Workspace:
                         return {}
                 if body['op'] == 'stop':
                     turn = self.turns.get(body.get('id'))
-                    if not turn or turn.prefix != body.get('turn'):
+                    if not turn:
+                        return {}  # already ended; a repeated Stop is safe
+                    if turn.prefix != body.get('turn'):
                         raise HTTPException(409, 'This turn has ended')
                     turn.stop()
                     return {}
@@ -1124,6 +1165,43 @@ class Workspace:
             self._ticket_turns.pop(ticket.id, None)
 
 
+class ControlledErrorMiddleware:
+    """Return a controlled response instead of an opaque server exception."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_wrapper(message):
+            nonlocal started
+            if message['type'] == 'http.response.start':
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            if started:
+                raise
+            logging.exception('Unhandled HTTP request failure')
+            if scope.get('path') == '/api':
+                response = JSONResponse({
+                    'error': 'Axiomant could not complete this request. Your chat is still available; please try again.',
+                    'retry': True,
+                }, status_code=503, headers={'Cache-Control': 'no-store'})
+            else:
+                response = PlainTextResponse(
+                    'Axiomant could not complete this request. Please try again.',
+                    status_code=503,
+                )
+            await response(scope, receive, send)
+
+
 def create_app(workspace, token):
     if len(token) < 32 or not token.isascii() or not token.isprintable() or ' ' in token:
         raise ValueError("Set AXIOMANT_WEB_TOKEN to a random token of at least 32 ASCII characters")
@@ -1275,33 +1353,48 @@ def create_app(workspace, token):
             await asyncio.sleep(3600)
 
     async def api(request):
-        authenticate(request)
-        if request.method == "GET":
-            q = request.query_params
-            if 'controls' in q:
-                result = await run_in_threadpool(workspace.controls, q.get("id", ""))
+        try:
+            authenticate(request)
+            if request.method == "GET":
+                q = request.query_params
+                if 'controls' in q:
+                    result = await run_in_threadpool(workspace.controls, q.get("id", ""))
+                else:
+                    result = await run_in_threadpool(workspace.state, q.get("id"), q.get("version"),
+                                                     include_models='models' in q)
             else:
-                result = await run_in_threadpool(workspace.state, q.get("id"), q.get("version"),
-                                                 include_models='models' in q)
-        else:
-            buf = bytearray()
-            async for chunk in request.stream():
-                if len(buf) + len(chunk) > 128 * 1024:
-                    raise HTTPException(413)
-                buf.extend(chunk)
-            try:
-                body = json.loads(buf)
-            except (ValueError, RecursionError):
-                raise HTTPException(400)
-            try:
-                if isinstance(body, dict) and body.get('op') == 'voice_preview':
-                    return await run_in_threadpool(workspace.preview, body)
-                result = await run_in_threadpool(workspace.action, body)
-            except media.MediaError as exc:
-                raise HTTPException(502, str(exc)) from exc
-            except (ValueError, OverflowError) as exc:
-                raise HTTPException(400, str(exc)) from exc
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+                buf = bytearray()
+                async for chunk in request.stream():
+                    if len(buf) + len(chunk) > 128 * 1024:
+                        raise HTTPException(413)
+                    buf.extend(chunk)
+                try:
+                    body = json.loads(buf)
+                except (ValueError, RecursionError):
+                    raise HTTPException(400)
+                try:
+                    if isinstance(body, dict) and body.get('op') == 'voice_preview':
+                        return await run_in_threadpool(workspace.preview, body)
+                    result = await run_in_threadpool(workspace.action, body)
+                except media.MediaError as exc:
+                    raise HTTPException(502, str(exc)) from exc
+                except (ValueError, OverflowError) as exc:
+                    raise HTTPException(400, str(exc)) from exc
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        except HTTPException:
+            raise
+        except media.MediaError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            # Keep the traceback in the server log, but do not expose provider
+            # credentials or internal details to the browser.
+            logging.exception('Unhandled API request failure')
+            return JSONResponse({
+                'error': 'Axiomant could not complete this request. Your chat is still available; please try again.',
+                'retry': True,
+            }, status_code=503, headers={'Cache-Control': 'no-store'})
 
     async def asset(request):
         name = request.url.path[1:] or "index.html"
@@ -1333,7 +1426,7 @@ def create_app(workspace, token):
                 await cleanup
             await run_in_threadpool(workspace.close)
 
-    return Starlette(lifespan=lifespan, routes=[Route('/health/live', health), Route('/health/ready', health),
+    app = Starlette(lifespan=lifespan, routes=[Route('/health/live', health), Route('/health/ready', health),
                              Route('/release', release),
                              Route('/maintenance/drain', drain, methods=['POST']),
                              Route("/api", api, methods=["GET", "POST"]),
@@ -1343,6 +1436,8 @@ def create_app(workspace, token):
                              Route("/files/{name}", generated),
                              Route("/download/{token}", download), Route("/", asset),
                              Route("/vendor/{file:path}", asset), Route("/{file}", asset)])
+    app.add_middleware(ControlledErrorMiddleware)
+    return app
 
 
 
