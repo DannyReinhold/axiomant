@@ -18,8 +18,16 @@ async function reach(url, options) {
   if (response.ok) return response;
   if (response.status === 401) $('gate').showModal();
   const text = await response.text();
-  throw new Error(!text || /^\s*</.test(text) || text.length > 600
-    ? `Axiomant is temporarily unavailable (HTTP ${response.status}). Try again in a moment.` : text);
+  let message = text;
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data.error === 'string') message = data.error;
+    else if (data && typeof data.detail === 'string') message = data.detail;
+  } catch { /* Keep the original response text for non-JSON errors. */ }
+  const error = new Error(!message || /^\s*</.test(message) || message.length > 600
+    ? `Axiomant is temporarily unavailable (HTTP ${response.status}). Try again in a moment.` : message);
+  error.status = response.status;
+  throw error;
 }
 function showError(text) {
   const box = $('error');
@@ -748,10 +756,10 @@ function render(data) {
   if (data.items || activeTurn || !id) {
     $('roundLimit').hidden = !data.roundLimit;
     if (data.roundLimit) {
-      const {limit, revision} = data.roundLimit;
+      const {limit, revision, decision} = data.roundLimit;
       $('roundQuestion').textContent = `Tool round limit reached (${limit}). Continue working?`;
-      $('finishRounds').onclick = () => post({op:'finish_rounds', id, revision});
-      $('continueRounds').onclick = () => post({op:'continue_rounds', id, revision});
+      $('finishRounds').onclick = () => post({op:'finish_rounds', id, revision, decision});
+      $('continueRounds').onclick = () => post({op:'continue_rounds', id, revision, decision});
     }
   }
   if (!$('roundLimit').hidden) $('continueRounds').textContent = `Continue · up to ${data.nextRounds} more`;
@@ -849,10 +857,17 @@ async function post(body) {
     posting = picker.disabled = $('send').disabled = false;
     showAttachments();
     showError(err.message);
-    timer = setTimeout(refresh, 4000);
+    if (err.message === 'This decision is no longer available' || err.message === 'This turn has ended') {
+      // The server has newer state. Reload it instead of leaving a stale
+      // decision or Stop button blocking the composer.
+      version = '';
+      showError('The chat changed. Reloading the latest state…');
+    }
+    timer = setTimeout(refresh, 1000);
   } finally {
     $('inputMode').disabled = false;
     $('prompt').readOnly = $('mediaOptions').disabled = false;
+    updateSend();
   }
 }
 

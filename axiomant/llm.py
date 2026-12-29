@@ -45,6 +45,7 @@ def is_reasoning_temperature_conflict(message: str) -> bool:
         and any(marker in text for marker in (
             "conflict", "omit 'temperature'", 'omit "temperature"',
             "sampling default", "sampling defaults",
+            "controlled by reasoning_effort", "controlled by reasoning",
         ))
     )
 

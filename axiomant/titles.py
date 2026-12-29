@@ -33,12 +33,19 @@ def clean(text, limit=MAX_TITLE_CHARS):
 
 def transcript(messages):
     """Conversation text only: no tools, attachments or thinking."""
+    from .screenshot_tool import content_to_text
+
     parts = []
-    for message in messages[-40:]:
+    # Search the whole history before applying the character cap. Long
+    # tool-only stretches must not hide the actual conversation and make the
+    # optional title/project helper fail with an empty prompt.
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
         role = {"user": "User", "assistant": "Assistant"}.get(message.get("role"))
         if not role:
             continue
-        text = str(message.get("content") or "").strip()
+        text = content_to_text(message.get("content")).strip()
         if text:
             parts.append(f"{role}: {text}")
     return "\n".join(parts)[-TRANSCRIPT_CHARS:]
@@ -72,9 +79,9 @@ class TitleGenerator:
             raise ValueError(f"Title model {spec.id} cannot be used here")
         # The catalog id travels with this server's endpoint and credentials.
         if spec.base_url == (base.base_url or ""):
-            return replace(base, temperature=0.0), spec.id
+            return replace(base, temperature=None), spec.id
         cfg = model_config(base, spec.id).llm
-        return replace(cfg, api_key=cfg.api_key or base.api_key, temperature=0.0), spec.id
+        return replace(cfg, api_key=cfg.api_key or base.api_key, temperature=None), spec.id
 
     def generate(self, messages):
         """Return a clean title, or '' when no usable title can be produced."""
@@ -87,7 +94,7 @@ class TitleGenerator:
                   {"role": "user", "content": history}]
         llm, model = self.client()
         if model is None:
-            llm = replace(self.cfg.llm, temperature=0.0)
+            llm = replace(self.cfg.llm, temperature=None)
             model = self.cfg.llm.model
         answer: list[str] = []
         client = LLMClient(llm)
