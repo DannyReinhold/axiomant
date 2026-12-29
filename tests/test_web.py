@@ -1160,3 +1160,15 @@ def test_unexpected_api_error_is_controlled_and_chat_remains_available(workspace
         assert response.json()['retry'] is True
         assert 'boom' not in response.text
         assert browser.get('/health/live').status_code == 200
+
+
+def test_project_suggestion_start_is_safe_while_workspace_lock_is_held(workspace):
+    """Polling calls start_project_suggestion with self.lock already held."""
+    workspace.cfg.project_auto.enabled = True
+    chat = workspace.store.create(title='lock regression')
+    chat.messages = [{'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'answer'}]
+    workspace.store.save(chat)
+    with workspace.lock:
+        # Must return rather than deadlock on the non-reentrant lock.
+        workspace.start_project_suggestion(chat.id)
+    wait_until(lambda: chat.id not in workspace._suggest_pending)

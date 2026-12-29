@@ -281,7 +281,7 @@ class Workspace:
         self._suggest_cache: dict[str, tuple] = {}
         self._suggest_pending: set[str] = set()
         self.mcp = mcp
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.turns: dict[str, LiveTurn] = {}
         self.closing = False
@@ -648,6 +648,9 @@ class Workspace:
         self._start_background(self.safe_title, chat_id)
 
     def start_project_suggestion(self, chat_id):
+        # This method is called both from request handlers (already holding
+        # self.lock) and from the background worker (not holding it). Use the
+        # reentrant lock so both paths are safe and no nested acquire deadlocks.
         with self.lock:
             if self.closing or chat_id in self._suggest_pending:
                 return
