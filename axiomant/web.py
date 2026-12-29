@@ -27,7 +27,7 @@ from starlette.routing import Route
 from . import cancellation, uploads, maintenance, backups, migrations, web_controls
 from .agent import Agent
 from . import media, media_options, media_presets, problems, references, sharing, voice
-from .database import FUTURE_PERMISSIONS, WEB_POLICIES
+from .database import WEB_POLICIES
 from .dispatcher import ReminderDispatcher, TicketQueueDispatcher
 from .config_io import save_queue_settings
 from .web_controls import controls, manage, model_config, model_options, ticket_actions
@@ -139,12 +139,12 @@ def transcript(chat, thinking):
 
 
 class LiveTurn:
-    def __init__(self, chat, prompt, thinking, model, *, permission_chat_id=''):
+    def __init__(self, chat, prompt, thinking, model, *, permission_chat_id=None):
         self.model = model
         self.chat_id = chat.id
-        # A newly-created reminder chat has no saved policies. Resolve them
-        # against the chat that created the reminder instead.
-        self.permission_chat_id = permission_chat_id or chat.id
+        # None means no permission context: do not fall back to global
+        # auto-approval. Normal turns always use their own chat id.
+        self.permission_chat_id = chat.id if permission_chat_id is None else permission_chat_id
         self.items = transcript(chat, thinking) + [dict(role="user", text=prompt, ts=time.time())]
         self.offset = len(self.items) - 1
         self.prefix = secrets.token_hex(8) + ":"
@@ -169,9 +169,11 @@ class LiveTurn:
         with self.condition:
             if self.cancel.is_set():
                 raise cancellation.Stopped
-            if db and db.web_tool_policy(kind, self.permission_chat_id)['automatic']:
+            if (db and self.permission_chat_id is not None
+                    and db.web_tool_policy(kind, self.permission_chat_id)['automatic']):
                 return "yes"
-            self.pending = dict(id=secrets.token_hex(16), label=label, kind=kind, canTrustChat=db is not None)
+            self.pending = dict(id=secrets.token_hex(16), label=label, kind=kind,
+                                canTrustChat=db is not None and self.permission_chat_id is not None)
             self.answer = None
             self.version += 1
             self.condition.wait_for(lambda: self.answer or self.cancel.is_set(), timeout=120)
@@ -315,17 +317,18 @@ class Workspace:
         Legacy reminders without a source retain their destination-chat behavior.
         """
         if reminder.source_session_id:
-            return reminder.source_session_id if self.store.db.get_chat(reminder.source_session_id) else ''
+            return reminder.source_session_id if self.store.db.get_chat(reminder.source_session_id) else None
         # Legacy reminders had no source field. Only those may use their
         # destination chat as the permission context; new reminders always
         # record a source explicitly.
         target = reminder.target_session_id
-        return target if self.store.db.get_chat(target) else ''
+        return target if target and self.store.db.get_chat(target) else None
 
     def confirm_interactive(self, turn, kind, label):
         if self.policy(kind)['locked']:
             return turn.confirm(label)
-        if self.policy(kind, turn.permission_chat_id)['automatic']:
+        if (turn.permission_chat_id is not None
+                and self.policy(kind, turn.permission_chat_id)['automatic']):
             return "yes"
         # A reminder's explicitly approved future categories are scoped to that
         # reminder, not to the destination chat or its global policy.
@@ -585,7 +588,7 @@ class Workspace:
                 # Reminder turns need category-aware approval too; LiveTurn
                 # resolves saved policies against the creating chat.
                 agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
-                agent.reminder_source_session_id = turn.permission_chat_id if reminder else ""
+                agent.reminder_source_session_id = (turn.permission_chat_id or "") if reminder else ""
                 agent.voice_turn = turn.prefix if turn.spoken else False
                 agent.input_images = turn.images
                 agent.media_input = turn.media_input

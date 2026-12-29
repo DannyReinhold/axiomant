@@ -607,7 +607,13 @@ class Agent:
     def _approve_tool(self, label: str, *, kind: str = "") -> bool:
         """Only explicitly classified tools can use a category-specific policy."""
         if kind and self.confirm_interactive:
+            # The web host owns server locks and saved policy resolution. Do
+            # not bypass that path for a reminder-specific grant.
             return self.confirm_interactive(kind, label) == "yes"
+        if self.reminder_lease is not None and kind in self.reminder_lease[0].approved_permissions:
+            # Terminal reminder turns have no web policy callback. Honor only
+            # the explicitly approved subset for this reminder.
+            return True
         if not self.cfg.shell.confirm or self._always_approve:
             return True
         decision = self.confirm_fn(label) if self.confirm_fn else "no"
@@ -750,7 +756,11 @@ class Agent:
             except (json.JSONDecodeError, ValueError) as exc:
                 return self._argument_error(name, exc)
             label = f"{name}: {raw_args}" if self.detailed_review else name
+            # Never trust a model-supplied approved_permissions field. It is
+            # derived exclusively from the interactive decision below.
+            args.pop("approved_permissions", None)
             future = args.get("future_permissions") or []
+            approved = []
             if name == reminders.SCHEDULE_REMINDER and future:
                 # A model request is not a grant. Force the ordinary interactive
                 # confirmation, including in web chats with auto-approval enabled.
@@ -759,7 +769,7 @@ class Agent:
                 decision = self.confirm_fn(label + "\nFuture permissions: " + ", ".join(future))
                 if decision not in ("yes", "always"):
                     return self._declined_tool(name, raw_args)
-                args["approved_permissions"] = list(future)
+                approved = list(future)
             elif not self._approve_tool(label, kind=name):
                 return self._declined_tool(name, raw_args)
             renderer.tool_start(f"reminder: {name}")
@@ -771,7 +781,7 @@ class Agent:
                 name, args, self.reminder_store,
                 source_session_id=self.reminder_source_session_id or
                 (self.chat.id if self.chat else ""),
-                approved_permissions=args.get("approved_permissions"))
+                approved_permissions=approved)
             return text, ToolResult(name, text, f"{name} {raw_args}", kind="reminder"), ok
 
         # -- durable memory and automatic topic classification -----------------

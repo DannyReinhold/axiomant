@@ -1028,3 +1028,24 @@ def test_reminder_approved_permissions_must_be_requested(tmp_path):
     }, st, source_session_id='source-chat', approved_permissions=['mcp'])
     assert not ok and 'subset' in text
     assert st.list() == []
+
+
+def test_agent_ignores_model_supplied_approved_permissions(tmp_path):
+    from axiomant.agent import Agent
+    from axiomant.storage import ChatStore
+
+    cfg = _agent_cfg(tmp_path)
+    store = ChatStore(cfg.chat_dir)
+    rstore = ReminderStore(cfg.reminders_dir)
+    client = ScheduleReminderClient({
+        'trigger_at': iso_utc(time.time() + 60), 'prompt': 'check',
+        'future_permissions': ['shell'],
+        'approved_permissions': ['shell', 'mcp']})
+    decisions = []
+    agent = Agent(cfg, store, client, reminder_store=rstore,
+                  confirm_fn=lambda label: decisions.append(label) or 'no')
+    chat = store.create('creator')
+    agent.chat = chat
+    agent.run('remind me', StubRenderer())
+    assert len(decisions) == 1
+    assert rstore.list() == []

@@ -1314,4 +1314,15 @@ def test_reminder_deleted_source_does_not_inherit_destination_permissions(worksp
         'check', time.time() + 60, target_session_id=destination.id,
         source_session_id=source.id)
     workspace.store.delete(source.id)
-    assert workspace.reminder_permission_context(reminder) == ''
+    assert workspace.reminder_permission_context(reminder) is None
+
+
+def test_reminder_missing_source_does_not_use_global_auto_approval(workspace):
+    source = workspace.store.create('source')
+    destination = workspace.store.create('destination')
+    workspace.store.db.set_web_tool_policy('shell', '', 'auto')
+    reminder = workspace.dispatcher.store.add(
+        'check', time.time() + 60, target_session_id=destination.id,
+        source_session_id=source.id)
+    workspace.store.delete(source.id)
+    assert workspace.reminder_permission_context(reminder) is None
