@@ -115,4 +115,11 @@ jobs:
       # the floor job must pin the legacy httpx explicitly (locally verified
       # with the same versions: full suite green).
       - run: python -m pip install -e '.[dev]' 'mcp==2.0.0' 'openai==1.40.0' 'httpx<0.28'
-      - run: python -m pytest -q
+      - name: Run dependency-floor tests with detailed output
+        run: python -m pytest -vv --tb=long 2>&1 | tee pytest-floor-output.log
+      - name: Upload dependency-floor test log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-dependency-floor
+          path: pytest-floor-output.log
