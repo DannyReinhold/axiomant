@@ -315,13 +315,13 @@ async function storyCreateForm() {
 
 // Keep native app state in sync with the active project and AI tool changes.
 function syncStoryPanel() {
-  if (!storyPanel.open || storyPanel.dataset.storyOwner === 'story' || storyFields.inert) return;
+  if (!storyPanel.open || storyPanel.dataset.storyOwner !== 'story' || storyFields.inert) return;
   if (storyViewName.startsWith('entity:') || storyViewName === 'overview' || storyViewName === 'create' || storyViewName.startsWith('link:')) {
     if (storyProject !== project) storyOverview();
   }
 }
 function noteStoryChange(item, index) {
-  if (!item.appChanged || !storyPanel.open || storyPanel.dataset.storyOwner === 'story' || storyFields.inert || storyViewName === 'create' || storyViewName.startsWith('link:')) return;
+  if (!item.appChanged || !storyPanel.open || storyPanel.dataset.storyOwner !== 'story' || storyFields.inert || storyViewName === 'create' || storyViewName.startsWith('link:')) return;
   // Saved history is replayed on every full reload.  Only refresh when the
   // current view has not already consumed this change.  Live turns carry the
   // same item once, which is sufficient for the native panel.
