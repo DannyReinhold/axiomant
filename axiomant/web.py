@@ -170,11 +170,12 @@ class LiveTurn:
         with self.condition:
             if self.cancel.is_set():
                 raise cancellation.Stopped
-            if (db and self.permission_chat_id is not None
+            if (kind != 'app_delete' and db and self.permission_chat_id is not None
                     and db.web_tool_policy(kind, self.permission_chat_id)['automatic']):
                 return "yes"
             self.pending = dict(id=secrets.token_hex(16), label=label, kind=kind,
-                                canTrustChat=db is not None and self.permission_chat_id is not None)
+                                canTrustChat=(db is not None and self.permission_chat_id is not None
+                                              and kind != 'app_delete'))
             self.answer = None
             self.version += 1
             self.condition.wait_for(lambda: self.answer or self.cancel.is_set(), timeout=120)
@@ -188,6 +189,8 @@ class LiveTurn:
             if self.cancel.is_set() or not self.pending or self.pending["id"] != key or self.answer:
                 raise HTTPException(409, "This request has expired or was already answered")
             if remember_db is not None:
+                if self.pending.get('kind') == 'app_delete':
+                    raise HTTPException(403, 'App deletion always requires a one-time approval')
                 if not allow or not self.pending['canTrustChat']:
                     raise HTTPException(400, 'Only eligible interactive calls can be approved for a chat')
                 if everywhere:

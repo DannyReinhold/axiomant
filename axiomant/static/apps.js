@@ -73,7 +73,13 @@ async function loadStoryRegistry() {
   return storyRegistry;
 }
 
-async function storyOverview() {
+function storyPanelActive() {
+  return storyPanel.open && storyPanel.dataset.storyOwner === 'story' &&
+    ['Story Engineering', 'Story entry', 'New story entry'].includes($('panelTitle').textContent);
+}
+async function storyOverview(force = false) {
+  if (storyPanel.open && storyPanel.dataset.storyOwner !== 'story' && !force) return;
+  storyPanel.dataset.storyOwner = 'story';
   const request = ++storyRequest;
   storyProject = project;
   storyOpenEntity = null;
@@ -88,12 +94,12 @@ async function storyOverview() {
   try {
     await loadStoryRegistry();
     const data = await appApi({action:'overview'});
-    if (request !== storyRequest || storyProject !== project) return;
+    if (request !== storyRequest || storyProject !== project || storyPanel.dataset.storyOwner !== 'story') return;
     storyEntities = data.entities;
     storyRelations = data.relations;
     appNotice('');
     drawStoryOverview(data.consistency);
-  } catch (err) { if (request === storyRequest) appNotice(err.message, true); }
+  } catch (err) { if (request === storyRequest && storyPanel.dataset.storyOwner === 'story') appNotice(err.message, true); }
 }
 
 function drawStoryOverview(consistency) {
@@ -163,6 +169,9 @@ async function downloadStory() {
 }
 
 async function storyDetail(entityId) {
+  if (storyPanel.open && storyPanel.dataset.storyOwner !== 'story') return;
+  storyPanel.dataset.storyOwner = 'story';
+  storyFormDirty = false;
   const request = ++storyRequest;
   storyOpenEntity = entityId;
   storyViewName = `entity:${entityId}`;
@@ -171,15 +180,15 @@ async function storyDetail(entityId) {
   try {
     await loadStoryRegistry();
     const data = await appApi({action:'entity', entity_id:entityId});
-    if (request !== storyRequest) return;
+    if (request !== storyRequest || storyPanel.dataset.storyOwner !== 'story') return;
     appNotice('');
     drawStoryDetail(data.entity, data.relations);
-  } catch (err) { if (request === storyRequest) appNotice(err.message, true); }
+  } catch (err) { if (request === storyRequest && storyPanel.dataset.storyOwner === 'story') appNotice(err.message, true); }
 }
 
 function drawStoryDetail(entity, relations) {
   storyFields.replaceChildren();
-  storyFields.append(appButton('← Back to overview', storyOverview));
+  storyFields.append(appButton('← Back to overview', () => storyOverview()));
   storyFields.append(element('h3', `${storyEntityLabels[entity.entity_type]} · ${entity.data.name}`));
   const spec = appEntitySpec(entity.entity_type);
   const form = element('form', '', 'story-form');
@@ -287,7 +296,7 @@ async function storyCreateForm() {
   storyViewName = 'create';
   storyFields.replaceChildren();
   appTitle('New story entry');
-  storyFields.append(appButton('← Back to overview', storyOverview));
+  storyFields.append(appButton('← Back to overview', () => storyOverview()));
   storyFields.append(element('h3', 'Create a story entry'));
   const kind = appField('Type', {name:'type', label:'Type', type:'choice',
     options:storyRegistry.entities.map(e => e.type)}, 'character');
@@ -315,13 +324,13 @@ async function storyCreateForm() {
 
 // Keep native app state in sync with the active project and AI tool changes.
 function syncStoryPanel() {
-  if (!storyPanel.open || storyPanel.dataset.storyOwner !== 'story' || storyFields.inert) return;
+  if (!storyPanelActive() || storyFields.inert) return;
   if (storyViewName.startsWith('entity:') || storyViewName === 'overview' || storyViewName === 'create' || storyViewName.startsWith('link:')) {
     if (storyProject !== project) storyOverview();
   }
 }
 function noteStoryChange(item, index) {
-  if (!item.appChanged || !storyPanel.open || storyPanel.dataset.storyOwner !== 'story' || storyFields.inert || storyViewName === 'create' || storyViewName.startsWith('link:')) return;
+  if (!item.appChanged || !storyPanelActive() || storyFields.inert || storyViewName === 'create' || storyViewName.startsWith('link:')) return;
   // Saved history is replayed on every full reload.  Only refresh when the
   // current view has not already consumed this change.  Live turns carry the
   // same item once, which is sufficient for the native panel.
@@ -334,5 +343,5 @@ function noteStoryChange(item, index) {
   if (storyOpenEntity) storyDetail(storyOpenEntity); else storyOverview();
 }
 
-$('storyApps').onclick = storyOverview;
+$('storyApps').onclick = () => storyOverview(true);
 storyPanel.addEventListener('close', () => { delete storyPanel.dataset.storyOwner; storyRequest++; storyOpenEntity = null; storyViewName = 'overview'; storyFormDirty = false; storySeenChanges.clear(); });

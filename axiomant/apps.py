@@ -285,6 +285,8 @@ class AppService:
         return item
 
     def list_entities(self, project: str, app_id: str = STORY.id, entity_type: str = "", query: str = "") -> list[dict]:
+        if not isinstance(entity_type, str):
+            raise AppError("Entity type must be text.")
         if not isinstance(query, str):
             raise AppError("Search query must be text.")
         project = self.require_project(project)
@@ -305,6 +307,8 @@ class AppService:
         return rows
 
     def get_entity(self, project: str, entity_id: str, app_id: str = STORY.id) -> dict | None:
+        if not isinstance(entity_id, str):
+            raise AppError("Entity id must be text.")
         project = self.require_project(project)
         get_app(app_id)
         rows = self.db.read("SELECT * FROM app_entities WHERE id=? AND project=? AND app_id=?",

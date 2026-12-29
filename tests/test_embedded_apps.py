@@ -236,3 +236,15 @@ def test_noninteractive_terminal_delete_is_denied(tmp_path):
     text, result, ok = agent._execute_tool('story_delete', json.dumps({'id':world['id']}))
     assert not ok and AppService(db).get_entity('novel', world['id']) is not None
     assert 'declined' in text
+
+
+def test_web_app_delete_is_one_time_only(tmp_path):
+    from axiomant.web import LiveTurn
+    turn = LiveTurn(type('Chat', (), {'id':'chat', 'messages':[]})(), 'test', False, 'test')
+    turn.pending = dict(id='approval', label='Delete', kind='app_delete', canTrustChat=False)
+    db = make_db(tmp_path)
+    with pytest.raises(Exception, match='one-time'):
+        turn.decide('approval', True, remember_db=db, everywhere=True)
+    assert turn.pending is not None and turn.answer is None
+    turn.decide('approval', True)
+    assert turn.answer == 'yes'
