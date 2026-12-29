@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .database import FUTURE_PERMISSIONS
 from .fileutil import atomic_write_text, file_lock
 
 # ---------------------------------------------------------------------------
@@ -200,6 +201,12 @@ class Reminder:
     lease_expires_at: float = 0.0
     next_trigger_at: str = ""
     last_session_id: str = ""
+    # Chat whose saved tool permissions this reminder inherits.
+    source_session_id: str = ""
+    # Categories requested by the model. These are not permissions by themselves.
+    future_permissions: list[str] = field(default_factory=list)
+    # Subset explicitly approved by the user during scheduling.
+    approved_permissions: list[str] = field(default_factory=list)
 
     def trigger_epoch(self) -> float:
         return parse_trigger_at(self.trigger_at)
@@ -228,6 +235,9 @@ class Reminder:
             "lease_expires_at": self.lease_expires_at,
             "next_trigger_at": self.next_trigger_at,
             "last_session_id": self.last_session_id,
+            "source_session_id": self.source_session_id,
+            "future_permissions": list(self.future_permissions),
+            "approved_permissions": list(self.approved_permissions),
         }
 
     @classmethod
@@ -251,6 +261,11 @@ class Reminder:
             lease_expires_at=float(data.get("lease_expires_at") or 0.0),
             next_trigger_at=str(data.get("next_trigger_at") or ""),
             last_session_id=str(data.get("last_session_id") or ""),
+            source_session_id=str(data.get("source_session_id") or ""),
+            future_permissions=[k for k in (data.get("future_permissions") or [])
+                                if isinstance(k, str)],
+            approved_permissions=[k for k in (data.get("approved_permissions") or [])
+                                  if isinstance(k, str)],
         )
 
 
@@ -333,6 +348,9 @@ class ReminderStore:
         *,
         target_session_id: str = "",
         recurrence: str = "",
+        source_session_id: str = "",
+        future_permissions: list[str] | None = None,
+        approved_permissions: list[str] | None = None,
     ) -> Reminder:
         if recurrence:
             parse_recurrence(recurrence)  # validate early
@@ -342,6 +360,9 @@ class ReminderStore:
             prompt=prompt,
             target_session_id=target_session_id,
             recurrence=recurrence,
+            source_session_id=source_session_id,
+            future_permissions=sorted(set(future_permissions or [])),
+            approved_permissions=sorted(set(approved_permissions or [])),
         )
         self.save(r)
         return r
@@ -670,6 +691,15 @@ def build_reminder_tool_schemas() -> list[dict[str, Any]]:
                                 "a new chat."
                             ),
                         },
+                        "future_permissions": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Tool categories this reminder is expected to need. "
+                                "The user must confirm these before scheduling; "
+                                "this field never grants permissions by itself."
+                            ),
+                        },
                         "recurrence": {
                             "type": "string",
                             "description": (
@@ -717,7 +747,9 @@ def build_reminder_tool_schemas() -> list[dict[str, Any]]:
     ]
 
 
-def execute_reminder_tool(name: str, args: dict, store: ReminderStore) -> tuple[str, bool]:
+def execute_reminder_tool(name: str, args: dict, store: ReminderStore, *,
+                          source_session_id: str = "",
+                          approved_permissions: list[str] | None = None) -> tuple[str, bool]:
     """Run one reminder tool; returns (text for the model, ok)."""
     args = args if isinstance(args, dict) else {}
 
@@ -739,7 +771,19 @@ def execute_reminder_tool(name: str, args: dict, store: ReminderStore) -> tuple[
             except ValueError as exc:
                 return f"ERROR: {exc}", False
         target = str(args.get("target_session_id") or "").strip()
-        r = store.add(prompt, trig, target_session_id=target, recurrence=recurrence)
+        requested = args.get("future_permissions") or []
+        if not isinstance(requested, list) or not all(isinstance(k, str) for k in requested):
+            return "ERROR: 'future_permissions' must be a list of tool category names.", False
+        unknown = sorted(set(requested) - set(FUTURE_PERMISSIONS))
+        if unknown:
+            return "ERROR: unsupported future permission(s): " + ", ".join(unknown), False
+        source = source_session_id or target
+        approved = sorted(set(approved_permissions or []))
+        if not set(approved) <= set(requested):
+            return "ERROR: approved future permissions must be a subset of the request.", False
+        r = store.add(prompt, trig, target_session_id=target, recurrence=recurrence,
+                      source_session_id=source, future_permissions=requested,
+                      approved_permissions=approved)
         now = time.time()
         bits = [
             f"Scheduled reminder {r.id} for {format_local(trig)}.",

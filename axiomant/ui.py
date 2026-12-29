@@ -663,6 +663,7 @@ class InteractiveApp(ConfigUI):
         msg = reminder_trigger_message(r)
         self.console.print(Panel(Text(msg), title=f"reminder {r.id} fired", border_style="cyan"))
         previous_chat = self.chat
+        previous_source = getattr(self.agent, "reminder_source_session_id", "")
         target: Chat | None = None
         if r.target_session_id:
             try:
@@ -677,6 +678,8 @@ class InteractiveApp(ConfigUI):
         try:
             self.chat = target
             self.agent.chat = target
+            self.agent.reminder_source_session_id = (
+                r.source_session_id or (previous_chat.id if previous_chat else ""))
             self.agent.reset_chat_state()
             self._run_turn(msg)
             if self._turn_error is not None:
@@ -690,6 +693,7 @@ class InteractiveApp(ConfigUI):
             self.reminder_store.complete(r, error=error)
             self.chat = previous_chat
             self.agent.chat = previous_chat
+            self.agent.reminder_source_session_id = previous_source
             self.agent.reminder_lease = None
             self.agent.reset_chat_state()
 

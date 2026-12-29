@@ -11,6 +11,7 @@ from .config_io import (SETTINGS, _BY_KEY, _validate, apply_title_settings,
 from .llm import LLMClient
 from .media_options import controls as media_controls
 from . import sharing
+from .database import FUTURE_PERMISSIONS
 from .reminders import parse_trigger_at
 from .web_mcp import inventory, manage_mcp
 
@@ -40,9 +41,11 @@ def controls(ws):
         projects=ws.store.db.projects(), projectBase=str(cfg.projects_dir),
         shares=sharing.list_shares(sharing.shares_dir(cfg.files_dir), ws.store.db),
         enabled=cfg.reminders.enabled,
+        futurePermissions=list(FUTURE_PERMISSIONS),
         reminders=[dict(id=r.id, status=r.status, prompt=r.prompt, trigger=r.trigger_at,
                         recurrence=r.recurrence, target=r.target_session_id, last=r.last_trigger_at,
-                        result=r.last_session_id)
+                        result=r.last_session_id, source=r.source_session_id,
+                        future=r.future_permissions, approved=r.approved_permissions)
                    for r in ws.dispatcher.store.list()],
     )
 
@@ -127,7 +130,8 @@ def manage(ws, body):
             raise HTTPException(400)
         configure(ws, op, key, body['value'], body.get('persist') is True)
         return {}
-    if not all(isinstance(v, str) for k, v in body.items() if k != 'persist'):
+    if not all(isinstance(v, str) or (k in ('requested', 'approved') and isinstance(v, list))
+               for k, v in body.items() if k != 'persist'):
         raise HTTPException(400)
     value = body.get('value', '').strip()
     if op == 'mcp':
@@ -138,9 +142,33 @@ def manage(ws, body):
         when = parse_trigger_at(body.get('trigger'))
         if not value or when <= time.time():
             raise ValueError('Enter a prompt and a future time')
-        if key:
+        source = body.get('source', '')
+        if source:
+            ws.chat(source)
+        elif key:
+            source = key
             ws.chat(key)
-        ws.dispatcher.store.add(value, when, target_session_id=key, recurrence=body.get('repeat', '').strip())
+        requested = body.get('requested', [])
+        if not isinstance(requested, list) or not all(isinstance(k, str) for k in requested):
+            raise ValueError('Future permission requests must be a list of category names')
+        unknown = sorted(set(requested) - set(FUTURE_PERMISSIONS))
+        if unknown:
+            raise ValueError('Unsupported future permission(s): ' + ', '.join(unknown))
+        approved = body.get('approved', [])
+        if not isinstance(approved, list) or not all(isinstance(k, str) for k in approved):
+            raise ValueError('Approved future permissions must be a list of category names')
+        if not set(approved) <= set(requested):
+            raise ValueError('Approved future permissions must be a subset of the request')
+        unavailable = sorted({k for k in approved
+                              if ws.policy(k, source)['locked'] or not ws.policy(k, source)['enabled']})
+        if unavailable:
+            raise ValueError('Future permissions are unavailable: ' + ', '.join(unavailable))
+        # The model's request is only a hint. Persist only the subset explicitly
+        # confirmed by the user; this does not change the chat's saved policy.
+        ws.dispatcher.store.add(
+            value, when, target_session_id=key, recurrence=body.get('repeat', '').strip(),
+            source_session_id=source, future_permissions=requested,
+            approved_permissions=approved)
         ws.dispatcher.wake.set()
     elif op == 'cancel':
         cancelled = ws.dispatcher.store.cancel(key)

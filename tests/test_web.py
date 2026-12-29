@@ -508,18 +508,22 @@ def test_shell_policy_scope_and_persistence(workspace, monkeypatch):
     restarted.close()
 
 
-def test_shell_auto_approval_server_locks_and_reminders(workspace):
+def test_shell_auto_approval_server_locks_and_reminders(workspace, monkeypatch):
+    calls = []
+    def fake_shell(command, **kwargs):
+        calls.append(command)
+        return dict(ok=True, command=command, returncode=0, duration=1, stdout='output')
+    monkeypatch.setattr(shell_tool, 'run_shell', fake_shell)
     workspace.store.db.set_web_tool_policy('shell', '', 'auto')
     workspace.cfg.reminders.enabled = True
     with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
         chat = workspace.store.create()
-        workspace.dispatcher.store.add('check', time.time()-1, target_session_id=chat.id)
+        reminder = workspace.dispatcher.store.add(
+            'check', time.time()-1, target_session_id=chat.id,
+            source_session_id=chat.id)
         workspace.dispatcher.wake.set()
-        wait_until(lambda: workspace.state(chat.id, '').get('approval'))
-        request = workspace.state(chat.id, '')['approval']
-        assert not request['canTrustChat']
-        assert browser.post('/api', json=dict(id=request['id'], allow=False)).status_code == 200
-        workspace.wait(chat.id, 3)
+        wait_until(lambda: workspace.dispatcher.store.get(reminder.id).status == 'FIRED')
+        assert calls == ['pwd']
     for enabled in (True, False):
         workspace.cfg.shell.enabled = enabled
         workspace.cfg.reminders.enabled = False
@@ -1182,3 +1186,143 @@ def test_upload_storage_failure_is_controlled(workspace, tmp_path, monkeypatch):
         response = browser.post('/upload?name=test.txt', content=b'data')
         assert response.status_code == 503
         assert 'try again' in response.text
+
+
+def test_reminder_inherits_creating_chat_permissions(workspace, monkeypatch):
+    calls = []
+    def fake_shell(command, **kwargs):
+        calls.append(command)
+        return dict(ok=True, command=command, returncode=0, duration=1, stdout='output')
+    monkeypatch.setattr(shell_tool, 'run_shell', fake_shell)
+    source = workspace.store.create('source')
+    destination = workspace.store.create('destination')
+    workspace.store.db.set_web_tool_policy('shell', source.id, 'auto')
+    workspace.cfg.reminders.enabled = True
+    reminder = workspace.dispatcher.store.add(
+        'check', time.time() - 1, target_session_id=destination.id,
+        source_session_id=source.id)
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH):
+        workspace.dispatch()
+        wait_until(lambda: workspace.dispatcher.store.get(reminder.id).status == 'FIRED')
+    assert calls == ['pwd']
+
+
+def test_reminder_future_permission_requires_explicit_approval(workspace):
+    workspace.cfg.reminders.enabled = True
+    source = workspace.store.create('source')
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        body = dict(op='schedule', id='', source=source.id, value='check',
+                    trigger=str(time.time() + 60), requested=['shell', 'mcp'])
+        assert browser.post('/api', json=body).status_code == 200
+        reminder = workspace.dispatcher.store.list()[0]
+        assert reminder.future_permissions == ['mcp', 'shell']
+        assert reminder.approved_permissions == []
+        body['approved'] = ['shell']
+        assert browser.post('/api', json=body).status_code == 200
+        reminder = workspace.dispatcher.store.list()[0]
+        assert reminder.source_session_id == source.id
+        assert reminder.approved_permissions == ['shell']
+        assert not workspace.policy('shell', source.id)['automatic']
+        body['approved'] = ['cancel_reminder']
+        assert browser.post('/api', json=body).status_code == 400
+
+
+def test_reminder_cannot_delegate_management(workspace):
+    workspace.cfg.reminders.enabled = True
+    source = workspace.store.create('source')
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        body = dict(op='schedule', id='', source=source.id, value='check',
+                    trigger=str(time.time() + 60), requested=['cancel_reminder'])
+        assert browser.post('/api', json=body).status_code == 400
+
+
+def test_reminder_future_permission_respects_server_lock(workspace):
+    workspace.cfg.reminders.enabled = True
+    source = workspace.store.create('source')
+    locked = Workspace(workspace.cfg, Model(), force_confirm=True)
+    try:
+        locked.store.db.set_web_tool_policy('shell', source.id, 'auto')
+        with TestClient(create_app(locked, TOKEN), headers=AUTH) as browser:
+            body = dict(op='schedule', id='', source=source.id, value='check',
+                        trigger=str(time.time() + 60), requested=['shell'], approved=['shell'])
+            response = browser.post('/api', json=body)
+            assert response.status_code == 400
+            assert 'unavailable' in response.text
+            assert locked.dispatcher.store.list() == []
+    finally:
+        locked.close()
+
+
+def test_reminder_approved_permission_applies_only_to_that_reminder(workspace):
+    source = workspace.store.create('source')
+    other = workspace.store.create('other')
+    reminder = workspace.dispatcher.store.add(
+        'check', time.time() + 60, source_session_id=source.id,
+        future_permissions=['shell'], approved_permissions=['shell'])
+    other_reminder = workspace.dispatcher.store.add(
+        'other', time.time() + 60, source_session_id=source.id)
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH):
+        turn = workspace.turns.get(other.id)
+        # Use the real launch path so the reminder is attached to the turn.
+        workspace.dispatcher.store.complete(reminder)
+        chat = workspace.store.get(other.id)
+        workspace.launch(chat, 'test', reminder)
+        active = workspace.turns[other.id]
+        assert workspace.confirm_interactive(active, 'shell', 'pwd') == 'yes'
+        workspace.turns[other.id].stop()
+        workspace.wait(other.id, 3)
+        workspace.launch(chat, 'test', other_reminder)
+        active = workspace.turns[other.id]
+        wait_until(lambda: active.pending is not None)
+        assert active.pending['kind'] == 'shell'
+        active.stop()
+        workspace.wait(other.id, 3)
+
+
+def test_reminder_approved_permission_does_not_override_server_lock(workspace):
+    source = workspace.store.create('source')
+    reminder = workspace.dispatcher.store.add(
+        'check', time.time() + 60, source_session_id=source.id,
+        future_permissions=['shell'], approved_permissions=['shell'])
+    locked = Workspace(workspace.cfg, Model(), force_confirm=True)
+    try:
+        chat = locked.store.create('destination')
+        turn = locked.launch(chat, 'test', reminder)
+        active = locked.turns[chat.id]
+        assert locked.policy('shell')['locked']
+        # Use a fake turn with the same reminder and permission context to test
+        # the decision without racing the model's own tool call.
+        class FakeTurn:
+            permission_chat_id = source.id
+            def __init__(self, reminder):
+                self.reminder = reminder
+            def confirm(self, label, **kwargs):
+                return 'interactive'
+        fake = FakeTurn(reminder)
+        assert locked.confirm_interactive(fake, 'shell', 'pwd') == 'interactive'
+        active.stop()
+        locked.wait(chat.id, 3)
+    finally:
+        locked.close()
+
+
+def test_reminder_deleted_source_does_not_inherit_destination_permissions(workspace):
+    source = workspace.store.create('source')
+    destination = workspace.store.create('destination')
+    workspace.store.db.set_web_tool_policy('shell', destination.id, 'auto')
+    reminder = workspace.dispatcher.store.add(
+        'check', time.time() + 60, target_session_id=destination.id,
+        source_session_id=source.id)
+    workspace.store.delete(source.id)
+    assert workspace.reminder_permission_context(reminder) is None
+
+
+def test_reminder_missing_source_does_not_use_global_auto_approval(workspace):
+    source = workspace.store.create('source')
+    destination = workspace.store.create('destination')
+    workspace.store.db.set_web_tool_policy('shell', '', 'auto')
+    reminder = workspace.dispatcher.store.add(
+        'check', time.time() + 60, target_session_id=destination.id,
+        source_session_id=source.id)
+    workspace.store.delete(source.id)
+    assert workspace.reminder_permission_context(reminder) is None
