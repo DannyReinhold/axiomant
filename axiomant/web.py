@@ -1339,7 +1339,7 @@ def create_app(workspace, token):
             name = await run_in_threadpool(uploads.save, workspace.cfg.uploads_dir,
                                            request.query_params.get('name', 'file'), data)
         except (OSError, ValueError):
-            raise HTTPException(500, 'Cannot store attachment') from None
+            raise HTTPException(503, 'Cannot store attachment right now; please try again') from None
         return JSONResponse({'name': name}, headers={'Cache-Control': 'no-store'})
 
     async def cleanup_uploads():
