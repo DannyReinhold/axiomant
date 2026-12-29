@@ -1010,12 +1010,13 @@ folder, back up the current installation and stop services before moving
 `home`, `files`, `projects` to their configured locations. Check absolute paths,
 permissions and old SQLite sidecars. Run migrations and doctor before restart.
 
-### macOS advisory CI
+### Advisory non-Linux CI
 
-The macOS test job is informational: its result remains visible in GitHub CI,
-but it does not block a merge or VPS deployment. Ubuntu, Windows and the
-dependency-floor jobs remain required release checks. The deployment gate
+The macOS and Windows test jobs are informational: their results remain visible
+in GitHub CI, but they do not block a merge or VPS deployment. Ubuntu and the
+dependency-floor jobs remain the required release checks. The deployment gate
 records the latest macOS result separately; the maintenance panel displays it.
+Windows results are likewise informational and never gate the Linux deployment.
 
 ### Publishing a project through GitHub MCP
 

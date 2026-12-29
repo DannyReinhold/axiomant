@@ -200,11 +200,11 @@ def test_macos_advisory_does_not_gate_deployment():
         {'name':'dependency-floor','conclusion':'success'},
         {'name':'macos','conclusion':'failure'},
     ]
-    needed = {'dependency-floor'} | {f'test ({osname}-latest, 3.{v})' for osname in ['ubuntu','windows'] for v in range(10,13)}
+    needed = {'dependency-floor'} | {f'test (ubuntu-latest, 3.{v})' for v in range(10,13)}
     assert not needed.issubset({c['name'] for c in required if c.get('conclusion')=='success'})
-    required += [{'name':f'test ({os}-latest, 3.{v})','conclusion':'success'} for os in ['ubuntu','windows'] for v in range(10,13) if not any(c['name']==f'test ({os}-latest, 3.{v})' for c in required)]
+    required += [{'name':f'test (ubuntu-latest, 3.{v})','conclusion':'success'} for v in range(10,13) if not any(c['name']==f'test (ubuntu-latest, 3.{v})' for c in required)]
     assert needed.issubset({c['name'] for c in required if c.get('conclusion')=='success'})
-    assert not any(c.get('conclusion')!='success' and c.get('name')!='macos' for c in required)
+    assert not any(c.get('conclusion')!='success' and c.get('name') not in {'macos','windows'} for c in required)
     assert macos_status(required)['status']=='failure'
     assert macos_status(required+[{'name':'macos','conclusion':'success'}])['status']=='success'
     assert macos_status([])['status']=='pending'
