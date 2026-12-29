@@ -24,7 +24,8 @@ from . import github_push, media, reminders, sharing
 from . import shell_tool
 from . import screenshot_tool
 from .storage import Chat, messages_for_api
-from . import context_tools
+from . import context_tools, app_tools
+from .apps import AppService
 from .fileutil import file_lock
 
 def _default_system_prompt(shell_name: str) -> str:
@@ -153,6 +154,7 @@ class Agent:
             out.extend(reminders.build_reminder_tool_schemas())
         if self.db is not None:
             out.extend(context_tools.build_ticket_tool_schemas())
+            out.extend(app_tools.build_app_tool_schemas())
             if self.cfg.memory_enabled:
                 out.extend(context_tools.build_memory_tool_schemas())
             if self.cfg.topics_enabled:
@@ -800,6 +802,26 @@ class Agent:
                 name, args, self.db, chat_id=self.chat.id if self.chat else "",
                 project=self.chat.project if self.chat else "")
             return text, ToolResult("memory", text), ok
+
+        # -- built-in embedded applications ----------------------------------
+        if name in app_tools.APP_TOOL_NAMES and self.db is not None:
+            renderer.tool_start(f"app: {name}")
+            project = self.chat.project if self.chat else ""
+            service = AppService(self.db)
+
+            def app_confirmed(kind: str, label: str) -> bool:
+                if kind == 'app_delete':
+                    if self.confirm_interactive is not None:
+                        return self.confirm_interactive(kind, label) == 'yes'
+                    # Terminal turns must not inherit shell auto-approval for
+                    # irreversible application data changes.
+                    return bool(self.confirm_fn and self.confirm_fn(label) == 'yes')
+                return self._approve_tool(label, kind=kind)
+
+            text, ok, extra = app_tools.execute_app_tool(
+                name, raw_args, service, project, confirmed=app_confirmed)
+            result = ToolResult(name, text, f"app: {name}", kind="app", extra=extra)
+            return text, result, ok
 
         # -- project ticket and queue tools -----------------------------------
         if name in context_tools.TICKET_TOOL_NAMES and self.db is not None:

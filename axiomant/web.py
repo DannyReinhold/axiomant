@@ -30,7 +30,7 @@ from . import media, media_options, media_presets, problems, references, sharing
 from .database import WEB_POLICIES
 from .dispatcher import ReminderDispatcher, TicketQueueDispatcher
 from .config_io import save_queue_settings
-from .web_controls import controls, manage, model_config, model_options, ticket_actions
+from .web_controls import controls, manage, model_config, model_options, ticket_actions, app_actions
 from .web_commands import command
 from .web_mcp import inventory
 from .web_markdown import markdown_nodes
@@ -95,6 +95,7 @@ from .project_auto import best_project_for_text, judge_with_llm
 from .titles import due
 
 STATIC = Path(__file__).with_name("static")
+APP_ASSETS = {"apps.js"}
 
 
 def transcript(chat, thinking):
@@ -117,6 +118,8 @@ def transcript(chat, thinking):
             if isinstance(extra, dict) and isinstance(extra.get("share"), dict):
                 item["share"] = {k: v for k, v in extra["share"].items()
                                  if k in ("token", "name", "title", "size")}
+            if isinstance(extra, dict) and extra.get("app"):
+                item["appChanged"] = True
             items.append(item)
         elif text:
             item = dict(role=role, text=text, model=msg.get("model", ""))
@@ -230,6 +233,8 @@ class LiveTurn:
         if result.extra and isinstance(result.extra.get("share"), dict):
             share = result.extra["share"]
             extra["share"] = {k: share[k] for k in ("token", "name", "title", "size") if k in share}
+        if result.extra and isinstance(result.extra, dict) and result.extra.get("app"):
+            extra["appChanged"] = True
         self._add("tool", result.output + result.stderr, label=result.detail or result.name,
                   ok=ok, **extra)
         self.tool_start("Working")
@@ -303,7 +308,10 @@ class Workspace:
             enabled = {'shell': self.cfg.shell.enabled, 'mcp': not self.cfg.mcp_disabled,
                        'remember': self.cfg.memory_enabled, 'forget_memory': self.cfg.memory_enabled}.get(
                            kind, self.cfg.reminders.enabled if 'reminder' in kind else True)
-            values[kind] = (dict(locked=True, automatic=False, enabled=enabled) if self.force_confirm or not enabled
+            # Deleting app data is always an explicit interactive decision;
+            # saved auto-approval for other tools must never bypass it.
+            locked = self.force_confirm or not enabled or kind == 'app_delete'
+            values[kind] = (dict(locked=True, automatic=False, enabled=enabled) if locked
                             else dict(locked=False, enabled=True, **values[kind]))
         return values
 
@@ -875,6 +883,8 @@ class Workspace:
         # workspace lock held by a busy queue worker tick.
         if body.get('op') == 'ticket':
             return ticket_actions(self, body)
+        if body.get('op') == 'app':
+            return app_actions(self, body)
         if 'op' in body:
             with self.lock:
                 if body['op'] in ('continue_rounds', 'finish_rounds'):
@@ -1435,7 +1445,7 @@ def create_app(workspace, token):
         name = request.url.path[1:] or "index.html"
         if name not in ("index.html", "app.js", "references.js", "compact.js", "voice.js", "style.css",
                          "vendor/codemirror/codemirror.js", "vendor/codemirror/codemirror.css",
-                         "vendor/codemirror/placeholder.js"):
+                         "vendor/codemirror/placeholder.js") and name not in APP_ASSETS:
             raise HTTPException(404)
         return FileResponse(STATIC / name, headers={
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",

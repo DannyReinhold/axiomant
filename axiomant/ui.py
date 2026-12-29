@@ -173,7 +173,7 @@ class SlashCompleter(Completer):
         "/export", "/system", "/model", "/models", "/thinking", "/tools",
         "/reminders", "/clear", "/quit", "/exit", "/config", "/compact",
         "/context", "/topic", "/memory", "/project", "/projects", "/open", "/files",
-        "/tickets", "/ticket",
+        "/tickets", "/ticket", "/story", "/apps",
     ]
 
     def __init__(self, catalog: list | None = None):
@@ -985,6 +985,20 @@ class InteractiveApp(ConfigUI):
         for t in tickets:
             self.console.print(f"{t.id[:8]} [{t.status}] p{t.priority} {t.title}")
 
+    def _handle_story(self) -> None:
+        """Read-only terminal view; editing stays available through chat tools."""
+        project = self.chat.project if self.chat else ''
+        if not project:
+            self.console.print('[red]No project selected[/red]')
+            return
+        from .apps import AppService
+        entities = AppService(self.store.db).list_entities(project)
+        if not entities:
+            self.console.print('No story entries yet. Ask Axiomant to create a world, character, location or scene.')
+            return
+        for entity in entities:
+            self.console.print(f"{entity['id']} [{entity['entity_type']}] {entity['data'].get('name', '')}")
+
     def _handle_command(self, line: str) -> bool:
         """Dispatch through a registry; handlers return True only to quit."""
         parts = line.split(maxsplit=1)
@@ -1016,6 +1030,8 @@ class InteractiveApp(ConfigUI):
             "/memory": lambda: self._memory_command(rest),
             "/tickets": lambda: self._handle_tickets(rest),
             "/ticket": lambda: self._handle_ticket_detail(rest),
+            "/story": self._handle_story,
+            "/apps": self._handle_story,
             "/compact": self._compact_now,
             "/config": lambda: self._config_command(rest),
             "/clear": self.console.clear,
@@ -1167,6 +1183,7 @@ class InteractiveApp(ConfigUI):
             ("/project add <name> [directory]", "create a project or link an existing directory"),
             ("/memory [list|add|remove|show]", "manage durable memories"),
             ("/tickets", "list tickets of the active project"),
+            ("/story", "list Story Engineering entries of the active project"),
             ("/ticket <id> [status]", "show a ticket or change its status"),
             ("/config [sub]", "show/change settings + MCP servers (saved to file)"),
             ("/compact", "summarize old history to free up context"),

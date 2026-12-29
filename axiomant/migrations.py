@@ -88,13 +88,38 @@ CREATE TABLE IF NOT EXISTS tickets (
     db.execute('CREATE INDEX IF NOT EXISTS idx_tickets_project_status ON tickets(project,status,updated_at)')
 
 
+def embedded_apps(db):
+    """Generic storage for built-in, project-scoped applications."""
+    db.execute("""CREATE TABLE IF NOT EXISTS app_entities (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, app_id TEXT NOT NULL,
+  entity_type TEXT NOT NULL, data TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS app_relations (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, app_id TEXT NOT NULL,
+  relation_type TEXT NOT NULL, source_id TEXT NOT NULL, target_id TEXT NOT NULL,
+  relation_data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+)""")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_app_entities_scope ON app_entities(project,app_id,entity_type,updated_at)')
+    db.execute('CREATE INDEX IF NOT EXISTS idx_app_relations_scope ON app_relations(project,app_id,relation_type,source_id,target_id)')
+    db.execute('CREATE INDEX IF NOT EXISTS idx_app_relations_target ON app_relations(project,app_id,target_id)')
+    # One outgoing world/location/sequence relation per source entity.  The
+    # partial indexes leave many-to-many scene_character and character links
+    # unrestricted while enforcing cardinality at the database level too.
+    for relation_type in ('character_in_world', 'location_in_world', 'scene_in_world',
+                          'scene_at_location', 'scene_follows'):
+        db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS idx_app_relation_unique_{relation_type}
+                       ON app_relations(project,app_id,relation_type,source_id)
+                       WHERE relation_type='{relation_type}'""")
+
+
 def profiles(db):
     db.execute('CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT, kind TEXT, revision INTEGER)')
     db.execute('''CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY,
                profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
 
 
-STEPS = {'workspace': (initial, projects, chat_titles, project_ignores, tickets), 'references': (profiles,)}
+STEPS = {'workspace': (initial, projects, chat_titles, project_ignores, tickets, embedded_apps), 'references': (profiles,)}
 
 
 def paths(cfg):

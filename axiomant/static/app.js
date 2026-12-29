@@ -780,6 +780,8 @@ function render(data) {
     $('allow').onclick = () => post({id: data.approval.id, allow: true});
     $('deny').onclick = () => post({id: data.approval.id, allow: false});
   }
+  if (typeof noteStoryChange === 'function') for (const [index, item] of (data.items || []).entries()) noteStoryChange(item, index);
+  if (typeof syncStoryPanel === 'function') syncStoryPanel();
   if (!data.items) return;
   const scroll = $('scroll'), list = $('messages');
   const follow = !version || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
@@ -1468,6 +1470,7 @@ const commands = {
   model:'[selector] · Select next reply', models:'Browse catalog', tools:'List tools available to the model',
   presets:'Browse shared media presets', mcp:'Manage MCP servers', config:'[get|set|mcp] · Server settings', reminders:'[cancel id] · Scheduled tasks',
   tickets:'Manage project tickets and the processing queue',
+  story:'List Story Engineering entries', apps:'List embedded app entries',
   projects:'Manage projects', project:'[name|off|add name [path]] · Project scope',
   memory:'[list|add key text|show key|remove id|restore id]', topic:'[list|add name description|set name|clear|remove name]',
   context:'[text] · Global context', system:'[text] · Server session prompt', thinking:'[on|off|fold] · Reasoning',
