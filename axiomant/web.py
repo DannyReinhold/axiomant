@@ -27,7 +27,7 @@ from starlette.routing import Route
 from . import cancellation, uploads, maintenance, backups, migrations, web_controls
 from .agent import Agent
 from . import media, media_options, media_presets, problems, references, sharing, voice
-from .database import WEB_POLICIES
+from .database import FUTURE_PERMISSIONS, WEB_POLICIES
 from .dispatcher import ReminderDispatcher, TicketQueueDispatcher
 from .config_io import save_queue_settings
 from .web_controls import controls, manage, model_config, model_options, ticket_actions
@@ -139,9 +139,12 @@ def transcript(chat, thinking):
 
 
 class LiveTurn:
-    def __init__(self, chat, prompt, thinking, model):
+    def __init__(self, chat, prompt, thinking, model, *, permission_chat_id=''):
         self.model = model
         self.chat_id = chat.id
+        # A newly-created reminder chat has no saved policies. Resolve them
+        # against the chat that created the reminder instead.
+        self.permission_chat_id = permission_chat_id or chat.id
         self.items = transcript(chat, thinking) + [dict(role="user", text=prompt, ts=time.time())]
         self.offset = len(self.items) - 1
         self.prefix = secrets.token_hex(8) + ":"
@@ -166,7 +169,7 @@ class LiveTurn:
         with self.condition:
             if self.cancel.is_set():
                 raise cancellation.Stopped
-            if db and db.web_tool_policy(kind, self.chat_id)['automatic']:
+            if db and db.web_tool_policy(kind, self.permission_chat_id)['automatic']:
                 return "yes"
             self.pending = dict(id=secrets.token_hex(16), label=label, kind=kind, canTrustChat=db is not None)
             self.answer = None
@@ -177,7 +180,7 @@ class LiveTurn:
             cancellation.check()
             return self.answer or "no"
 
-    def decide(self, key, allow, *, remember_db=None, everywhere=False):
+    def decide(self, key, allow, *, remember_db=None, everywhere=False, permission_chat_id=''):
         with self.condition:
             if self.cancel.is_set() or not self.pending or self.pending["id"] != key or self.answer:
                 raise HTTPException(409, "This request has expired or was already answered")
@@ -187,7 +190,7 @@ class LiveTurn:
                 if everywhere:
                     remember_db.set_web_tool_policy(self.pending['kind'], '', 'auto')
                 # A chat-specific "ask" must not silently defeat "always allow".
-                remember_db.set_web_tool_policy(self.pending['kind'], self.chat_id,
+                remember_db.set_web_tool_policy(self.pending['kind'], permission_chat_id or self.chat_id,
                                                 'inherit' if everywhere else 'auto')
             self.answer = "yes" if allow else "no"
             self.condition.notify_all()
@@ -305,9 +308,30 @@ class Workspace:
     def policy(self, kind, key=''):
         return self.policies(key)[kind]
 
+    def reminder_permission_context(self, reminder):
+        """Return the creating chat whose saved permissions a reminder inherits.
+
+        A deleted source never falls back to another chat or global auto-approval.
+        Legacy reminders without a source retain their destination-chat behavior.
+        """
+        if reminder.source_session_id:
+            return reminder.source_session_id if self.store.db.get_chat(reminder.source_session_id) else ''
+        # Legacy reminders had no source field. Only those may use their
+        # destination chat as the permission context; new reminders always
+        # record a source explicitly.
+        target = reminder.target_session_id
+        return target if self.store.db.get_chat(target) else ''
+
     def confirm_interactive(self, turn, kind, label):
         if self.policy(kind)['locked']:
             return turn.confirm(label)
+        if self.policy(kind, turn.permission_chat_id)['automatic']:
+            return "yes"
+        # A reminder's explicitly approved future categories are scoped to that
+        # reminder, not to the destination chat or its global policy.
+        reminder = getattr(turn, 'reminder', None)
+        if reminder is not None and kind in reminder.approved_permissions:
+            return "yes"
         return turn.confirm(label, kind=kind, db=self.store.db)
 
     def chat(self, key):
@@ -508,7 +532,12 @@ class Workspace:
             chat.model = cfg.llm.model
             self.store.save(chat)
         self.errors.pop(chat.id, None)
-        turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model)
+        permission_chat_id = chat.id
+        if reminder is not None:
+            permission_chat_id = self.reminder_permission_context(reminder)
+        turn = LiveTurn(chat, prompt, cfg.ui.show_thinking, cfg.llm.model,
+                        permission_chat_id=permission_chat_id)
+        turn.reminder = reminder
         turn.spoken = spoken
         turn.images = images
         turn.media_input = inputs
@@ -553,8 +582,10 @@ class Workspace:
                               detailed_review=True, reminder_store=self.dispatcher.store)
                 if reminder:
                     agent.reminder_lease = (reminder, self.dispatcher.store)
-                else:
-                    agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
+                # Reminder turns need category-aware approval too; LiveTurn
+                # resolves saved policies against the creating chat.
+                agent.confirm_interactive = lambda kind, label: self.confirm_interactive(turn, kind, label)
+                agent.reminder_source_session_id = turn.permission_chat_id if reminder else ""
                 agent.voice_turn = turn.prefix if turn.spoken else False
                 agent.input_images = turn.images
                 agent.media_input = turn.media_input
@@ -952,7 +983,8 @@ class Workspace:
                         if turn.pending and turn.pending['id'] == body.get('id'):
                             turn.decide(body['id'], body['allow'],
                                         remember_db=self.store.db if remember != 'once' else None,
-                                        everywhere=remember == 'global')
+                                        everywhere=remember == 'global',
+                                        permission_chat_id=turn.permission_chat_id)
                             return {}
                 raise HTTPException(409, "This request has expired or was already answered")
         raise HTTPException(400)

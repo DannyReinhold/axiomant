@@ -180,9 +180,11 @@ MCP auto-approval covers **all tools on all current and future connectors**,
 including tools that can send or delete data. Shell auto-approval allows
 arbitrary commands as the server account. Use only for trusted work. Changes
 apply to future requests, not pending prompts. `axiomant web --confirm` forces
-approval regardless of saved choices. Web reminder turns, screenshot reads,
-memory changes and reminder operations still require individual approval.
-Unanswered requests expire after two minutes. Paths are on the server.
+approval regardless of saved choices. Web reminder turns use the creating
+chat's saved permissions, including when they run in a newly-created chat.
+Screenshot reads, memory changes and reminder operations retain their separate
+approval settings. Unanswered requests expire after two minutes. Paths are on
+the server.
 
 The browser supports both panels and slash commands:
 
@@ -218,8 +220,9 @@ The browser supports both panels and slash commands:
   in your device's time zone and choose an existing chat (including its
   project) or a new, unscoped chat. Repeats are fixed intervals, not local
   wall-clock schedules. The server runs turns while all browsers are closed,
-  catches up on startup and waits for the current turn to finish. Results
-  are saved in chats, not sent as push notifications. Tool requests still
+  catches up on startup and waits for the current turn to finish. The reminder
+  dialog can choose which chat's permissions are inherited. Results are saved
+  in chats, not sent as push notifications. Tool requests still
   time out if nobody approves them. Use `axiomant web --no-reminders` to
   disable the web scheduler and its model tools. If a terminal is running
   against the same store it can also claim reminders under its own tool
@@ -597,8 +600,13 @@ water the plants", and Axiomant triggers a chat turn at that time in which
 the model sees the stored instruction and acts on it.
 
 - The model uses the built-in tools `schedule_reminder(trigger_at, prompt,
-  target_session_id?, recurrence?)`, `list_reminders(status?)` and
-  `cancel_reminder(id)`. It never touches OS cron jobs or systemd timers.
+  target_session_id?, future_permissions?, recurrence?)`,
+  `list_reminders(status?)` and `cancel_reminder(id)`. It never touches OS cron
+  jobs or systemd timers. `future_permissions` announces categories the reminder
+  is expected to need; it is only a request, not a grant. The ordinary tool
+  confirmation flow must approve them before scheduling. Only the explicitly
+  approved subset is stored in `approved_permissions` and applies to that
+  reminder alone; it does not change the chat's saved policy.
   The system prompt carries the current date, weekday, local time, timezone
   name and UTC offset (rebuilt every turn), so relative expressions resolve
   to an exact ISO-8601 timestamp.
@@ -606,7 +614,10 @@ the model sees the stored instruction and acts on it.
   Status values are `PENDING`, `CLAIMED`, `RUNNING`, `FIRED`, `CANCELLED` and
   `FAILED`. Claims carry an owner, token and expiring lease; writes and claims
   use inter-process file locks. `last_trigger_at` preserves the actual due
-  occurrence separately from the next recurring `trigger_at`.
+  occurrence separately from the next recurring `trigger_at`. Each reminder
+  also records `source_session_id`, the chat whose saved tool permissions it
+  inherits. A missing or deleted source does not fall back to another chat's
+  permissions or to global auto-approval.
 - A lightweight in-process scheduler polls every `poll_interval` seconds
   (default 20). Due reminders move through `CLAIMED` and `RUNNING`; only a
   completed turn becomes `FIRED` (or returns a recurrence to `PENDING`).

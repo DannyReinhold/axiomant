@@ -132,6 +132,7 @@ class Agent:
         self.ticket_queue = None
         self._reminder_lease_stop: threading.Event | None = None
         self.reminder_lease: tuple[object, object] | None = None
+        self.reminder_source_session_id = ""
         self._pending_images: list[dict] = []
         self.input_images = []
         self.media_input = None
@@ -749,10 +750,28 @@ class Agent:
             except (json.JSONDecodeError, ValueError) as exc:
                 return self._argument_error(name, exc)
             label = f"{name}: {raw_args}" if self.detailed_review else name
-            if not self._approve_tool(label, kind=name):
+            future = args.get("future_permissions") or []
+            if name == reminders.SCHEDULE_REMINDER and future:
+                # A model request is not a grant. Force the ordinary interactive
+                # confirmation, including in web chats with auto-approval enabled.
+                if self.confirm_fn is None:
+                    return self._declined_tool(name, raw_args)
+                decision = self.confirm_fn(label + "\nFuture permissions: " + ", ".join(future))
+                if decision not in ("yes", "always"):
+                    return self._declined_tool(name, raw_args)
+                args["approved_permissions"] = list(future)
+            elif not self._approve_tool(label, kind=name):
                 return self._declined_tool(name, raw_args)
             renderer.tool_start(f"reminder: {name}")
-            text, ok = reminders.execute_reminder_tool(name, args, self.reminder_store)
+            if name == reminders.SCHEDULE_REMINDER and not args.get("target_session_id"):
+                # Keep the creating chat as the default destination and permission
+                # source, rather than silently creating an unrelated chat.
+                args["target_session_id"] = self.chat.id if self.chat else ""
+            text, ok = reminders.execute_reminder_tool(
+                name, args, self.reminder_store,
+                source_session_id=self.reminder_source_session_id or
+                (self.chat.id if self.chat else ""),
+                approved_permissions=args.get("approved_permissions"))
             return text, ToolResult(name, text, f"{name} {raw_args}", kind="reminder"), ok
 
         # -- durable memory and automatic topic classification -----------------

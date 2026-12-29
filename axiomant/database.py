@@ -19,6 +19,7 @@ from .migrations import upgrade, version
 
 WEB_POLICIES = ('shell', 'mcp', 'test_screenshot', 'schedule_reminder', 'list_reminders',
                 'cancel_reminder', 'remember', 'forget_memory', 'share_file')
+FUTURE_PERMISSIONS = ('shell', 'mcp', 'test_screenshot', 'remember', 'forget_memory', 'share_file')
 
 
 def utc_now() -> str:

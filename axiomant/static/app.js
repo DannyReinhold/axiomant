@@ -1300,10 +1300,32 @@ $('reminders').onclick = () => openPanel('Reminders', info => {
     const prompt = element('textarea', ''); prompt.required = true; prompt.rows = 2;
     const target = choose([['New chat (no project)', ''], ...chats.map(c => [`${c.project ? c.project + ' / ' : ''}${c.title}`, c.id])]);
     target.value = id;
-    form('Schedule turn', () => manage({op:'schedule', id:target.value, value:prompt.value,
-      trigger:new Date(when.value).toISOString(), repeat:repeat.value}, reload),
+    const source = choose([['No inherited chat permissions', ''], ...chats.map(c => [c.title, c.id])]);
+    source.value = id;
+    const futureChoices = info.futurePermissions.map(k => {
+      const row = element('label', '');
+      const check = element('input', ''); check.type = 'checkbox'; check.value = k;
+      row.append(check, document.createTextNode(' ' + k));
+      return [row, check];
+    });
+    form('Schedule turn', () => {
+      let requested = [];
+      try {
+        const parsed = JSON.parse(prompt.value);
+        if (parsed && Array.isArray(parsed.future_permissions)) requested = parsed.future_permissions;
+      } catch { /* Ordinary reminder text. */ }
+      const approved = futureChoices.filter(([, check]) => check.checked).map(([, check]) => check.value)
+        .filter(k => requested.includes(k));
+      if (approved.length && !confirm(`Approve future permissions for this reminder only: ${approved.join(', ')}?`)) return;
+      manage({op:'schedule', id:target.value, source:source.value, value:prompt.value,
+        trigger:new Date(when.value).toISOString(), repeat:repeat.value,
+        requested, approved}, reload);
+    },
       field('Instruction', prompt), field(`When · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`, when),
-      field('Repeat interval', repeat), field('Destination', target));
+      field('Repeat interval', repeat), field('Destination', target),
+      field('Permissions inherited from', source),
+      element('fieldset', '', [...futureChoices.map(([row]) => row),
+        element('small', 'Only categories requested by the model can be approved here. This grants them for this reminder only; server locks still apply.')]));
   } else fields.append(element('p','Scheduler disabled on this server.'));
   fields.append(button('Refresh list', reload));
   for (const r of info.reminders) {

@@ -1,5 +1,12 @@
 # Unreleased
 
+- Reminder chats now inherit the saved tool permissions of the chat that
+  created the reminder instead of starting with unrelated or missing
+  permissions. Future tool permissions announced by the model are only
+  requests and still require the ordinary user confirmation flow. The explicitly
+  approved subset applies only to that reminder; reminder management cannot be
+  delegated to a background chat.
+
 - Files can be shared for download: the model may call a new `share_file` tool,
   which copies a file into a managed share folder under an unguessable token.
   The web UI shows a proper download card (name, size, button) instead of a raw
