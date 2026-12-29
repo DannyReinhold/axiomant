@@ -1172,3 +1172,13 @@ def test_project_suggestion_start_is_safe_while_workspace_lock_is_held(workspace
         # Must return rather than deadlock on the non-reentrant lock.
         workspace.start_project_suggestion(chat.id)
     wait_until(lambda: chat.id not in workspace._suggest_pending)
+
+
+def test_upload_storage_failure_is_controlled(workspace, tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError('disk full')
+    monkeypatch.setattr('axiomant.web.uploads.save', fail)
+    with TestClient(create_app(workspace, TOKEN), headers=AUTH) as browser:
+        response = browser.post('/upload?name=test.txt', content=b'data')
+        assert response.status_code == 503
+        assert 'try again' in response.text
