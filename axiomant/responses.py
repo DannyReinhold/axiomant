@@ -300,7 +300,11 @@ def stream_responses(stream: Any) -> Iterator[tuple[str, Any]]:
             acc["id"] = f"call_{index}_{secrets.token_hex(4)}"
         calls.append(acc)
     if calls:
-        finish = "tool_calls"
+        # ``incomplete``/``max_output_tokens`` may contain a partially streamed
+        # function call.  Keep that finish reason visible to the agent instead
+        # of disguising truncated JSON as a normal, executable tool call.
+        if finish not in {"incomplete", "max_output_tokens", "length"}:
+            finish = "tool_calls"
         yield ("tool_calls", calls)
     if t_first_at is not None and t_last is not None and t_last >= t_first_at:
         yield ("gen_span", t_last - t_first_at)

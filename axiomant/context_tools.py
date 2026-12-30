@@ -16,12 +16,17 @@ def _schema(name: str, description: str, properties: dict, required: list[str] |
 
 def build_memory_tool_schemas() -> list[dict]:
     return [
-        _schema("list_memory", "List durable memories with source, source chat and timestamps. Newer entries supersede older entries with the same key.", {
+        _schema("list_memory", "List durable memories with source, source chat, project and timestamps. Defaults to the current project; use project='*' or all_projects=true for an explicit cross-project read.", {
             "query": {"type": "string", "description": "Optional text filter for key or content."},
             "include_inactive": {"type": "boolean", "description": "Include historical/deactivated entries."},
+            "project": {"type": "string", "description": "Optional project name. Default: current project; use '*' for all projects."},
+            "all_projects": {"type": "boolean", "description": "Read across all projects. Default false."},
+            "limit": {"type": "integer", "description": "Maximum memories to return (default 50, maximum 200)."},
         }),
-        _schema("get_memory", "Get one active durable memory by exact key or id prefix.", {
+        _schema("get_memory", "Get active durable memories by exact key or unique id prefix. Defaults to the current project; use project='*' or all_projects=true for an explicit cross-project read. Cross-project exact keys return all matching projects.", {
             "key": {"type": "string"},
+            "project": {"type": "string", "description": "Optional project name. Default: current project; use '*' for all projects."},
+            "all_projects": {"type": "boolean", "description": "Read across all projects. Default false."},
         }, ["key"]),
         _schema("remember", "Propose a durable fact to remember. Requires user approval before storage.", {
             "key": {"type": "string", "description": "Stable key such as hardware.gpu."},
@@ -47,7 +52,7 @@ def build_topic_tool_schemas() -> list[dict]:
 
 
 def format_memory(entry: MemoryEntry) -> str:
-    return (f"id={entry.id} key={entry.key}\ncontent={entry.content}\n"
+    return (f"id={entry.id} key={entry.key} project={entry.project or '-'}\ncontent={entry.content}\n"
             f"source={entry.source} source_chat_id={entry.source_chat_id or '-'}\n"
             f"created_at={entry.created_at} updated_at={entry.updated_at} active={entry.active}\n"
             f"tags={json.dumps(entry.tags, ensure_ascii=False)}")
@@ -56,15 +61,51 @@ def format_memory(entry: MemoryEntry) -> str:
 def execute_memory_tool(name: str, args: dict[str, Any], db: Database,
                         chat_id: str = "", *, project: str = "") -> tuple[str, bool]:
     try:
-        if name == "list_memory":
-            entries = db.list_memory(str(args.get("query") or ""),
-                                     project=project, include_inactive=bool(args.get("include_inactive", False)))
-            if not args.get("include_inactive"):
-                seen: set[str] = set()
-                entries = [e for e in entries if not (e.key in seen or seen.add(e.key))]
-            return ("\n\n".join(format_memory(e) for e in entries) if entries else "No matching memories."), True
-        if name == "get_memory":
-            entry = db.get_memory(str(args.get("key") or ""), project=project)
+        if name in ("list_memory", "get_memory"):
+            requested_project = str(args.get("project") or "").strip().lower()
+            all_projects = bool(args.get("all_projects", False)) or requested_project == "*"
+            if requested_project == "*":
+                requested_project = ""
+            if requested_project and requested_project not in db.projects():
+                return f"ERROR: unknown project: {requested_project}", False
+            scope = requested_project or project
+            if name == "list_memory":
+                try:
+                    limit = max(1, min(200, int(args.get("limit", 50))))
+                except (TypeError, ValueError):
+                    return "ERROR: limit must be an integer", False
+                entries = (
+                    db.list_memory_any_project(
+                        str(args.get("query") or ""),
+                        include_inactive=bool(args.get("include_inactive", False)),
+                    ) if all_projects else db.list_memory(
+                        str(args.get("query") or ""), project=scope,
+                        include_inactive=bool(args.get("include_inactive", False)),
+                    )
+                )
+                if not args.get("include_inactive"):
+                    # Keep the newest entry per key within the selected scope.
+                    seen: set[tuple[str, str]] = set()
+                    entries = [e for e in entries if not ((e.project, e.key) in seen or seen.add((e.project, e.key)))]
+                entries = entries[:limit]
+                return ("\n\n".join(format_memory(e) for e in entries) if entries else "No matching memories."), True
+            key = str(args.get("key") or "")
+            if all_projects:
+                # Resolve exact keys first, then unique id prefixes.  A key may
+                # legitimately exist in several projects; return all of them
+                # rather than silently choosing an arbitrary project's value.
+                exact = [entry for entry in db.list_memory_any_project()
+                         if entry.key.lower() == key.lower()]
+                if exact:
+                    entry_text = "\n\n".join(format_memory(entry) for entry in exact)
+                    return entry_text, True
+                matches = [entry for entry in db.list_memory_any_project()
+                           if entry.id.startswith(key)]
+                if len(matches) > 1:
+                    return "ERROR: ambiguous memory id prefix across projects", False
+                entry = matches[0] if matches else None
+            else:
+                entry = db.get_memory_in_project(key, scope)
             return (format_memory(entry) if entry else "No active memory with that key or id prefix."), entry is not None
         if name == "remember":
             tags = args.get("tags") or []
@@ -79,6 +120,135 @@ def execute_memory_tool(name: str, args: dict[str, Any], db: Database,
     except ValueError as exc:
         return f"ERROR: {exc}", False
     return f"ERROR: unknown memory tool {name}.", False
+
+CHAT_CONTEXT_TOOL_NAMES = {
+    "list_chats", "get_chat", "search_chats", "list_projects", "get_project",
+}
+
+
+def build_chat_context_tool_schemas() -> list[dict]:
+    """Read-only access to saved chats and registered projects."""
+    return [
+        _schema("list_chats", "List saved chats with id, title, project and timestamps. Use query to filter title or message content.", {
+            "query": {"type": "string", "description": "Optional title/message text filter."},
+            "project": {"type": "string", "description": "Optional project name; '*' means all projects."},
+            "limit": {"type": "integer", "description": "Maximum chats to return (default 20, maximum 100)."},
+            "offset": {"type": "integer", "description": "Number of newest chats to skip for pagination (default 0)."},
+        }),
+        _schema("get_chat", "Read a bounded excerpt of one saved chat by exact id, unique id prefix, or exact title. Read-only; does not open or modify the chat.", {
+            "chat_id": {"type": "string", "description": "Chat id, unique id prefix, or exact title."},
+            "limit": {"type": "integer", "description": "Maximum messages to return, newest first (default 20, maximum 100)."},
+            "offset": {"type": "integer", "description": "Number of newest messages to skip for pagination (default 0)."},
+        }, ["chat_id"]),
+        _schema("search_chats", "Search saved chat titles and message text. Returns matching chat metadata and bounded message excerpts.", {
+            "query": {"type": "string", "description": "Text to find in titles or messages."},
+            "project": {"type": "string", "description": "Optional project name; '*' means all projects."},
+            "limit": {"type": "integer", "description": "Maximum chats to return (default 10, maximum 50)."},
+            "offset": {"type": "integer", "description": "Number of newest chats to skip for pagination (default 0)."},
+        }, ["query"]),
+        _schema("list_projects", "List registered projects and their directories. Read-only project information.", {}),
+        _schema("get_project", "Get one registered project's directory, chat count and durable-memory preview.", {
+            "project": {"type": "string"},
+        }, ["project"]),
+    ]
+
+
+def _chat_metadata(chat) -> str:
+    return (f"id={chat.id} title={chat.title!r} project={chat.project or '-'!r} "
+            f"topic={chat.topic or '-'!r} model={chat.model or '-'!r} "
+            f"messages={len(chat.messages)} created_at={chat.created_at} updated_at={chat.updated_at}")
+
+
+def _message_excerpt(message: dict, cap: int = 1200) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        content = " ".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    text = str(content or "")
+    if len(text) > cap:
+        text = text[:cap] + " ...[truncated]"
+    calls = []
+    for call in message.get("tool_calls") or []:
+        function = call.get("function") or {}
+        calls.append(f"{function.get('name', '?')}({function.get('arguments', '')})")
+    suffix = f" tool_calls={calls}" if calls else ""
+    return f"role={message.get('role', '?')}{suffix} content={text!r}"
+
+
+def execute_chat_context_tool(name: str, args: dict[str, Any], db: Database,
+                              current_project: str = "") -> tuple[str, bool]:
+    """Execute read-only chat/project tools through the Database API."""
+    try:
+        if name == "list_projects":
+            projects = db.projects()
+            if not projects:
+                return "No registered projects.", True
+            return "\n".join(f"{project}: {directory}" for project, directory in projects.items()), True
+        if name == "get_project":
+            project = str(args.get("project") or current_project).strip().lower()
+            if not project:
+                return "ERROR: project required (open a project chat or pass project explicitly)", False
+            if project not in db.projects():
+                return f"ERROR: unknown project: {project}", False
+            chats = [chat for chat in db.list_chats() if chat.project == project]
+            preview = db.project_memory_preview(project) or "No active memories."
+            return (f"project={project}\ndirectory={db.projects()[project]}\nchats={len(chats)}\n"
+                    f"memory_preview:\n{preview}"), True
+        if name == "get_chat":
+            ref = str(args.get("chat_id") or "").strip()
+            if not ref:
+                return "ERROR: chat_id required", False
+            matches = [chat for chat in db.list_chats()
+                       if chat.id == ref or chat.id.startswith(ref) or chat.title.lower() == ref.lower()]
+            if not matches:
+                matches = [chat for chat in db.list_chats()
+                           if chat.title.lower().startswith(ref.lower())]
+            if len(matches) != 1:
+                return (f"ERROR: expected one chat, found {len(matches)}; use list_chats/search_chats", False)
+            chat = matches[0]
+            try:
+                limit = max(1, min(100, int(args.get("limit", 20))))
+                offset = max(0, int(args.get("offset", 0)))
+            except (TypeError, ValueError):
+                return "ERROR: limit and offset must be integers", False
+            selected = list(reversed(chat.messages))[offset:offset + limit]
+            messages = "\n".join(_message_excerpt(message) for message in selected) or "(no messages in this range)"
+            return (_chat_metadata(chat) + f"\nshowing={len(selected)} offset={offset} limit={limit}\n" + messages), True
+        if name in ("list_chats", "search_chats"):
+            query = str(args.get("query") or "").strip().lower()
+            requested_project = str(args.get("project") or "").strip().lower()
+            if requested_project == "*":
+                requested_project = ""
+            if requested_project and requested_project not in db.projects():
+                return f"ERROR: unknown project: {requested_project}", False
+            chats = db.list_chats()
+            if requested_project:
+                chats = [chat for chat in chats if chat.project == requested_project]
+            if name == "search_chats" and not query:
+                return "ERROR: query required", False
+            if query:
+                chats = [chat for chat in chats if query in chat.title.lower() or any(
+                    query in str(message.get("content") or "").lower() for message in chat.messages
+                )]
+            try:
+                limit = max(1, min(100 if name == "list_chats" else 50, int(args.get("limit", 20 if name == "list_chats" else 10))))
+                offset = max(0, int(args.get("offset", 0)))
+            except (TypeError, ValueError):
+                return "ERROR: limit and offset must be integers", False
+            selected = chats[offset:offset + limit]
+            if not selected:
+                return "No matching chats.", True
+            lines = [_chat_metadata(chat) for chat in selected]
+            if name == "search_chats":
+                lines += ["\nExcerpts:"] + [
+                    f"chat={chat.id}: " + _message_excerpt(message, cap=500)
+                    for chat in selected for message in chat.messages
+                    if query in str(message.get("content") or "").lower()
+                ][:30]
+            return "\n".join(lines), True
+    except ValueError as exc:
+        return f"ERROR: {exc}", False
+    return f"ERROR: unknown chat context tool {name}.", False
+
 
 TICKET_TOOL_NAMES = {
     "create_ticket", "list_tickets", "get_ticket", "update_ticket_status",
