@@ -89,11 +89,77 @@ function workspaceCommandActions() {
   // in the chat sidebar; duplicating it made the desktop workspace noisy.
   workspaceElement('commandActions').hidden = true;
 }
+
+const CHAT_WIDTH_DEFAULT = 274;
+const CHAT_WIDTH_MIN = 180;
+const CHAT_WIDTH_MAX = 560;
+function workspaceChatWidth() {
+  const saved = Number(workspaceStore.get('chatWidth', CHAT_WIDTH_DEFAULT));
+  return Number.isFinite(saved)
+    ? Math.min(CHAT_WIDTH_MAX, Math.max(CHAT_WIDTH_MIN, Math.round(saved)))
+    : CHAT_WIDTH_DEFAULT;
+}
+function applyWorkspaceChatWidth(width, persist = true) {
+  const bounded = Math.min(CHAT_WIDTH_MAX, Math.max(CHAT_WIDTH_MIN, Math.round(width)));
+  document.body.style.setProperty('--sidebar-width', bounded + 'px');
+  const handle = workspaceElement('chatResize');
+  handle.setAttribute('aria-valuenow', String(bounded));
+  handle.setAttribute('aria-valuetext', bounded + ' pixels');
+  if (persist) workspaceStore.set('chatWidth', String(bounded));
+  return bounded;
+}
+function workspaceChatResizeable() {
+  return !matchMedia('(max-width: 740px)').matches
+    && !document.body.classList.contains('chats-hidden');
+}
+function initChatResize() {
+  const handle = workspaceElement('chatResize');
+  applyWorkspaceChatWidth(workspaceChatWidth(), false);
+  handle.addEventListener('pointerdown', event => {
+    if (!workspaceChatResizeable() || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    event.preventDefault();
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startWidth = workspaceElement('chatSidebar').getBoundingClientRect().width;
+    let width = startWidth;
+    document.body.classList.add('resizing-chats');
+    handle.setPointerCapture(pointerId);
+    const move = moveEvent => {
+      if (moveEvent.pointerId !== pointerId) return;
+      width = applyWorkspaceChatWidth(startWidth + moveEvent.clientX - startX, false);
+    };
+    const finish = finishEvent => {
+      if (finishEvent.pointerId !== pointerId) return;
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', finish);
+      handle.removeEventListener('pointercancel', finish);
+      document.body.classList.remove('resizing-chats');
+      applyWorkspaceChatWidth(width);
+      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', finish);
+    handle.addEventListener('pointercancel', finish);
+  });
+  handle.addEventListener('keydown', event => {
+    if (!workspaceChatResizeable()) return;
+    const current = workspaceChatWidth();
+    let next;
+    if (event.key === 'ArrowLeft') next = current - 16;
+    else if (event.key === 'ArrowRight') next = current + 16;
+    else if (event.key === 'Home') next = CHAT_WIDTH_MIN;
+    else if (event.key === 'End') next = CHAT_WIDTH_MAX;
+    else return;
+    event.preventDefault();
+    applyWorkspaceChatWidth(next);
+  });
+}
 function initWorkspace() {
   const themeSelect = workspaceElement('theme');
   themeSelect.replaceChildren(...WORKSPACE_THEMES.map(([id, label]) => new Option(label, id)));
   applyWorkspaceTheme(workspaceRoot.dataset.theme || workspaceStore.get('theme', 'obsidian'));
   workspaceLayout();
+  initChatResize();
   workspaceChatsVisible(workspaceStore.get('chats', 'visible') !== 'hidden');
   workspaceCommandsVisible(workspaceStore.get('commands', 'hidden') === 'visible');
   workspaceCommandActions();
