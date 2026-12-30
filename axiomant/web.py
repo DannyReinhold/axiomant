@@ -1444,9 +1444,9 @@ def create_app(workspace, token):
 
     async def asset(request):
         name = request.url.path[1:] or "index.html"
-        if name not in ("index.html", "app.js", "references.js", "compact.js", "voice.js", "style.css",
-                         "vendor/codemirror/codemirror.js", "vendor/codemirror/codemirror.css",
-                         "vendor/codemirror/placeholder.js") and name not in APP_ASSETS:
+        if name not in ("index.html", "app.js", "workspace.js", "workspace-boot.js", "references.js", "compact.js", "voice.js",
+                         "style.css", "themes.css", "vendor/codemirror/codemirror.js",
+                         "vendor/codemirror/codemirror.css", "vendor/codemirror/placeholder.js") and name not in APP_ASSETS:
             raise HTTPException(404)
         return FileResponse(STATIC / name, headers={
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",

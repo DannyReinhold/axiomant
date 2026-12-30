@@ -1,0 +1,362 @@
+/* Browser-local workspace themes. All values are CSS custom properties so the
+ * existing component styles keep working without a second component library. */
+:root {
+  color-scheme: dark;
+  --mint: #8aebc7;
+  --edge: #2a3639;
+  --dim: #a1b1b6;
+  --card: #1b262a;
+  --text: #eff5f5;
+  --bg: #101719;
+  --sidebar: #0d1315;
+  --main-bg: radial-gradient(ellipse at 55% 0%, #152423, transparent 60%);
+  --button-hover: #263539;
+  --accent-text: #092e27;
+  --accent-hover: #aff9db;
+  --input-bg: #101719;
+  --code-bg: #0a1113;
+  --user-bg: #203533;
+  --selected-bg: #203632;
+  --unread-bg: #19312d;
+  --radius: 12px;
+  --chat-width: min(1120px, 94%);
+  --sidebar-width: 274px;
+  --command-width: 340px;
+  --font-body: system-ui, sans-serif;
+  --font-mono: ui-monospace, monospace;
+}
+:root[data-theme="obsidian"] { color-scheme: dark; }
+:root[data-theme="mint"] {
+  --mint: #72e6bd;
+  --edge: #31534b;
+  --dim: #b0c9c0;
+  --card: #183029;
+  --text: #f0fff9;
+  --bg: #0d1916;
+  --sidebar: #101f1b;
+  --main-bg: radial-gradient(ellipse at 55% 0%, #1b3b30, transparent 65%);
+  --button-hover: #28493e;
+  --accent-text: #08251c;
+  --accent-hover: #a2f4d4;
+  --input-bg: #10221d;
+  --code-bg: #0b1714;
+  --user-bg: #21493c;
+  --selected-bg: #214b3e;
+  --unread-bg: #193b31;
+}
+:root[data-theme="paper"] {
+  color-scheme: light;
+  --mint: #176b57;
+  --edge: #c8d2ca;
+  --dim: #43564b;
+  --card: #f7f8f3;
+  --text: #18251f;
+  --bg: #edf0e9;
+  --sidebar: #e2e8df;
+  --main-bg: linear-gradient(135deg, #f5f6f0, #e7eee6);
+  --button-hover: #dce7dc;
+  --accent-text: #f7fff9;
+  --accent-hover: #205e4d;
+  --input-bg: #fffef9;
+  --code-bg: #e8ede6;
+  --user-bg: #d8e9dc;
+  --selected-bg: #d4e6d8;
+  --unread-bg: #c9e2cf;
+  --radius: 8px;
+}
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --mint: #a9c7ff;
+  --edge: #303b59;
+  --dim: #a9b4ce;
+  --card: #1b2338;
+  --text: #f0f3ff;
+  --bg: #10121e;
+  --sidebar: #151827;
+  --main-bg: radial-gradient(ellipse at 55% 0%, #24314f, transparent 65%);
+  --button-hover: #2b3854;
+  --accent-text: #111a35;
+  --accent-hover: #c5d7ff;
+  --input-bg: #151b2d;
+  --code-bg: #0d1120;
+  --user-bg: #293a61;
+  --selected-bg: #293b63;
+  --unread-bg: #223454;
+}
+:root[data-theme="solarized"] {
+  color-scheme: light;
+  --mint: #1f6f8b;
+  --edge: #d5d8ce;
+  --dim: #52666b;
+  --card: #fdf6e3;
+  --text: #2c3e43;
+  --bg: #eee8d5;
+  --sidebar: #e7dfc8;
+  --main-bg: linear-gradient(135deg, #fdf6e3, #eee8d5);
+  --button-hover: #e4dcc4;
+  --accent-text: #fffdf4;
+  --accent-hover: #175d73;
+  --input-bg: #fffdf3;
+  --code-bg: #e9e2cc;
+  --user-bg: #d9e9e4;
+  --selected-bg: #d5e6df;
+  --unread-bg: #c9e0d8;
+  --radius: 6px;
+}
+:root[data-theme="telekolleg"] {
+  color-scheme: light;
+  --mint: #8f2f20;
+  --edge: #806747;
+  --dim: #514132;
+  --card: #f2e5c4;
+  --text: #30271e;
+  --bg: #d8c49a;
+  --sidebar: #c7ad7e;
+  --main-bg: repeating-linear-gradient(0deg, transparent 0 31px, #b99e7030 32px), #e7d6ae;
+  --button-hover: #d2ba8c;
+  --accent-text: #fff4d8;
+  --accent-hover: #71291e;
+  --input-bg: #f8edcf;
+  --code-bg: #e2cfa5;
+  --user-bg: #d9bd83;
+  --selected-bg: #c9a66c;
+  --unread-bg: #d5b477;
+  --radius: 2px;
+  --font-body: "Courier New", Courier, monospace;
+  --font-mono: "Courier New", Courier, monospace;
+  --chat-width: min(1080px, 94%);
+}
+:root[data-theme="telekolleg"] body {
+  background-image: linear-gradient(90deg, #8e2f2520 1px, transparent 1px), linear-gradient(#8e2f2510 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+:root[data-theme="telekolleg"] body::before {
+  content: "AXIOMANT / WORKSTATION";
+  position: fixed;
+  left: 12px;
+  bottom: 8px;
+  z-index: 0;
+  color: #7d2e2280;
+  font: 700 10px/1 var(--font-mono);
+  letter-spacing: .18em;
+  pointer-events: none;
+}
+:root[data-theme="telekolleg"] .brand,
+:root[data-theme="telekolleg"] h1,
+:root[data-theme="telekolleg"] h2,
+:root[data-theme="telekolleg"] h3,
+:root[data-theme="telekolleg"] .author {
+  font-family: var(--font-mono);
+  letter-spacing: -.04em;
+}
+:root[data-theme="telekolleg"] .brand b,
+:root[data-theme="telekolleg"] #welcome b {
+  border: 2px solid var(--mint);
+  border-radius: 0;
+  background: var(--mint);
+  color: var(--accent-text);
+}
+:root[data-theme="telekolleg"] button,
+:root[data-theme="telekolleg"] input,
+:root[data-theme="telekolleg"] textarea,
+:root[data-theme="telekolleg"] select,
+:root[data-theme="telekolleg"] dialog,
+:root[data-theme="telekolleg"] #composerBox,
+:root[data-theme="telekolleg"] #review {
+  border-radius: var(--radius);
+}
+:root[data-theme="telekolleg"] button.accent,
+:root[data-theme="telekolleg"] b {
+  border: 1px solid #71291e;
+  box-shadow: 2px 2px 0 #71291e55;
+}
+:root[data-theme="telekolleg"] .user {
+  border: 1px solid #8e7657;
+  border-radius: 0;
+}
+:root[data-theme="telekolleg"] pre,
+:root[data-theme="telekolleg"] details,
+:root[data-theme="telekolleg"] .story-card,
+:root[data-theme="telekolleg"] .ticket,
+:root[data-theme="telekolleg"] .reminder {
+  border: 1px solid var(--edge);
+  border-radius: 0;
+}
+:root[data-theme="telekolleg"] #composerBox {
+  box-shadow: 4px 4px 0 #8e765755;
+}
+:root[data-theme="telekolleg"] #alerts article {
+  border: 2px solid #71291e;
+  border-radius: 0;
+  background: #f2c14e;
+  color: #30271e;
+}
+
+/* Workspace layout: the chat can use the available width instead of being
+ * constrained to a narrow mobile column on large displays. */
+#workspace { display: contents; }
+body { --chat-width: min(1120px, 94%); }
+#chatSidebar { width: var(--sidebar-width); }
+#commandSidebar {
+  width: var(--command-width);
+  flex: none;
+  border-left: 1px solid var(--edge);
+  background: var(--sidebar);
+  padding: 16px 12px;
+  overflow: auto;
+}
+#commandSidebar[hidden] { display: none; }
+.dock-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dock-heading button { min-width: 36px; min-height: 36px; padding: 0; }
+.chat-dock-heading { display: none; }
+#commandActions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 14px 0; }
+#commandActions button { font-size: .8rem; padding: 8px 5px; text-align: left; }
+#commandHelp { display: grid; gap: 4px; }
+#commandHelp button { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); text-align: left; gap: 10px; padding: 9px 8px; }
+#commandHelp strong { color: var(--mint); }
+#commandHelp small { overflow-wrap: normal; line-height: 1.4; }
+#workspaceControls { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+#workspaceControls button, #themePicker { min-height: 36px; padding: 6px 9px; font-size: .76rem; }
+#themePicker { display: flex; align-items: center; gap: 5px; color: var(--dim); }
+#theme { min-height: 36px; padding: 5px 7px; border-radius: var(--radius); }
+#layoutToggle[aria-pressed="true"] { color: var(--mint); background: var(--selected-bg); }
+#toggleChats[aria-pressed="false"], #toggleCommands[aria-pressed="false"] { color: var(--dim); }
+body.layout-compact { --chat-width: min(880px, 94%); --sidebar-width: 230px; --command-width: 280px; }
+body.layout-compact #messages, body.layout-compact footer { width: var(--chat-width); }
+body.chats-hidden #chatSidebar { display: none; }
+body.commands-hidden #commandSidebar { display: none; }
+#messages, footer { width: var(--chat-width); max-width: 100%; }
+header { gap: 8px; }
+header > #title { min-width: 120px; }
+#menu, #shade { display: none; }
+@media (min-width: 1500px) {
+  :root { --chat-width: min(1280px, 94%); }
+  body.layout-compact { --chat-width: min(960px, 94%); }
+}
+@media (max-width: 1100px) {
+  #workspaceControls #layoutToggle { display: none; }
+  #themePicker { font-size: 0; gap: 0; }
+  #theme { max-width: 112px; }
+  #messages, footer { width: min(920px, 94%); }
+}
+@media (max-width: 740px) {
+  #workspace { display: contents; }
+  #chatSidebar { display: none; position: fixed; inset: 0; z-index: 2; width: 100%; max-width: none; }
+  .drawer #chatSidebar { display: flex; }
+  .chat-dock-heading { display: flex; }
+  .chat-dock-heading .brand { margin: 0; }
+  .chat-dock-heading > button { min-width: 44px; min-height: 44px; padding: 0; font-size: 1.4rem; }
+  .drawer #shade { display: block; position: fixed; inset: 0; background: #0009; z-index: 1; }
+  #commandSidebar { position: fixed; inset: 0; z-index: 3; width: 100%; border-left: 0; }
+  body.commands-hidden #commandSidebar { display: none; }
+  body:not(.commands-hidden) #chatSidebar { display: none; }
+  body:not(.commands-hidden) #shade { display: block; position: fixed; inset: 0; background: #0009; z-index: 1; }
+  #menu { display: block; position: relative; z-index: 4; font-size: 1.3rem; padding: 4px 10px; }
+  #workspaceControls { gap: 3px; }
+  #workspaceControls #toggleChats, #workspaceControls #layoutToggle { display: none; }
+  #workspaceControls #toggleCommands { padding: 6px; }
+  #themePicker { display: flex; }
+  #themePicker > span { display: none; }
+  header { flex-wrap: wrap; }
+  #title { flex: 1; }
+  #model { max-width: 45%; }
+  #messages, footer { width: 96%; }
+}
+
+/* Theme token integration for the original component styles. */
+body { color: var(--text); background: var(--bg); font-family: var(--font-body); }
+button:hover { background: var(--button-hover); }
+button.accent, b { color: var(--accent-text); }
+button.accent:hover { background: var(--accent-hover); }
+aside, #chatSidebar, #commandSidebar { background: var(--sidebar); }
+main { background: var(--main-bg); }
+input, dialog, #composerBox, #review, select { background: var(--input-bg); }
+pre, details, .CodeMirror-linebackground.composer-code { background: var(--code-bg); }
+.user { background: var(--user-bg); }
+.chat-row.selected { background: var(--selected-bg); }
+.chat-row.unread { background: var(--unread-bg); }
+#fields input:not([type=checkbox]), #fields select, #fields textarea,
+#modelSearch, #modelList .model-choice {
+  color: var(--text);
+  background: var(--input-bg);
+  border-color: var(--edge);
+}
+#modelList .model-choice { color: var(--text); }
+#modelSearch { background: var(--input-bg); }
+.row, .reminder, .ticket, .story-card, .ref-card {
+  background: var(--card);
+  color: var(--text);
+}
+:root[data-theme="paper"] .row,
+:root[data-theme="solarized"] .row,
+:root[data-theme="telekolleg"] .row,
+:root[data-theme="paper"] .reminder,
+:root[data-theme="solarized"] .reminder,
+:root[data-theme="telekolleg"] .reminder,
+:root[data-theme="paper"] .ticket,
+:root[data-theme="solarized"] .ticket,
+:root[data-theme="telekolleg"] .ticket { color: var(--text); }
+#orb { background: radial-gradient(circle at 35% 30%, var(--mint), var(--mint) 45%, var(--edge)); }
+:root[data-theme="telekolleg"] #plus,
+:root[data-theme="telekolleg"] #model,
+:root[data-theme="telekolleg"] #mediaOptions:not([hidden]) {
+  color: #f8edcf;
+  background: #51402e;
+}
+:root[data-theme="telekolleg"] #plus:hover,
+:root[data-theme="telekolleg"] #model:hover,
+:root[data-theme="telekolleg"] #mediaOptions:not([hidden]):hover { background: #6b5137; }
+:root[data-theme="telekolleg"] #composerBox { background: #f8edcf; }
+:root[data-theme="telekolleg"] #prompt { color: #30271e; background: #f8edcf; }
+:root[data-theme="telekolleg"] #send { color: #fff4d8; background: #8f2f20; }
+:root[data-theme="telekolleg"] #send:hover { background: #71291e; }
+:root[data-theme="paper"] #model,
+:root[data-theme="solarized"] #model,
+:root[data-theme="paper"] #plus,
+:root[data-theme="solarized"] #plus { color: var(--mint); background: var(--selected-bg); }
+
+/* Legacy component colors are themed too; otherwise light themes retain dark
+ * text on dark cards in management and model dialogs. */
+:root[data-theme="paper"],
+:root[data-theme="solarized"],
+:root[data-theme="telekolleg"] {
+  --muted-text: var(--text);
+  --subtle-bg: var(--selected-bg);
+  --danger-bg: #f3d7ce;
+  --danger-text: #7d281d;
+  --warning-bg: #f2e2b8;
+  --warning-text: #5b4218;
+}
+:root[data-theme="paper"] .chat-row>button:first-child,
+:root[data-theme="solarized"] .chat-row>button:first-child,
+:root[data-theme="telekolleg"] .chat-row>button:first-child { color: var(--text); }
+:root[data-theme="paper"] .chat-row.unread>button:first-child,
+:root[data-theme="solarized"] .chat-row.unread>button:first-child,
+:root[data-theme="telekolleg"] .chat-row.unread>button:first-child { color: var(--text); }
+:root[data-theme="paper"] #modelList .model-choice,
+:root[data-theme="solarized"] #modelList .model-choice,
+:root[data-theme="telekolleg"] #modelList .model-choice { color: var(--text); }
+:root[data-theme="paper"] .story-card,
+:root[data-theme="solarized"] .story-card,
+:root[data-theme="telekolleg"] .story-card,
+:root[data-theme="paper"] .ticket,
+:root[data-theme="solarized"] .ticket,
+:root[data-theme="telekolleg"] .ticket,
+:root[data-theme="paper"] .reminder,
+:root[data-theme="solarized"] .reminder,
+:root[data-theme="telekolleg"] .reminder,
+:root[data-theme="paper"] .ref-card,
+:root[data-theme="solarized"] .ref-card,
+:root[data-theme="telekolleg"] .ref-card { background: var(--card); color: var(--text); }
+:root[data-theme="paper"] .danger,
+:root[data-theme="solarized"] .danger,
+:root[data-theme="telekolleg"] .danger { background: var(--danger-bg); color: var(--danger-text); }
+:root[data-theme="paper"] #alerts article,
+:root[data-theme="solarized"] #alerts article,
+:root[data-theme="telekolleg"] #alerts article { background: var(--warning-bg); color: var(--warning-text); }
+:root[data-theme="paper"] .composer-editor .composer-code pre.CodeMirror-line,
+:root[data-theme="solarized"] .composer-editor .composer-code pre.CodeMirror-line,
+:root[data-theme="telekolleg"] .composer-editor .composer-code pre.CodeMirror-line { color: var(--text); }
+:root[data-theme="paper"] .composer-editor .composer-quote pre.CodeMirror-line,
+:root[data-theme="solarized"] .composer-editor .composer-quote pre.CodeMirror-line,
+:root[data-theme="telekolleg"] .composer-editor .composer-quote pre.CodeMirror-line { color: var(--text); }
