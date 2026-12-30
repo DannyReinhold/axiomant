@@ -1217,12 +1217,18 @@ def test_reminder_future_permission_requires_explicit_approval(workspace):
         body = dict(op='schedule', id='', source=source.id, value='check',
                     trigger=str(time.time() + 60), requested=['shell', 'mcp'])
         assert browser.post('/api', json=body).status_code == 200
-        reminder = workspace.dispatcher.store.list()[0]
+        reminders = workspace.dispatcher.store.list()
+        assert len(reminders) == 1
+        reminder = reminders[0]
         assert reminder.future_permissions == ['mcp', 'shell']
         assert reminder.approved_permissions == []
         body['approved'] = ['shell']
         assert browser.post('/api', json=body).status_code == 200
-        reminder = workspace.dispatcher.store.list()[0]
+        reminders = workspace.dispatcher.store.list()
+        assert len(reminders) == 2
+        approved = [r for r in reminders if r.approved_permissions == ['shell']]
+        assert len(approved) == 1
+        reminder = approved[0]
         assert reminder.source_session_id == source.id
         assert reminder.approved_permissions == ['shell']
         assert not workspace.policy('shell', source.id)['automatic']
