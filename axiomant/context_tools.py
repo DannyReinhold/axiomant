@@ -123,6 +123,7 @@ def execute_memory_tool(name: str, args: dict[str, Any], db: Database,
 
 CHAT_CONTEXT_TOOL_NAMES = {
     "list_chats", "get_chat", "search_chats", "list_projects", "get_project",
+    "list_topics", "get_topic",
 }
 
 
@@ -150,6 +151,10 @@ def build_chat_context_tool_schemas() -> list[dict]:
         _schema("get_project", "Get one registered project's directory, chat count and durable-memory preview.", {
             "project": {"type": "string"},
         }, ["project"]),
+        _schema("list_topics", "List available chat topics with names and descriptions on demand.", {}),
+        _schema("get_topic", "Read one chat topic, including purpose and instructions.", {
+            "name": {"type": "string", "description": "Exact topic name."},
+        }, ["name"]),
     ]
 
 
@@ -178,6 +183,19 @@ def execute_chat_context_tool(name: str, args: dict[str, Any], db: Database,
                               current_project: str = "") -> tuple[str, bool]:
     """Execute read-only chat/project tools through the Database API."""
     try:
+        if name == "list_topics":
+            topics = db.list_topics()
+            if not topics:
+                return "No topics yet.", True
+            return "\n\n".join(t.prompt() for t in topics), True
+        if name == "get_topic":
+            requested = str(args.get("name") or "").strip()
+            if not requested:
+                return "ERROR: name required", False
+            topic = db.get_topic(requested)
+            if topic is None:
+                return f"ERROR: unknown topic: {requested}", False
+            return topic.prompt(), True
         if name == "list_projects":
             projects = db.projects()
             if not projects:

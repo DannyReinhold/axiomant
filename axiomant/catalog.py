@@ -47,6 +47,7 @@ class ModelSpec:
     context: int = 0
     max_output: int = 0
     supports_tools: bool = True
+    tool_profile: str = "full"
     supports_thinking: bool = False
     supports_vision: bool = False
     temperature: float | None = None
@@ -103,6 +104,7 @@ class ModelSpec:
             context=int(data.get("context") or 0),
             max_output=int(data.get("max_output") or 0),
             supports_tools=bool(data.get("supports_tools", data.get("output", "text") == "text")),
+            tool_profile=str(data.get("tool_profile", "full")).strip().lower(),
             supports_thinking=bool(data.get("supports_thinking", False)),
             supports_vision=bool(data.get("supports_vision", any(
                 str(tag).lower() == "vision" for tag in (data.get("tags") or [])
@@ -298,6 +300,15 @@ def apply_spec(llm: Any, spec: ModelSpec) -> None:
         llm.supports_vision = bool(spec.supports_vision or any(
             str(tag).lower() == "vision" for tag in spec.tags
         ))
+
+
+def active_tool_profile(cfg: Any) -> str:
+    """Resolve the selected catalog model profile; unknown models stay full."""
+    spec = getattr(cfg, "selected", None)
+    model = (getattr(getattr(cfg, "llm", None), "model", "") or "").strip().lower()
+    if spec is not None and spec.id.strip().lower() == model:
+        return spec.tool_profile if spec.tool_profile in {"full", "compact"} else "full"
+    return "full"
 
 
 def missing_key_warning(spec: ModelSpec) -> str:

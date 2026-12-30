@@ -93,6 +93,25 @@ def test_estimate_tokens():
     assert compaction.estimate_tokens(msgs, 4.0) == 100 + 4
 
 
+def test_estimate_tool_tokens_counts_serialized_schemas():
+    tools = [{"type": "function", "function": {"name": "x", "description": "y" * 400,
+                                               "parameters": {"type": "object"}}}]
+    assert compaction.estimate_tool_tokens(tools) > 100
+    assert compaction.estimate_tool_tokens([]) == 0
+    assert compaction.estimate_tool_tokens(None) == 0
+
+
+def test_should_compact_threshold_includes_tool_schemas():
+    msgs = make_chat(4).messages
+    base = compaction.estimate_tokens(msgs)
+    tools = [{"type": "function", "function": {"name": "x", "description": "z" * 4000,
+                                               "parameters": {"type": "object"}}}]
+    cfg = cfg_with(context_tokens=base * 2 + 1000, reserve_tokens=1000, threshold=0.75)
+    assert not compaction.should_compact(cfg, msgs)
+    assert compaction.should_compact(cfg, msgs, tools=tools)
+    assert compaction.should_compact(cfg, msgs, last_prompt_tokens=base * 2)
+
+
 def test_is_context_overflow():
     assert compaction.is_context_overflow("400: context length exceeded")
     assert compaction.is_context_overflow("prompt is too long: 12000 tokens")
@@ -680,3 +699,42 @@ def test_reasoning_temperature_error_is_not_mistaken_for_tool_rejection(tmp_path
     assert agent.client.calls == 1
     assert not agent._tools_unavailable
     assert not any("retrying without tools" in n for n in renderer.notices)
+
+
+
+def test_fixed_overhead_check_detects_schema_only_overflow():
+    cfg = cfg_with(context_tokens=1000, reserve_tokens=100)
+    tools = [{"type": "function", "function": {"name": "x", "description": "z" * 5000,
+                                               "parameters": {"type": "object"}}}]
+    assert compaction.fixed_overhead_exceeds_context(cfg, extra_text="system", tools=tools)
+    assert not compaction.fixed_overhead_exceeds_context(cfg, extra_text="system", tools=[])
+
+
+def test_short_but_cut_history_can_compact_when_tools_are_present():
+    msgs = make_chat(2).messages
+    cfg = cfg_with(context_tokens=1000, reserve_tokens=100, min_messages=20,
+                   keep_recent=2, threshold=0.1)
+    tools = [{"type": "function", "function": {"name": "x", "parameters": {"type": "object"}}}]
+    assert compaction.should_compact(cfg, msgs, tools=tools, allow_short=True)
+    assert not compaction.should_compact(cfg, msgs, tools=tools)
+    assert not compaction.should_compact(cfg, msgs)
+
+
+def test_short_uncompactable_chat_reports_fixed_overhead_not_false_compaction(tmp_path):
+    from axiomant.agent import Agent
+
+    cfg = AppConfig()
+    cfg.compaction.context_tokens = 1000
+    cfg.compaction.reserve_tokens = 100
+    cfg.compaction.min_messages = 20
+    store = ChatStore(tmp_path / "chats")
+    chat = store.draft("m")
+    chat.messages = [{"role": "user", "content": "hello"}]
+    agent = Agent(cfg, store, FakeClient())
+    agent.chat = chat
+    agent._request_tools = [{"type": "function", "function": {
+        "name": "large", "description": "z" * 5000, "parameters": {"type": "object"}}}]
+    renderer = StubRenderer()
+    assert not agent._compact_if_needed(chat, renderer, system_prompt="system")
+    assert any("exceeds the context" in notice for notice in renderer.notices)
+    assert chat.messages == [{"role": "user", "content": "hello"}]

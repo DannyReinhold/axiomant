@@ -7,6 +7,7 @@
   --dim: #a1b1b6;
   --card: #1b262a;
   --text: #eff5f5;
+  --error-text: #ffb9a3;
   --bg: #101719;
   --sidebar: #0d1315;
   --main-bg: radial-gradient(ellipse at 55% 0%, #152423, transparent 60%);
@@ -51,6 +52,7 @@
   --dim: #43564b;
   --card: #f7f8f3;
   --text: #18251f;
+  --error-text: #8f2f20;
   --bg: #edf0e9;
   --sidebar: #e2e8df;
   --main-bg: linear-gradient(135deg, #f5f6f0, #e7eee6);
@@ -90,6 +92,7 @@
   --dim: #52666b;
   --card: #fdf6e3;
   --text: #2c3e43;
+  --error-text: #a33b2a;
   --bg: #eee8d5;
   --sidebar: #e7dfc8;
   --main-bg: linear-gradient(135deg, #fdf6e3, #eee8d5);
@@ -110,6 +113,7 @@
   --dim: #514132;
   --card: #f2e5c4;
   --text: #30271e;
+  --error-text: #7d281d;
   --bg: #d8c49a;
   --sidebar: #c7ad7e;
   --main-bg: repeating-linear-gradient(0deg, transparent 0 31px, #b99e7030 32px), #e7d6ae;
@@ -136,7 +140,7 @@
   left: 12px;
   bottom: 8px;
   z-index: 0;
-  color: #7d2e2280;
+  color: #7d281d;
   font: 700 10px/1 var(--font-mono);
   letter-spacing: .18em;
   pointer-events: none;
@@ -165,8 +169,7 @@
 :root[data-theme="telekolleg"] #review {
   border-radius: var(--radius);
 }
-:root[data-theme="telekolleg"] button.accent,
-:root[data-theme="telekolleg"] b {
+:root[data-theme="telekolleg"] button.accent {
   border: 1px solid #71291e;
   box-shadow: 2px 2px 0 #71291e55;
 }
@@ -197,6 +200,26 @@
 #workspace { display: contents; }
 body { --chat-width: min(1120px, 94%); }
 #chatSidebar { width: var(--sidebar-width); }
+#chatResize {
+  display: block;
+  flex: none;
+  width: 8px;
+  position: relative;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+}
+#chatResize::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  background: transparent;
+}
+#chatResize:hover::after,
+#chatResize:focus-visible::after,
+body.resizing-chats #chatResize::after { background: var(--mint); }
+body.resizing-chats { cursor: col-resize; user-select: none; }
+body.chats-hidden #chatResize { display: none; }
 #commandSidebar {
   width: var(--command-width);
   flex: none;
@@ -221,7 +244,7 @@ body { --chat-width: min(1120px, 94%); }
 #theme { min-height: 36px; padding: 5px 7px; border-radius: var(--radius); }
 #layoutToggle[aria-pressed="true"] { color: var(--mint); background: var(--selected-bg); }
 #toggleChats[aria-pressed="false"], #toggleCommands[aria-pressed="false"] { color: var(--dim); }
-body.layout-compact { --chat-width: min(880px, 94%); --sidebar-width: 230px; --command-width: 280px; }
+body.layout-compact { --chat-width: min(880px, 94%); --command-width: 280px; }
 body.layout-compact #messages, body.layout-compact footer { width: var(--chat-width); }
 body.chats-hidden #chatSidebar { display: none; }
 body.commands-hidden #commandSidebar { display: none; }
@@ -242,6 +265,7 @@ header > #title { min-width: 120px; }
 @media (max-width: 740px) {
   #workspace { display: contents; }
   #chatSidebar { display: none; position: fixed; inset: 0; z-index: 2; width: 100%; max-width: none; }
+  #chatResize { display: none; }
   .drawer #chatSidebar { display: flex; }
   .chat-dock-heading { display: flex; }
   .chat-dock-heading .brand { margin: 0; }
@@ -266,7 +290,8 @@ header > #title { min-width: 120px; }
 /* Theme token integration for the original component styles. */
 body { color: var(--text); background: var(--bg); font-family: var(--font-body); }
 button:hover { background: var(--button-hover); }
-button.accent, b { color: var(--accent-text); }
+button.accent, .brand b, #welcome b { color: var(--accent-text); }
+b { color: var(--text); background: transparent; }
 button.accent:hover { background: var(--accent-hover); }
 aside, #chatSidebar, #commandSidebar { background: var(--sidebar); }
 main { background: var(--main-bg); }
@@ -360,3 +385,13 @@ pre, details, .CodeMirror-linebackground.composer-code { background: var(--code-
 :root[data-theme="paper"] .composer-editor .composer-quote pre.CodeMirror-line,
 :root[data-theme="solarized"] .composer-editor .composer-quote pre.CodeMirror-line,
 :root[data-theme="telekolleg"] .composer-editor .composer-quote pre.CodeMirror-line { color: var(--text); }
+
+/* Keep inline tool input and Markdown emphasis readable in every theme. */
+.markdown strong, .markdown b, details pre, #command, #voiceCommand {
+  color: var(--text);
+  background: transparent;
+}
+.markdown code {
+  color: var(--text);
+  background: var(--code-bg);
+}
