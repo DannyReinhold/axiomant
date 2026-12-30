@@ -37,7 +37,7 @@ summary{cursor:pointer}summary:before{content:'▸  ';color:var(--mint)}details[
 details[open] summary,details pre,#command{white-space:pre-wrap;overflow-wrap:anywhere}
 details pre{margin:8px 0 0;padding:0;max-height:36dvh}
 .notice,#activity{color:var(--dim);font-size:.86rem}#activity{max-width:100%;color:var(--mint)}
-#error,.failed{color:#ffb9a3}#error{overflow-wrap:anywhere}
+#error,.failed{color:var(--error-text,#ffb9a3)}#error{overflow-wrap:anywhere}
 footer{padding:8px 0 max(20px,env(safe-area-inset-bottom))}
 .stats{
   font:600 .72rem monospace;
@@ -316,7 +316,7 @@ nav .show-more{font-size:.8rem;color:var(--dim);padding:4px 10px 4px 26px;min-he
 #chatMenu .danger{background:transparent}#chatMenu .danger:hover:not(:disabled){background:#382322}
 #chatMenu small{display:block;padding:4px 14px 8px}#chatMenu small[hidden]{display:none}
 #confirmBox{padding:22px;overflow-wrap:anywhere}#confirmBox h2{margin:0;font-size:1.2rem}
-#confirmError{color:#ffb9a3}#confirmButtons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+#confirmError{color:var(--error-text,#ffb9a3)}#confirmButtons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 #fields form details{margin:0}#fields form details[open] summary{margin-bottom:10px}
 #fields form summary{list-style:none}#fields form summary::-webkit-details-marker{display:none}
 .rename:focus-visible{outline-offset:-2px}
