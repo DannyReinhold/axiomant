@@ -956,10 +956,10 @@ axiomant/
 
 ### Offline test guarantee
 
-The default test suite is offline by design. `tests/conftest.py` blocks DNS,
-synchronous sockets and asyncio connections, including loopback. Only tests
-marked `@pytest.mark.allow_network` may start a local test server. Provider
-calls in integration tests use deterministic fake clients or
+The default test suite is offline by design. `tests/conftest.py` rejects real
+`httpx`/`httpx2` HTTP transports, including loopback provider endpoints, without
+patching sockets or asyncio. This keeps Starlette `TestClient` and `socketpair`
+working on Windows. Tests use deterministic fake clients or
 `httpx.MockTransport`; no CI job needs a real model. Real-provider smoke tests
 are isolated in `tests/test_live_llm.py` and only run when explicitly invoked
 with `AXIOMANT_TEST_BASE_URL`, `AXIOMANT_TEST_MODEL` and
