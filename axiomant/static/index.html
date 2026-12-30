@@ -7,9 +7,12 @@
   <title>Axiomant</title>
   <link rel="stylesheet" href="/vendor/codemirror/codemirror.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/themes.css">
+  <script src="/workspace-boot.js"></script>
   <script defer src="/vendor/codemirror/codemirror.js"></script>
   <script defer src="/vendor/codemirror/placeholder.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/workspace.js"></script>
   <script defer src="/references.js"></script>
   <script defer src="/compact.js"></script>
   <script defer src="/voice.js"></script>
@@ -33,20 +36,27 @@
     <div id="fields"></div>
   </dialog>
   <button id="shade" aria-label="Close chats"></button>
-  <aside>
-    <div class="brand"><b>Λ</b>Axiomant</div>
-    <button id="new" class="accent">+ &nbsp; New chat</button>
-    <input type="search" placeholder="Find a chat" aria-label="Find a chat" id="search">
-    <nav id="chats" aria-label="Chats"></nav>
-    <div id="actions">
-      <button id="reminders">Reminders</button><button id="tickets">Tickets</button>
-      <button id="storyApps">Story Engineering</button>
-      <button id="shares">Files</button>
-      <button id="projects">Projects</button>
-      <button id="mcp">MCP servers</button><button id="commands">Commands</button>
-      <button id="settings">Settings</button><button id="lock">Lock</button>
-    </div>
-  </aside>
+  <div id="workspace">
+    <aside id="chatSidebar" aria-label="Chat navigation">
+      <div class="dock-heading chat-dock-heading"><strong class="brand"><b>Λ</b>Axiomant</strong><button id="closeChats" aria-label="Close chats">×</button></div>
+      <button id="new" class="accent">+ &nbsp; New chat</button>
+      <input type="search" placeholder="Find a chat" aria-label="Find a chat" id="search">
+      <nav id="chats" aria-label="Chats"></nav>
+      <div id="actions">
+        <button id="reminders">Reminders</button><button id="tickets">Tickets</button>
+        <button id="storyApps">Story Engineering</button>
+        <button id="shares">Files</button>
+        <button id="projects">Projects</button>
+        <button id="mcp">MCP servers</button><button id="commands">Commands</button>
+        <button id="settings">Settings</button><button id="lock">Lock</button>
+      </div>
+    </aside>
+    <aside id="commandSidebar" aria-label="Commands and workspace tools" hidden>
+      <div class="dock-heading"><strong>Workspace</strong><button id="closeCommands" aria-label="Close commands">×</button></div>
+      <div id="commandActions"></div>
+      <section id="commandHelp" aria-label="Command guide"></section>
+    </aside>
+  </div>
   <section id="alerts" aria-live="assertive" aria-label="Reminder alerts"></section>
   <dialog id="addMenu" class="compact" aria-label="Add or open tools">
     <button id="attach">Attach files</button>
@@ -89,7 +99,18 @@
     <small>AI-generated voice. Speech is sent to OpenAI only after you speak, not saved as audio. The text stays in this chat. Voice chats use the same tools and approvals as a normal chat.</small>
   </dialog>
   <main>
-    <header><button id="menu" aria-label="Show chats">☰</button><button id="title" title="Rename chat" disabled>New chat</button><button id="model" aria-haspopup="dialog" aria-keyshortcuts="Alt+M" disabled><span id="modelName">Model</span></button><button id="edit" aria-label="Permissions" title="Permissions" aria-haspopup="dialog" hidden></button></header>
+    <header>
+      <button id="menu" aria-label="Show chats">☰</button>
+      <button id="title" title="Rename chat" disabled>New chat</button>
+      <button id="model" aria-haspopup="dialog" aria-keyshortcuts="Alt+M" disabled><span id="modelName">Model</span></button>
+      <button id="edit" aria-label="Permissions" title="Permissions" aria-haspopup="dialog" hidden></button>
+      <div id="workspaceControls" aria-label="Workspace controls">
+        <button id="toggleChats" aria-label="Toggle chat list" title="Toggle chat list" aria-pressed="true">Chats</button>
+        <button id="toggleCommands" aria-label="Toggle commands" title="Toggle commands and command guide" aria-pressed="false">Commands</button>
+        <label id="themePicker"><span>Theme</span><select id="theme" aria-label="Color theme"></select></label>
+        <button id="layoutToggle" aria-label="Toggle compact workspace" title="Toggle compact workspace" aria-pressed="false">Compact</button>
+      </div>
+    </header>
     <section id="scroll">
       <div id="welcome"><b>Λ</b><h1>What are we working on?</h1><p>Start a conversation or pick up a recent chat.</p><label id="projectPick">Project <select id="project"></select></label></div>
       <div id="messages"></div>
