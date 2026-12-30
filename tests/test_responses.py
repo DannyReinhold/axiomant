@@ -239,3 +239,21 @@ def test_responses_compatibility_is_scoped_to_endpoint_and_model():
     list(client.stream_chat(messages, None))
     assert len(completions.calls) == 3
     assert len(responses.calls) == 1
+
+
+def test_stream_translation_preserves_incomplete_finish_reason_for_tool_calls():
+    events = [
+        {"type": "response.output_item.added", "output_index": 0, "item": {
+            "type": "function_call", "call_id": "cut", "name": "lookup", "arguments": "",
+        }},
+        {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": '{"key":'},
+        {"type": "response.incomplete", "response": {
+            "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+        }},
+    ]
+    translated = list(stream_responses(iter(events)))
+    assert ("tool_calls", [{
+        "id": "cut", "type": "function",
+        "function": {"name": "lookup", "arguments": '{"key":'},
+    }]) in translated
+    assert translated[-1] == ("done", "incomplete")

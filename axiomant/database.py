@@ -576,6 +576,20 @@ class Database:
                 "ORDER BY updated_at DESC,id DESC LIMIT 1", (project, ref + "%", ref.lower()))
         return self._memory_from_row(rows[0]) if rows else None
 
+    def get_memory_in_project(self, ref: str, project: str) -> MemoryEntry | None:
+        """Resolve an exact key first, then a unique id prefix in one project."""
+        entry = self.get_memory(ref, key=ref, project=project)
+        if entry is not None:
+            return entry
+        rows = self.read(
+            "SELECT * FROM memory WHERE project=? AND id LIKE ? AND active=1 "
+            "ORDER BY updated_at DESC,id DESC", (project, ref + "%"))
+        if len(rows) == 1:
+            return self._memory_from_row(rows[0])
+        if len(rows) > 1:
+            raise ValueError("ambiguous memory id prefix")
+        return None
+
     def project_memory_preview(self, project: str) -> str:
         rows = self.read(
             "SELECT key, substr(content,1,512) AS preview FROM memory "
@@ -587,6 +601,23 @@ class Database:
     def list_memory(self, query: str = "", *, include_inactive: bool = False,
                     project: str = "") -> list[MemoryEntry]:
         clauses, args = ["project=?"], [project]
+        if not include_inactive:
+            clauses.append("active=1")
+        if query:
+            clauses.append("(key LIKE ? OR content LIKE ?)")
+            args += [f"%{query}%", f"%{query}%"]
+        sql = "SELECT * FROM memory"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY updated_at DESC, id DESC"
+        return [self._memory_from_row(row) for row in self.read(sql, tuple(args))]
+
+    def list_memory_any_project(
+        self, query: str = "", *, include_inactive: bool = False,
+    ) -> list[MemoryEntry]:
+        """Read memories across projects for an explicit cross-project tool."""
+        clauses: list[str] = []
+        args: list[str] = []
         if not include_inactive:
             clauses.append("active=1")
         if query:
