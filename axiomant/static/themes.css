@@ -148,8 +148,7 @@
 :root[data-theme="telekolleg"] .brand,
 :root[data-theme="telekolleg"] h1,
 :root[data-theme="telekolleg"] h2,
-:root[data-theme="telekolleg"] h3,
-:root[data-theme="telekolleg"] .author {
+:root[data-theme="telekolleg"] h3 {
   font-family: var(--font-mono);
   letter-spacing: -.04em;
 }

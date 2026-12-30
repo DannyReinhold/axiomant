@@ -91,7 +91,8 @@ def test_retro_and_tool_text_use_readable_theme_tokens():
     styles = read_source('style.css')
     themes = read_source('themes.css')
     assert 'button.accent,b{' not in styles
-    assert '.author{color:var(--dim)' in styles
+    assert '.author{color:var(--mint)' in styles
+    assert '.author-brand{font-family:system-ui,sans-serif' in styles
     assert '.markdown strong,.markdown b{color:var(--text' in styles
     assert 'button.accent, .brand b, #welcome b' in themes
     assert 'content: "AXIOMANT / WORKSTATION"' in themes
