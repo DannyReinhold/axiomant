@@ -1166,8 +1166,11 @@ def test_unexpected_api_error_is_controlled_and_chat_remains_available(workspace
         assert browser.get('/health/live').status_code == 200
 
 
-def test_project_suggestion_start_is_safe_while_workspace_lock_is_held(workspace):
+def test_project_suggestion_start_is_safe_while_workspace_lock_is_held(workspace, monkeypatch):
     """Polling calls start_project_suggestion with self.lock already held."""
+    # This test covers lock handling, not the provider. Keep the background
+    # suggestion deterministic and offline, including on slower CI runners.
+    monkeypatch.setattr('axiomant.web.Workspace.project_suggestion', lambda self, chat_id: None)
     workspace.cfg.project_auto.enabled = True
     chat = workspace.store.create(title='lock regression')
     chat.messages = [{'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'answer'}]
