@@ -596,6 +596,21 @@ function downloadCard(share) {
   return card;
 }
 
+// Keep streaming collapsible output in place. Replacing its <pre> resets
+// the reader's scroll position on every poll, even when they are inspecting
+// earlier reasoning instead of following the newest tokens.
+function updateMessage(old, item) {
+  const {text, label, ok} = item;
+  const [summary, body] = old.children;
+  const position = body.scrollTop;
+  const follow = body.scrollHeight - position - body.clientHeight <= 4;
+  summary.textContent = label || 'Reasoning';
+  summary.classList.toggle('failed', ok === false);
+  if (body.textContent !== text) body.textContent = text;
+  if (follow) body.scrollTop = body.scrollHeight;
+  else body.scrollTop = position;
+}
+
 function message(item) {
   const {role, text, label, ok} = item;
   if (role === 'tool' || role === 'thinking') {
@@ -794,10 +809,16 @@ function render(data) {
   data.items.forEach((item, i) => {
     const old = list.children[i + offset], key = JSON.stringify(item);
     if (!refold && old?.dataset.key === key) return;
-    const node = message(item);
-    node.dataset.key = key;
-    if (!refold && old && old.tagName === node.tagName && node.tagName === "DETAILS") node.open = old.open;
-    if (old) old.replaceWith(node); else list.append(node);
+    const collapsible = ['tool', 'thinking'].includes(item.role) &&
+      !(item.share && typeof item.share.token === 'string');
+    if (!refold && collapsible && old?.tagName === 'DETAILS' && old.children.length === 2) {
+      old.dataset.key = key;
+      updateMessage(old, item);
+    } else {
+      const node = message(item);
+      node.dataset.key = key;
+      if (old) old.replaceWith(node); else list.append(node);
+    }
   });
   if (follow) scroll.scrollTop = scroll.scrollHeight;
 }
