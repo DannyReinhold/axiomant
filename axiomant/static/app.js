@@ -877,48 +877,50 @@ async function post(body) {
 // Code fences and block quotes are styled in place and stay editable.
 const composerSource = $('prompt');
 const composerNativeValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-const composerEditor = CodeMirror.fromTextArea(composerSource, {
+const composerTouch = matchMedia('(pointer: coarse)').matches;
+const composerEditor = composerTouch ? null : CodeMirror.fromTextArea(composerSource, {
   mode: 'null', lineWrapping: true, lineNumbers: false, viewportMargin: Infinity,
   extraKeys: {'Shift-Enter': 'newlineAndIndent'},
   placeholder: composerSource.placeholder, screenReaderLabel: 'Message'
 });
-composerEditor.setSize(null, 'auto');
-composerEditor.getWrapperElement().classList.add('composer-editor');
-composerEditor.getInputField().addEventListener('paste', e => {
-  const files = [...(e.clipboardData?.files || [])];
-  if (!files.length) return;
-  e.preventDefault();
-  attach(files);
-});
-composerSource.focus = () => composerEditor.focus();
-composerSource.addEventListener('input', () => {
-  if (composerSyncing) return;
-  if (composerSource.value !== composerEditor.getValue()) {
-    composerSyncing = true;
-    composerEditor.setValue(composerSource.value);
-    composerSyncing = false;
-  }
-});
-composerSource.addEventListener('change', () => composerEditor.refresh());
-composerSource.addEventListener('invalid', () => composerEditor.focus());
-Object.defineProperty(composerSource, 'readOnly', {
-  get() { return composerEditor.getOption('readOnly'); },
-  set(value) { composerEditor.setOption('readOnly', value); }
-});
-Object.defineProperty(composerSource, 'placeholder', {
-  get() { return composerEditor.getOption('placeholder'); },
-  set(value) { composerEditor.setOption('placeholder', value); }
-});
-Object.defineProperty(composerSource, 'value', {
-  get() { return composerEditor.getValue(); },
-  set(value) {
-    composerSyncing = true;
-    composerEditor.setValue(String(value ?? ''));
-    composerNativeValue.set.call(composerSource, composerEditor.getValue());
-    composerSyncing = false;
-    composerSource.dispatchEvent(new Event('input', {bubbles:true}));
-  }
-});
+if (composerEditor) {
+  composerEditor.setSize(null, 'auto');
+  composerEditor.getWrapperElement().classList.add('composer-editor');
+  composerEditor.getInputField().addEventListener('paste', e => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;
+    e.preventDefault();
+    attach(files);
+  });
+  composerSource.addEventListener('input', () => {
+    if (composerSyncing) return;
+    if (composerSource.value !== composerEditor.getValue()) {
+      composerSyncing = true;
+      composerEditor.setValue(composerSource.value);
+      composerSyncing = false;
+    }
+  });
+  composerSource.addEventListener('change', () => composerEditor.refresh());
+  composerSource.addEventListener('invalid', () => composerEditor.focus());
+  Object.defineProperty(composerSource, 'readOnly', {
+    get() { return composerEditor.getOption('readOnly'); },
+    set(value) { composerEditor.setOption('readOnly', value); }
+  });
+  Object.defineProperty(composerSource, 'placeholder', {
+    get() { return composerEditor.getOption('placeholder'); },
+    set(value) { composerEditor.setOption('placeholder', value); }
+  });
+  Object.defineProperty(composerSource, 'value', {
+    get() { return composerEditor.getValue(); },
+    set(value) {
+      composerSyncing = true;
+      composerEditor.setValue(String(value ?? ''));
+      composerNativeValue.set.call(composerSource, composerEditor.getValue());
+      composerSyncing = false;
+      composerSource.dispatchEvent(new Event('input', {bubbles:true}));
+    }
+  });
+}
 const composer = composerSource;
 const composerDecorations = new WeakMap();
 
@@ -992,7 +994,7 @@ function updateComposerPreview() {
   }));
 }
 let composerSyncing = false;
-composerEditor.on('change', () => {
+composerEditor?.on('change', () => {
   if (composerSyncing) return;
   composerSyncing = true;
   composerNativeValue.set.call(composerSource, composerEditor.getValue());
@@ -1000,9 +1002,11 @@ composerEditor.on('change', () => {
   composerSyncing = false;
   composer.oninput?.();
 });
-for (const event of ['changes', 'cursorActivity', 'focus', 'blur'])
-  composerEditor.on(event, updateComposerPreview);
-updateComposerPreview();
+if (composerEditor) {
+  for (const event of ['changes', 'cursorActivity', 'focus', 'blur'])
+    composerEditor.on(event, updateComposerPreview);
+  updateComposerPreview();
+}
 
 $('gate').showModal();
 $('gate').oncancel = e => e.preventDefault();
@@ -1031,12 +1035,26 @@ $('compose').onsubmit = e => {
           options:settingsByChat.get(settingsKey(picker.value))});
   }
 };
-composerEditor.on('keydown', (editor, e) => {
+composerEditor?.on('keydown', (editor, e) => {
   if (commandKey(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
     e.preventDefault();
     $('compose').requestSubmit();
   }
+});
+composerSource.addEventListener('keydown', e => {
+  if (composerEditor || commandKey(e)) return;
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
+    e.preventDefault();
+    $('compose').requestSubmit();
+  }
+});
+composerSource.addEventListener('paste', e => {
+  if (composerEditor) return;
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  attach(files);
 });
 $('new').onclick = () => newChat();
 $('search').oninput = sidebar;
