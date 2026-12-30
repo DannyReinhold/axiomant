@@ -27,7 +27,8 @@ EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context',
 def model_options(cfg):
     return [dict(id=m.id, name=m.name, provider=m.provider, context=m.context,
                  costIn=m.cost_in, costOut=m.cost_out, inputs=m.inputs,
-                 mediaInputs=m.media_inputs, output=m.output, capabilities=m.capabilities, options=media_controls(m))
+                 mediaInputs=m.media_inputs, output=m.output, capabilities=m.capabilities,
+                 toolProfile=m.tool_profile, options=media_controls(m))
             for m in cfg.catalog if m.enabled]
 
 

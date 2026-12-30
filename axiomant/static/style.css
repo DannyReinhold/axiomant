@@ -5,7 +5,8 @@ button,input,textarea{font:inherit;color:inherit;border:0;background:transparent
 button{cursor:pointer;font-weight:550;font-size:.92rem}
 button:hover{background:#263539}
 button:disabled{opacity:.45;cursor:default}
-button.accent,b{color:#092e27;background:var(--mint);font-weight:700}
+button.accent,.brand b,#welcome b{color:#092e27;background:var(--mint);font-weight:700}
+b{color:var(--text);background:transparent}
 button.accent:hover{background:#aff9db}
 input,dialog,#composerBox,#review{border:1px solid var(--edge);background:var(--card)}
 :focus-visible{outline:2px solid var(--mint)}
@@ -29,10 +30,10 @@ h1{font-size:clamp(1.45rem,3vw,2rem);letter-spacing:-.04em;line-height:1.2;margi
 #messages,footer{width:min(800px,92%);margin:auto}
 #messages{padding:24px 0 8px;overflow-wrap:anywhere}
 article{margin:0 0 24px;white-space:pre-wrap;line-height:1.7}
-.author{color:var(--mint);margin:0 0 10px}
+.author{color:var(--dim);margin:0 0 10px}
 .user{background:#203533;width:fit-content;max-width:90%;margin-left:auto;border-radius:19px 19px 4px 19px;padding:12px 18px}
-pre,details{background:#0a1113;border-radius:12px;padding:14px;font: .86rem/1.6 ui-monospace,monospace;overflow:auto}
-details{margin-bottom:14px;padding:10px 14px;color:var(--dim);border:1px solid var(--edge)}
+pre,details{background:var(--code-bg,#0a1113);color:var(--text,#eff5f5);border-radius:12px;padding:14px;font: .86rem/1.6 ui-monospace,monospace;overflow:auto}
+details{margin-bottom:14px;padding:10px 14px;color:var(--text,#eff5f5);border:1px solid var(--edge)}
 summary{cursor:pointer}summary:before{content:'▸  ';color:var(--mint)}details[open] summary:before{content:'▾  '}
 details[open] summary,details pre,#command{white-space:pre-wrap;overflow-wrap:anywhere}
 details pre{margin:8px 0 0;padding:0;max-height:36dvh}
@@ -103,7 +104,9 @@ aside{overflow:auto;gap:10px}nav{min-height:88px}
 .queue-dot{width:10px;height:10px;border-radius:50%;background:#5a6a6e;flex:none}
 .queue-dot.on{background:var(--mint)}
 .markdown{white-space:normal}.markdown p{color:inherit;margin:.7em 0}.markdown pre{white-space:pre;max-width:100%}
-.markdown a{color:var(--mint)}.markdown code{font-size:.9em;background:#283538;padding:.15em .3em;border-radius:5px;white-space:pre-wrap}
+.markdown a{color:var(--mint)}.markdown code{font-size:.9em;background:var(--code-bg,#283538);color:var(--text,#eff5f5);padding:.15em .3em;border-radius:5px;white-space:pre-wrap}
+.markdown strong,.markdown b{color:var(--text,#eff5f5);background:transparent}
+.markdown em{color:inherit}
 .markdown blockquote{border-left:3px solid #47796e;color:#bdd4ce;padding-left:1em;margin:1em 0}
 .markdown table{display:block;overflow:auto;border-collapse:collapse}.markdown td,.markdown th{padding:6px 12px;border:1px solid #435356;text-align:left}
 .markdown ol,.markdown ul{padding-left:1.5em}.markdown hr{border:none;border-top:1px solid #405457}

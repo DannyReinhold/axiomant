@@ -26,7 +26,7 @@ def tool_panel(result: ToolResult | Panel, ok: bool) -> Panel:
         title, border = f"[>] {result.name} (declined)", "yellow"
     body = Text()
     if result.detail:
-        style = {"mcp": "magenta", "reminder": "cyan"}.get(result.kind, "yellow")
+        style = {"mcp": "cyan", "reminder": "cyan"}.get(result.kind, "yellow")
         body.append(result.detail + "\n\n", "bold " + style)
     body.append(result.output, "" if ok else "red")
     body.append(result.stderr, "red")

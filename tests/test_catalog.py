@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from axiomant import catalog  # noqa: E402
 from axiomant.catalog import ModelSpec, apply_spec, load_catalog, resolve_model  # noqa: E402
-from axiomant.config import LLMConfig, load_config  # noqa: E402
+from axiomant.config import AppConfig, LLMConfig, load_config  # noqa: E402
 
 
 @pytest.fixture
@@ -292,3 +292,26 @@ def test_openrouter_selection_and_retired_defaults(clean_home, monkeypatch):
         catalog.save_selected_id('openai/' + key)
         assert load_config().llm.api_key == 'router'
         assert load_config(SimpleNamespace(model=key)).llm.api_key == 'direct'
+
+
+# ------------------------------------------------------------- tool profiles
+
+
+def test_tool_profile_defaults_to_full_and_parses_compact():
+    assert ModelSpec(id="large").tool_profile == "full"
+    assert ModelSpec.from_dict({"id": "small", "tool_profile": " COMPACT "}).tool_profile == "compact"
+
+
+def test_active_tool_profile_requires_matching_selected_catalog_model():
+    from axiomant.catalog import active_tool_profile
+
+    cfg = AppConfig()
+    cfg.llm.model = "small"
+    cfg.selected = ModelSpec(id="small", tool_profile="compact")
+    assert active_tool_profile(cfg) == "compact"
+    cfg.selected = None
+    assert active_tool_profile(cfg) == "full"
+    cfg.selected = ModelSpec(id="small", tool_profile="full")
+    assert active_tool_profile(cfg) == "full"
+    cfg.selected = ModelSpec(id="other", tool_profile="compact")
+    assert active_tool_profile(cfg) == "full"

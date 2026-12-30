@@ -88,6 +88,15 @@ def estimate_tokens(
     return int(chars / cpt) + _PER_MESSAGE_OVERHEAD * n_msgs + IMAGE_TOKENS_ESTIMATE * images
 
 
+def estimate_tool_tokens(tools: list[dict] | None, chars_per_token: float = 4.0) -> int:
+    """Approximate the token cost of serialized function schemas."""
+    if not tools:
+        return 0
+    cpt = max(0.5, float(chars_per_token or 4.0))
+    chars = len(json.dumps(tools, ensure_ascii=False, separators=(",", ":")))
+    return int(chars / cpt) + 16 + 4 * len(tools)
+
+
 def resolve_context_tokens(cfg: AppConfig) -> int:
     """The context window in tokens: explicit setting, else the model catalog."""
     c = cfg.compaction
@@ -122,11 +131,22 @@ def usable_context_tokens(cfg: AppConfig) -> int:
     return max(1, resolve_context_tokens(cfg) - resolve_reserve_tokens(cfg))
 
 
+def fixed_overhead_exceeds_context(
+    cfg: AppConfig, extra_text: str = "", tools: list[dict] | None = None
+) -> bool:
+    """Whether system prompt and tool schemas alone leave no response room."""
+    tokens = estimate_tokens([], cfg.compaction.chars_per_token, extra_text)
+    tokens += estimate_tool_tokens(tools, cfg.compaction.chars_per_token)
+    return tokens + resolve_reserve_tokens(cfg) >= resolve_context_tokens(cfg)
+
+
 def should_compact(
     cfg: AppConfig,
     messages: list[dict],
     last_prompt_tokens: int | None = None,
     extra_text: str = "",
+    tools: list[dict] | None = None,
+    allow_short: bool = False,
 ) -> bool:
     """True when compaction should run before the next API request.
 
@@ -136,10 +156,14 @@ def should_compact(
     c = cfg.compaction
     if not c.enabled:
         return False
-    if len(messages) < max(2, c.min_messages):
-        return False
-    if not can_compact(messages, c.keep_recent):
+    compactable = can_compact(messages, c.keep_recent)
+    if not compactable:
         return False  # compact_history would refuse - do not announce it
+    # Compact profiles may compact a short but safely cut history when
+    # fixed overhead consumes most of the context. The default remains
+    # the original minimum-message behavior for full-profile models.
+    if len(messages) < max(2, c.min_messages) and not allow_short:
+        return False
     trigger = usable_context_tokens(cfg) * max(0.0, min(1.0, c.threshold))
     if trigger <= 0:
         return False
@@ -147,6 +171,7 @@ def should_compact(
         tokens = int(last_prompt_tokens)
     else:
         tokens = estimate_tokens(messages, c.chars_per_token, extra_text)
+        tokens += estimate_tool_tokens(tools, c.chars_per_token)
     return tokens >= trigger
 
 

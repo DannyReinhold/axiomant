@@ -84,3 +84,16 @@ def test_chat_overview_has_a_desktop_resizer_and_mobile_fallback():
     assert "event.key === 'ArrowLeft'" in script
     assert "workspaceStore.set('chatWidth'" in script
     assert 'CHAT_WIDTH_MIN = 180' in script and 'CHAT_WIDTH_MAX = 560' in script
+
+
+
+def test_retro_and_tool_text_use_readable_theme_tokens():
+    styles = read_source('style.css')
+    themes = read_source('themes.css')
+    assert 'button.accent,b{' not in styles
+    assert '.author{color:var(--dim)' in styles
+    assert '.markdown strong,.markdown b{color:var(--text' in styles
+    assert 'button.accent, .brand b, #welcome b' in themes
+    assert 'content: "AXIOMANT / WORKSTATION"' in themes
+    assert 'color: #7d2e2280' not in themes
+    assert '.markdown strong, .markdown b, details pre, #command, #voiceCommand' in themes

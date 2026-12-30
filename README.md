@@ -311,6 +311,12 @@ model id, endpoint, context window, tool/thinking support, tags and (for
 OpenRouter) typical prices. The `context` field feeds autocompaction:
 it decides when history gets summarized (see [Autocompaction](#autocompaction)).
 
+Set `tool_profile = "compact"` on a small-model catalog entry to send only a
+core set of built-in tools initially and omit MCP schemas. The compact profile
+also omits topic catalogs and memory previews from the system prompt. Additional
+built-in and MCP tools can be loaded on demand with the `load_tool` helper during the turn. The default
+`full` profile retains the complete tool set and is unchanged for large models.
+
 Browse and switch interactively:
 
 ```text
@@ -342,6 +348,7 @@ To customize, copy the catalog to `~/.axiomant/models.toml` (or point
 `AXIOMANT_MODELS` at a file). Your entries override/extend the bundled ones
 (same `id` wins). Fields per entry: `id`, `provider`, `name`, `base_url`,
 `api_key` / `api_key_env`, `context`, `max_output`, `supports_tools`,
+`tool_profile` (`full` by default, or `compact` for small-context models),
 `supports_thinking`, `temperature`, `max_tokens`, `extra_body`, `tags`,
 `cost_in`/`cost_out`, `notes`.
 

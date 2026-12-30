@@ -102,10 +102,12 @@ def test_system_prompt_contains_global_and_topic_but_not_memory(tmp_path):
     store.db.save_topic(Topic(name="development", description="Coding"))
     chat = store.create(title="test")
     store.db.set_chat_topic(chat.id, "development", source="model")
+    chat = store.get(chat.id)
     store.db.add_memory("secret.fact", "not automatically injected", "user")
     prompt = build_system_prompt(cfg, chat=chat, store=store)
     assert "Windows administration" in prompt
-    assert "development" in prompt
+    assert "Current chat topic:" in prompt and "development" in prompt
+    assert "Available topics for set_chat_topic" not in prompt
     assert "not automatically injected" not in prompt
 
 
@@ -202,3 +204,198 @@ def test_memory_read_tools_can_be_explicitly_cross_project_but_default_is_scoped
     assert ok and "alpha fact" in text and "beta fact" in text
     text, ok = execute_memory_tool("get_memory", {"key": "shared.key", "project": "beta"}, db, project="alpha")
     assert ok and "beta fact" in text
+
+
+# ------------------------------------------------------------- compact profile
+
+
+def _profile_config(tmp_path, profile):
+    from axiomant.catalog import ModelSpec
+
+    cfg = AppConfig(chat_dir=tmp_path / 'chats', reminders_dir=tmp_path / 'reminders')
+    cfg.llm.model = 'profile-model'
+    cfg.selected = ModelSpec(id='profile-model', tool_profile=profile)
+    cfg.catalog = [cfg.selected]
+    return cfg
+
+
+def test_compact_profile_filters_initial_tools_and_activates_hidden_tool(tmp_path):
+    from axiomant.agent import Agent
+
+    class MCP:
+        openai_tools = [{'type': 'function', 'function': {
+            'name': 'mcp_Github_large', 'description': 'x' * 500,
+            'parameters': {'type': 'object', 'properties': {}}}}]
+        tool_map = {'mcp_Github_large': ('Github', 'large')}
+
+    cfg = _profile_config(tmp_path, 'compact')
+    store = ChatStore(cfg.chat_dir)
+    agent = Agent(cfg, store, None, mcp=MCP())
+    initial = {tool['function']['name'] for tool in agent.tools()}
+    assert 'bash' in initial
+    assert 'list_memory' in initial
+    assert 'create_ticket' not in initial
+    assert 'story_list' not in initial
+    assert 'mcp_Github_large' not in initial
+    assert len(agent.all_tools()) > len(initial)
+
+    assert agent.activate_tool('mcp_Github_large')['function']['name'] == 'mcp_Github_large'
+    assert 'mcp_Github_large' in {tool['function']['name'] for tool in agent.request_tools()}
+    assert agent.activate_tool('not-a-tool') is None
+
+
+def test_full_profile_keeps_all_tools_and_activation_is_a_noop(tmp_path):
+    from axiomant.agent import Agent
+
+    cfg = _profile_config(tmp_path, 'full')
+    store = ChatStore(cfg.chat_dir)
+    agent = Agent(cfg, store, None)
+    assert len(agent.tools()) == len(agent.all_tools())
+    assert agent.activate_tool('create_ticket') is None
+
+
+def test_compact_system_prompt_omits_topic_and_memory_previews(tmp_path):
+    from axiomant.agent import build_system_prompt
+
+    cfg = _profile_config(tmp_path, 'compact')
+    store = ChatStore(cfg.chat_dir)
+    store.db.add_project('alpha', str(tmp_path))
+    store.db.add_memory('secret-preview', 'DO NOT SEND THIS PREVIEW', 'user', project='alpha')
+    store.db.save_topic(Topic(name='large-topic', description='TOPIC CATALOG SHOULD NOT BE SENT'))
+    chat = store.draft('profile-model')
+    chat.project = 'alpha'
+    full = build_system_prompt(cfg, chat=chat, store=store, compact=False)
+    compact = build_system_prompt(cfg, chat=chat, store=store, compact=True)
+    assert 'TOPIC CATALOG SHOULD NOT BE SENT' not in full
+    assert 'list_topics/get_topic' in full
+    assert 'DO NOT SEND THIS PREVIEW' in full
+    assert 'TOPIC CATALOG SHOULD NOT BE SENT' not in compact
+    assert 'DO NOT SEND THIS PREVIEW' not in compact
+    assert 'Active project: alpha' in compact
+
+
+def test_compact_agent_loads_requested_mcp_schema_on_next_round(tmp_path):
+    class MCP:
+        openai_tools = [{'type': 'function', 'function': {
+            'name': 'mcp_Github_large', 'description': 'large schema',
+            'parameters': {'type': 'object', 'properties': {}}}}]
+        tool_map = {'mcp_Github_large': ('Github', 'large')}
+
+        def validate_arguments(self, name, args):
+            return ''
+
+        def call(self, name, args):
+            return 'mcp result'
+
+    class Model:
+        def __init__(self):
+            self.calls = []
+
+        def stream_chat(self, messages, tools=None, **kwargs):
+            self.calls.append({tool['function']['name'] for tool in tools or []})
+            if len(self.calls) == 1:
+                assert 'mcp_Github_large' not in self.calls[0]
+                yield 'tool_calls', [{'id': 'call-1', 'function': {
+                    'name': 'mcp_Github_large', 'arguments': '{}'}}]
+                yield 'done', 'tool_calls'
+            else:
+                assert 'mcp_Github_large' in self.calls[1]
+                yield 'content', 'finished'
+                yield 'done', 'stop'
+
+    cfg = _profile_config(tmp_path, 'compact')
+    cfg.compaction.enabled = False
+    cfg.shell.confirm = False
+    store = ChatStore(cfg.chat_dir)
+    model = Model()
+    agent = Agent(cfg, store, model, mcp=MCP(), confirm_fn=lambda _: 'yes')
+    agent.chat = store.draft('profile-model')
+
+    class Renderer:
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+
+    agent.run('use the hidden tool', Renderer())
+    assert len(model.calls) == 2
+    assert agent.chat.messages[-1]['content'] == 'finished'
+
+
+
+def test_compact_load_tool_lists_and_returns_full_schema(tmp_path):
+    cfg = _profile_config(tmp_path, 'compact')
+    store = ChatStore(cfg.chat_dir)
+    agent = Agent(cfg, store, None)
+    agent._renderer = type('Renderer', (), {'tool_start': lambda *args: None})()
+    agent._loaded_tools = {tool['function']['name'] for tool in agent.tools()}
+    text, result, ok = agent._execute_tool('load_tool', '{}')
+    assert ok
+    assert 'create_ticket' in text
+    assert 'story_list' in text
+    assert 'load_tool' not in text
+
+    text, result, ok = agent._execute_tool('load_tool', '{"name":"create_ticket"}')
+    assert ok
+    assert json.loads(text)['function']['name'] == 'create_ticket'
+    assert 'create_ticket' in {tool['function']['name'] for tool in agent.request_tools()}
+
+
+
+def test_compact_profile_retries_uncompactable_short_chat_once(tmp_path):
+    class MCP:
+        openai_tools = [{'type': 'function', 'function': {
+            'name': 'mcp_large', 'description': 'z' * 5000,
+            'parameters': {'type': 'object', 'properties': {}}}}]
+        tool_map = {'mcp_large': ('Github', 'large')}
+
+    cfg = _profile_config(tmp_path, 'compact')
+    cfg.compaction.context_tokens = 2000
+    cfg.compaction.reserve_tokens = 100
+    cfg.compaction.min_messages = 20
+    store = ChatStore(cfg.chat_dir)
+    agent = Agent(cfg, store, None, mcp=MCP())
+    agent.chat = store.draft('profile-model')
+    agent.chat.messages = [{'role': 'user', 'content': 'hello'}]
+    agent.activate_tool('mcp_large')
+    renderer = Renderer()
+
+    assert agent._compact_if_needed(agent.chat, renderer, system_prompt='x' * 5000)
+    assert agent._compact_retry_prompt
+    assert not any(tool['function']['name'].startswith('mcp_')
+                   for tool in agent.request_tools())
+    assert any('retrying once' in notice for notice in renderer.notices)
+    assert not agent._compact_if_needed(agent.chat, renderer, system_prompt='x' * 5000)
+
+
+
+def test_topic_catalog_is_loaded_only_on_demand(tmp_path):
+    from axiomant.context_tools import (
+        build_chat_context_tool_schemas, execute_chat_context_tool,
+    )
+
+    store = ChatStore(tmp_path)
+    store.db.save_topic(Topic(name="development", description="Coding", instructions="Be concise"))
+    store.db.save_topic(Topic(name="operations", description="Server work"))
+    names = {tool["function"]["name"] for tool in build_chat_context_tool_schemas()}
+    assert {"list_topics", "get_topic"} <= names
+
+    text, ok = execute_chat_context_tool("list_topics", {}, store.db)
+    assert ok and "development" in text and "operations" in text and "Be concise" in text
+    text, ok = execute_chat_context_tool("get_topic", {"name": "development"}, store.db)
+    assert ok and "Coding" in text and "Be concise" in text and "operations" not in text
+    text, ok = execute_chat_context_tool("get_topic", {"name": "missing"}, store.db)
+    assert not ok and "unknown topic" in text
+
+
+
+def test_system_prompt_does_not_include_full_topic_catalog(tmp_path):
+    cfg = cfg_for(tmp_path)
+    store = ChatStore(cfg.chat_dir)
+    store.db.save_topic(Topic(name="development", description="Current topic"))
+    store.db.save_topic(Topic(name="operations", description="TOPIC CATALOG MUST NOT BE SENT"))
+    chat = store.create(title="test")
+    store.db.set_chat_topic(chat.id, "development", source="model")
+    chat = store.get(chat.id)
+    prompt = build_system_prompt(cfg, chat=chat, store=store)
+    assert "Current chat topic:" in prompt and "development" in prompt
+    assert "TOPIC CATALOG MUST NOT BE SENT" not in prompt
+    assert "Use list_topics/get_topic" in prompt
