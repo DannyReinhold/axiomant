@@ -921,8 +921,15 @@ axiomant delete 1a2b3c4d
 
 ```bash
 pip install -e '.[dev]'
-pytest            # unit tests; AXIOMANT_HOME is isolated per test (no LLM required)
+pytest            # offline unit + integration tests; no model or network required
 ruff check axiomant tests --select F
+
+# Optional real-provider smoke tests (never part of normal CI):
+AXIOMANT_TEST_BASE_URL=http://localhost:8081/v1 \
+AXIOMANT_TEST_MODEL=your-model \
+AXIOMANT_TEST_API_KEY=your-key \
+AXIOMANT_RUN_LIVE_TESTS=1 \
+pytest tests/test_live_llm.py -v
 ```
 
 Layout:
@@ -946,6 +953,17 @@ axiomant/
   context_tools.py    memory and automatic topic tool schemas/execution
   reminders.py        leased reminder claims, scheduler and tool interface
 ```
+
+### Offline test guarantee
+
+The default test suite is offline by design. `tests/conftest.py` blocks DNS,
+synchronous sockets and asyncio connections, including loopback. Only tests
+marked `@pytest.mark.allow_network` may start a local test server. Provider
+calls in integration tests use deterministic fake clients or
+`httpx.MockTransport`; no CI job needs a real model. Real-provider smoke tests
+are isolated in `tests/test_live_llm.py` and only run when explicitly invoked
+with `AXIOMANT_TEST_BASE_URL`, `AXIOMANT_TEST_MODEL` and
+`AXIOMANT_RUN_LIVE_TESTS=1`.
 
 ## Reliability notes
 
