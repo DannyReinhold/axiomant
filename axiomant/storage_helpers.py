@@ -18,10 +18,52 @@ def messages_for_api(messages: list[dict]) -> list[dict]:
                         "content": "ERROR: tool call was interrupted before a result was saved."})
         pending.clear()
 
+    def incomplete_call_message(msg: dict) -> dict | None:
+        """Return a safe correction message for a truncated tool call.
+
+        The raw call is retained in the saved chat for diagnostics, but must
+        never be replayed as a normal tool call: its JSON arguments may be
+        cut off in the middle.  The model receives the correction as a system
+        message instead of a tool result belonging to that invalid call.
+        """
+        if not msg.get("incomplete_tool_call") and msg.get("finish_reason") not in {
+            "length", "incomplete", "max_output_tokens",
+        }:
+            return None
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return None
+        names = ", ".join(
+            str((call.get("function") or {}).get("name") or "unknown")
+            for call in calls if isinstance(call, dict)
+        )
+        return {
+            "role": "system",
+            "content": (
+                "SYSTEM CORRECTION (not a user request): The previous assistant "
+                f"tool call ({names}) was incomplete. "
+                f"The response ended with finish_reason={msg.get('finish_reason') or 'length'}. "
+                "It was NOT executed and its partial JSON arguments are invalid. "
+                "Do not execute or replay it. Retry the intended tool call with "
+                "complete, valid JSON arguments, or answer without a tool call if "
+                "the request cannot be completed safely."
+            ),
+        }
+
     for msg in messages:
         if not isinstance(msg, dict):
             continue
         role = msg.get("role")
+        incomplete = incomplete_call_message(msg) if role == "assistant" else None
+        if incomplete is not None:
+            finish_batch()
+            # Keep the visible partial answer/diagnostic, but omit the invalid
+            # tool call itself.  The correction follows as a system message.
+            content = msg.get("content")
+            if content:
+                out.append({"role": "assistant", "content": content})
+            out.append(incomplete)
+            continue
         if role == "tool":
             call_id = str(msg.get("tool_call_id") or "")
             if call_id not in pending:

@@ -165,3 +165,40 @@ def test_topic_instructions_and_no_draft_persistence_on_list(tmp_path):
     assert app.chat is None
     app._topic_command("instructions development Be concise")
     assert app.store.db.get_topic("development").instructions == "Be concise"
+
+
+def test_chat_and_project_read_tools_do_not_modify_state(tmp_path):
+    from axiomant.context_tools import execute_chat_context_tool
+
+    store = ChatStore(tmp_path)
+    other = store.create(title="Other chat")
+    other.project = "alpha"
+    other.messages = [{"role": "user", "content": "needle in another chat"}]
+    store.save(other)
+    store.db.add_project("alpha", str(tmp_path))
+    store.db.add_memory("deploy.command", "other project fact", "user", project="alpha")
+
+    text, ok = execute_chat_context_tool("search_chats", {"query": "needle"}, store.db)
+    assert ok and other.id in text and "needle in another chat" in text
+    text, ok = execute_chat_context_tool("get_chat", {"chat_id": other.id}, store.db)
+    assert ok and "needle in another chat" in text
+    text, ok = execute_chat_context_tool("list_projects", {}, store.db)
+    assert ok and "alpha" in text
+    text, ok = execute_chat_context_tool("get_project", {"project": "alpha"}, store.db)
+    assert ok and "other project fact" in text
+    assert store.get(other.id).messages == other.messages
+
+
+def test_memory_read_tools_can_be_explicitly_cross_project_but_default_is_scoped(tmp_path):
+    db = Database(tmp_path)
+    db.add_project("alpha", str(tmp_path))
+    db.add_project("beta", str(tmp_path))
+    db.add_memory("shared.key", "alpha fact", "user", project="alpha")
+    db.add_memory("shared.key", "beta fact", "user", project="beta")
+
+    text, ok = execute_memory_tool("list_memory", {}, db, project="alpha")
+    assert ok and "alpha fact" in text and "beta fact" not in text
+    text, ok = execute_memory_tool("list_memory", {"project": "*"}, db, project="alpha")
+    assert ok and "alpha fact" in text and "beta fact" in text
+    text, ok = execute_memory_tool("get_memory", {"key": "shared.key", "project": "beta"}, db, project="alpha")
+    assert ok and "beta fact" in text

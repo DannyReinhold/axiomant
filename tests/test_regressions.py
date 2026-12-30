@@ -750,3 +750,58 @@ def test_api_error_preserves_provider_message_and_param():
     assert "sampling defaults, omit 'temperature'" in message
     assert "(param: temperature)" in message
     assert "invalid_request_error" not in message  # concise, but not truncated
+
+
+def test_incomplete_tool_call_is_not_executed_and_correction_is_sent(tmp_path):
+    class Client:
+        def __init__(self):
+            self.requests = []
+            self.executed = []
+
+        def stream_chat(self, messages, tools=None, **kwargs):
+            self.requests.append(messages)
+            if len(self.requests) == 1:
+                yield ("tool_calls", [{"id": "cut", "function": {
+                    "name": "powershell", "arguments": '{"command":"echo '}}])
+                yield ("done", "length")
+            else:
+                yield ("content", "recovered")
+                yield ("done", "stop")
+
+    cfg = config(tmp_path)
+    store = ChatStore(cfg.chat_dir)
+    client = Client()
+    agent = Agent(cfg, store, client)
+    agent.chat = store.draft("test")
+    agent._execute_tool = lambda name, raw: client.executed.append((name, raw)) or ("bad", None, True)
+    agent.run("go", Renderer())
+
+    assert client.executed == []
+    assert len(client.requests) == 2
+    correction = next(message for message in reversed(client.requests[1])
+                      if message["role"] == "system" and "NOT executed" in message["content"])
+    assert "complete, valid JSON" in correction["content"]
+    assert all("tool_calls" not in message for message in client.requests[1][-3:])
+    saved = store.get(agent.chat.id)
+    incomplete = next(message for message in saved.messages if message.get("incomplete_tool_call"))
+    assert incomplete["finish_reason"] == "length"
+    assert saved.messages[-1]["content"] == "recovered"
+
+
+def test_incomplete_finish_reason_is_not_hidden_by_normal_tool_call(tmp_path):
+    class Client:
+        def stream_chat(self, messages, tools=None, **kwargs):
+            yield ("tool_calls", [{"id": "cut", "function": {
+                "name": "powershell", "arguments": '{"command":"x"}'}}])
+            yield ("done", "incomplete")
+
+    cfg = config(tmp_path)
+    store = ChatStore(cfg.chat_dir)
+    agent = Agent(cfg, store, Client())
+    agent.chat = store.draft("test")
+    agent._execute_tool = lambda name, raw: pytest.fail("incomplete call must not execute")
+    cfg.llm.max_tool_rounds = 1
+    agent.run("go", Renderer())
+    messages = store.get(agent.chat.id).messages
+    assert any(message.get("incomplete_tool_call") for message in messages)
+    assert not any(message.get("role") == "tool" for message in messages)
