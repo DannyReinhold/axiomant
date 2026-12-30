@@ -1168,13 +1168,8 @@ def test_unexpected_api_error_is_controlled_and_chat_remains_available(workspace
 
 def test_project_suggestion_start_is_safe_while_workspace_lock_is_held(workspace, monkeypatch):
     """Polling calls start_project_suggestion with self.lock already held."""
-<<<<<<< HEAD
-    # This test covers lock handling, not a provider. Keep the background
-    # suggestion deterministic and offline on every CI runner.
-=======
     # This test covers lock handling, not the provider. Keep the background
     # suggestion deterministic and offline, including on slower CI runners.
->>>>>>> origin/main
     monkeypatch.setattr('axiomant.web.Workspace.project_suggestion', lambda self, chat_id: None)
     workspace.cfg.project_auto.enabled = True
     chat = workspace.store.create(title='lock regression')
