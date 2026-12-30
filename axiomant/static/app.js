@@ -622,7 +622,10 @@ function message(item) {
     return wrap;
   }
   const node = element('article', '');
-  node.append(element('div', item.model ? `AXIOMANT / ${item.model}` : 'AXIOMANT', 'author'));
+  const author = element('div', '', 'author');
+  author.append(element('strong', 'Axiomant', 'author-brand'));
+  if (item.model) author.append(document.createTextNode(` / ${item.model}`));
+  node.append(author);
   if (item.media) {
     const figure = element('figure', 'Loading generated media...', 'media');
     node.append(figure);

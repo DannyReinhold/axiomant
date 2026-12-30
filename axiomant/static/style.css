@@ -30,7 +30,7 @@ h1{font-size:clamp(1.45rem,3vw,2rem);letter-spacing:-.04em;line-height:1.2;margi
 #messages,footer{width:min(800px,92%);margin:auto}
 #messages{padding:24px 0 8px;overflow-wrap:anywhere}
 article{margin:0 0 24px;white-space:pre-wrap;line-height:1.7}
-.author{color:var(--dim);margin:0 0 10px}
+.author{color:var(--mint);margin:0 0 10px}
 .user{background:#203533;width:fit-content;max-width:90%;margin-left:auto;border-radius:19px 19px 4px 19px;padding:12px 18px}
 pre,details{background:var(--code-bg,#0a1113);color:var(--text,#eff5f5);border-radius:12px;padding:14px;font: .86rem/1.6 ui-monospace,monospace;overflow:auto}
 details{margin-bottom:14px;padding:10px 14px;color:var(--text,#eff5f5);border:1px solid var(--edge)}
@@ -118,7 +118,7 @@ button.cmd{display:grid;grid-template-columns:7rem 1fr;align-items:center;text-a
 #fields [hidden]{display:none!important}#fields h3{margin:15px 0 5px}#fields form label{min-width:0}
 @media(max-width:740px){.cmd small{font-size:.8rem}button.cmd{grid-template-columns:6rem 1fr}}
 
-.author{overflow-wrap:anywhere}
+.author{overflow-wrap:anywhere}.author-brand{font-family:system-ui,sans-serif;font-weight:700}
 
 .media{margin:12px 0;white-space:normal}
 .media img,.media video,.media audio{display:block;max-width:100%;max-height:60dvh;border-radius:14px;background:#080e10}
