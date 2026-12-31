@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 
 from rich.console import Console
 
@@ -232,7 +233,10 @@ def test_compact_profile_filters_initial_tools_and_activates_hidden_tool(tmp_pat
     store = ChatStore(cfg.chat_dir)
     agent = Agent(cfg, store, None, mcp=MCP())
     initial = {tool['function']['name'] for tool in agent.tools()}
-    assert 'bash' in initial
+    # shell tool name is platform-dependent (shell_tool.default_shell):
+    # powershell on Windows, bash elsewhere
+    expected_shell = 'powershell' if sys.platform == 'win32' else 'bash'
+    assert expected_shell in initial
     assert 'list_memory' in initial
     assert 'create_ticket' not in initial
     assert 'story_list' not in initial
