@@ -150,6 +150,27 @@ def test_catalog_with_bom_parses(clean_home):
 # ---------------------------------------------------------------- apply_spec
 
 
+def test_apply_spec_honours_max_output_budget():
+    """max_output must reach llm.max_tokens: requests otherwise carry no
+    output limit and compaction reserves only the 1024-token fallback."""
+    llm = LLMConfig()
+    spec = ModelSpec(id="local/test", max_output=4096)
+    apply_spec(llm, spec)
+    assert llm.max_tokens == 4096
+
+    # explicit max_tokens wins over max_output
+    llm2 = LLMConfig()
+    apply_spec(llm2, ModelSpec(id="local/test", max_tokens=2048, max_output=4096))
+    assert llm2.max_tokens == 2048
+
+    # neither set -> no limit, as before
+    llm3 = LLMConfig()
+    apply_spec(llm3, ModelSpec(id="local/test"))
+    assert llm3.max_tokens is None
+
+
+
+
 def test_apply_spec_mutates_llm_config():
     llm = LLMConfig(base_url="http://old/v1", model="old", api_key="keep")
     spec = ModelSpec(id="new-model", base_url="http://new/v1", provider="local")

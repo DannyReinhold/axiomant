@@ -366,8 +366,8 @@ def load_config(args: Any = None) -> AppConfig:
         _trace_key(_stage, _key)
         if selected.temperature is not None:
             llm.temperature = selected.temperature
-        if selected.max_tokens:
-            llm.max_tokens = selected.max_tokens
+        if selected.max_tokens or selected.max_output:
+            llm.max_tokens = selected.max_tokens or selected.max_output
         if selected.extra_body:
             llm.extra_body = dict(selected.extra_body)
 
@@ -393,7 +393,7 @@ def load_config(args: Any = None) -> AppConfig:
         _entry["used"] = _i == _key_winner
     if not llm.base_url.startswith(("http://", "https://")):
         raise ValueError(
-            f"invalid llm.base_url {llm.base_url!r} — must start with http:// or https:// "
+            f"invalid llm.base_url {llm.base_url!r} â must start with http:// or https:// "
             "(include /v1 for OpenAI-compatible servers)"
         )
 

@@ -294,7 +294,10 @@ def apply_spec(llm: Any, spec: ModelSpec) -> None:
             entry["used"] = False
         trace.append({"stage": stage, "info": describe_secret(_key), "used": bool(_key)})
     llm.temperature = spec.temperature
-    llm.max_tokens = spec.max_tokens or None
+    # Honour the catalog's documented output budget: without it requests go
+    # out with no max_tokens at all and compaction falls back to a 1024-token
+    # reserve, so prompts routinely overflow small local context windows.
+    llm.max_tokens = spec.max_tokens or (spec.max_output or None)
     llm.extra_body = dict(spec.extra_body)
     if not getattr(llm, "supports_vision_explicit", False):
         llm.supports_vision = bool(spec.supports_vision or any(
