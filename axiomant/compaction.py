@@ -63,7 +63,8 @@ SUMMARY_SYSTEM_PROMPT = (
 _CONTEXT_OVERFLOW_RE = re.compile(
     r"context length|context window|maximum context|context_length_exceeded|"
     r"prompt is too long|input is too long|too many tokens|context overflow|"
-    r"reduce the (?:prompt|length|context)"
+    r"reduce the (?:prompt|length|context)|"
+    r"exceeds the (?:available )?context(?: size)?"
 )
 
 

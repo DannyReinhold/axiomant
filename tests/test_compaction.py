@@ -118,6 +118,16 @@ def test_is_context_overflow():
     assert not compaction.is_context_overflow("invalid tool call")
 
 
+def test_is_context_overflow_llama_cpp_wording():
+    # llama-server rejects oversized prompts with this exact wording; without
+    # a match the agent surfaces the error instead of compacting and retrying.
+    msg = ("request (32935 tokens) exceeds the available context size "
+           "(32768 tokens), try increasing it")
+    assert compaction.is_context_overflow(msg)
+    assert compaction.is_context_overflow(
+        "request (40000 tokens) exceeds the context size (32768 tokens)")
+
+
 # ---------------------------------------------------------------- decision
 
 
