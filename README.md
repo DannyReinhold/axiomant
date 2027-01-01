@@ -1127,3 +1127,24 @@ concurrent writers. Blob IDs are checked afterward. On an uncertain result inspe
 the branch before retrying. Use native Git for merges, renames, deletions, symlinks,
 executable files, binary data or more than 50 files / 2 MiB. Sensitive path and
 credential checks are best effort; review the diff before publishing.
+
+### Story Engineering / Novel Workshop
+
+Story Engineering ist jetzt eine projektbezogene Romanwerkstatt für mehrere Romane. Der vorhandene Story-Datenbestand wird durch eine idempotente Migration in einen Standardroman und ein Kapitel „Bestandsszenen“ überführt.
+
+- Romane mit Metadaten, Status, Synopsis und Ziel-Wortzahl
+- Kapitel und Szenen in lesbarer Reihenfolge, inklusive Verschieben
+- Manuskripttext pro Szene, automatisch zusammengesetzter Roman und Wortzahl
+- Welt, Figuren, Orte und Beziehungen strikt innerhalb eines Romans
+- Revisionen, Versionierung, Wiederherstellen und Papierkorb
+- JSON-Backup mit Import; Manuskript als Markdown, DOCX, EPUB und PDF
+- KI-Entwürfe für Briefing, Worldbuilding, Outline, Szenen, Revision und Kontinuität
+
+KI erzeugt zunächst nur einen prüfbaren Entwurf. Das Übernehmen erfordert eine ausdrückliche Bestätigung. Revision- und Kontinuitätsvorschläge werden nicht automatisch in den Manuskripttext geschrieben.
+
+Die Weboberfläche öffnet sich über **Story Engineering** in einem Chat mit aktivem Projekt. Im Terminal stehen zusätzliche KI-Tools wie `novel_list`, `novel_create`, `chapter_create`, `manuscript_get` und `story_export` zur Verfügung. Die bisherigen Story-Tools bleiben für Altprojekte kompatibel.
+
+Exportformate:
+
+- **Markdown**, DOCX und EPUB unterstützen Unicode-Manuskripte.
+- **PDF** unterstützt derzeit lateinische/westeuropäische Zeichen; für andere Schriftsysteme Markdown, DOCX oder EPUB verwenden.

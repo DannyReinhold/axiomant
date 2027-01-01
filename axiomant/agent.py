@@ -1124,6 +1124,8 @@ class Agent:
             renderer.tool_start(f"app: {name}")
             project = self.chat.project if self.chat else ""
             service = AppService(self.db)
+            if project:
+                service.ensure_novel(project)
 
             def app_confirmed(kind: str, label: str) -> bool:
                 if kind == 'app_delete':
