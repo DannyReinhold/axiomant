@@ -314,8 +314,63 @@ it decides when history gets summarized (see [Autocompaction](#autocompaction)).
 Set `tool_profile = "compact"` on a small-model catalog entry to send only a
 core set of built-in tools initially and omit MCP schemas. The compact profile
 also omits topic catalogs and memory previews from the system prompt. Additional
-built-in and MCP tools can be loaded on demand with the `load_tool` helper during the turn. The default
-`full` profile retains the complete tool set and is unchanged for large models.
+built-in and MCP tools can be loaded on demand with the discovery helpers during
+the turn. New catalog entries default to `auto` (deferred discovery); an
+explicit `full` profile retains the complete tool set.
+
+### Deferred tool discovery
+
+Axiomant can keep full function schemas out of most model requests. In discovery
+mode the agent initially receives core built-in tools plus four discovery helpers:
+
+- `search_tools(query, server?, limit?, offset?)` returns bounded, compact metadata:
+  tool ID, server, title/description, parameter names/types and MCP annotations.
+- `load_tools(names)` exposes the selected full schemas in the next model request.
+  Its result is only a compact acknowledgement; the schema is not duplicated in
+  chat history.
+- `unload_tools(names)` removes optional schemas to make room for others.
+- `load_tool(name?)` remains a backward-compatible alias for loading one tool or
+  browsing compact metadata when called without a name.
+
+Search uses lexical ranking over names, titles, descriptions, servers and
+parameter metadata. Empty queries browse compact metadata. Results are paginated
+and never include the full JSON parameter schema. MCP `tools/list` pagination is
+followed during connection and health refreshes, with repeated-cursor protection.
+
+The general policy lives in `[tool_discovery]`:
+
+```toml
+[tool_discovery]
+mode = "auto"                    # auto | compact | full
+enabled = true
+max_loaded_tools = 12            # optional schemas per request
+max_schema_tokens = 4096         # estimated optional-schema token budget
+search_limit = 8
+max_search_results = 50
+# server_filter = "github, filesystem"  # optional MCP server allowlist
+```
+
+`auto` follows the selected model's `tool_profile`; `compact` always uses
+discovery; `full` is the explicit escape hatch for sending every schema. Core and
+discovery schemas are never evicted. Optional schemas are evicted oldest-first
+when the count or token budget is exceeded.
+
+An optional small-model router can rerank compact search candidates:
+
+```toml
+[tool_discovery]
+router_enabled = true
+router_model = "your-small-model"
+# router_base_url = ""             # empty = current LLM endpoint
+# router_api_key_env = "SMALL_MODEL_KEY"
+# router_timeout = 30
+# router_max_tokens = 256
+```
+
+The router receives only compact metadata and returns IDs from the supplied
+candidate set. It cannot execute tools or grant permissions. Invalid responses
+and endpoint failures fall back to lexical ranking. Any OpenAI-compatible local
+or hosted endpoint can be used, including CPU inference.
 
 Browse and switch interactively:
 
@@ -348,7 +403,7 @@ To customize, copy the catalog to `~/.axiomant/models.toml` (or point
 `AXIOMANT_MODELS` at a file). Your entries override/extend the bundled ones
 (same `id` wins). Fields per entry: `id`, `provider`, `name`, `base_url`,
 `api_key` / `api_key_env`, `context`, `max_output`, `supports_tools`,
-`tool_profile` (`full` by default, or `compact` for small-context models),
+`tool_profile` (`auto` by default, or `compact`/`full`),
 `supports_thinking`, `temperature`, `max_tokens`, `extra_body`, `tags`,
 `cost_in`/`cost_out`, `notes`.
 

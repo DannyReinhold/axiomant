@@ -18,7 +18,7 @@
 #      output             text (default), image, video, speech or music
 #      supports_vision    accepts image input in addition to text in Axiomant
 #      supports_tools     true/false - can the model call tools?
-#      tool_profile       full (default) or compact - smaller initial context
+#      tool_profile       auto (default), compact, or full - deferred tool discovery
 #      supports_thinking  true/false - does the model emit reasoning text?
 #      temperature        per-model sampling override (optional)
 #      max_tokens         per-model output cap (optional)

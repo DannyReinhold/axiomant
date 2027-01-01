@@ -101,6 +101,7 @@ class MCPManager:
         self._tool_map: dict[str, tuple[str, str]] = {}
         self._openai_tools: list[dict] = []
         self._schemas: dict[str, dict] = {}
+        self._tool_metadata: list[dict] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._thread_stop = threading.Event()
@@ -270,6 +271,23 @@ class MCPManager:
             return float(override)
         return max(0.0, float(getattr(cfg, name, default)))
 
+    async def _list_all_tools(self, client: Any) -> list[Any]:
+        """Fetch every tools/list page, following opaque MCP cursors safely."""
+        tools: list[Any] = []
+        cursor = None
+        seen: set[str] = set()
+        for _ in range(100):
+            page = await client.list_tools(cursor=cursor) if cursor is not None else await client.list_tools()
+            tools.extend(page.tools)
+            next_cursor = getattr(page, "next_cursor", None)
+            if next_cursor is None:
+                return tools
+            cursor = str(next_cursor)
+            if cursor in seen:
+                raise ValueError("MCP server repeated a tools/list pagination cursor")
+            seen.add(cursor)
+        raise ValueError("MCP tools/list exceeded 100 pages")
+
     async def _supervise(self, state: ServerState, generation: int) -> None:
         """Own this server until stopped, exhausted, or superseded."""
         cfg = state.config
@@ -292,12 +310,12 @@ class MCPManager:
                         nonlocal entered
                         await client.__aenter__()
                         entered = True
-                        return await client.list_tools()
+                        return await self._list_all_tools(client)
 
                     listed = await asyncio.wait_for(
                         enter_and_list(), self._connect_timeout
                     )
-                    tools = list(listed.tools)
+                    tools = list(listed)
                     if not self._is_current(state, generation):
                         return
                     now = self._clock()
@@ -456,7 +474,7 @@ class MCPManager:
             # Some MCP servers (including GitHub's hosted server) do not
             # implement JSON-RPC ping. Use tools/list as the health check;
             # it also keeps the advertised tool registry current.
-            probe = asyncio.create_task(client.list_tools())
+            probe = asyncio.create_task(self._list_all_tools(client))
             wake = asyncio.create_task(wake_event.wait())
             try:
                 done, _ = await asyncio.wait(
@@ -469,11 +487,11 @@ class MCPManager:
                     return
                 if not done:
                     raise asyncio.TimeoutError
-                listed = probe.result()
+                tools = probe.result()
                 with self._state_lock:
                     if self._invalidated(state, generation, client) or not self._is_current(state, generation):
                         return
-                    state.tools = list(listed.tools)
+                    state.tools = list(tools)
                     self._rebuild_tools_locked()
                     refreshed = self._clock()
             except asyncio.CancelledError:
@@ -578,6 +596,7 @@ class MCPManager:
         tool_map: dict[str, tuple[str, str]] = {}
         schemas: dict[str, dict] = {}
         openai_tools: list[dict] = []
+        metadata: list[dict] = []
         used: set[str] = set()
         for state in self._states.values():
             if not self._connected(state):
@@ -596,15 +615,34 @@ class MCPManager:
                 schema.setdefault("type", "object")
                 schema.setdefault("properties", {})
                 description = (tool.description or "").strip()[:1024]
-                openai_tools.append({"type": "function", "function": {
+                openai_schema = {"type": "function", "function": {
                     "name": name, "description": description, "parameters": schema,
-                }})
+                }}
+                annotations = getattr(tool, "annotations", None)
+                if annotations is not None and not isinstance(annotations, dict):
+                    if hasattr(annotations, "model_dump"):
+                        annotations = annotations.model_dump(exclude_none=True)
+                    elif hasattr(annotations, "__dict__"):
+                        annotations = vars(annotations)
+                    else:
+                        annotations = {}
+                openai_tools.append(openai_schema)
+                metadata.append({
+                    "name": name,
+                    "server": state.config.name,
+                    "description": description,
+                    "title": getattr(tool, "title", None) or "",
+                    "parameters": schema.get("properties") or {},
+                    "required": schema.get("required") or [],
+                    "annotations": dict(annotations or {}),
+                })
                 tool_map[name] = (state.config.name, tool.name)
                 schemas[name] = schema
         # Publish one consistent generation of all three registries.
         self._tool_map = tool_map
         self._schemas = schemas
         self._openai_tools = openai_tools
+        self._tool_metadata = metadata
 
     def _rebuild_tools(self) -> None:
         self.refresh_tools()
@@ -613,6 +651,12 @@ class MCPManager:
     def openai_tools(self) -> list[dict]:
         with self._state_lock:
             return list(self._openai_tools)
+
+    @property
+    def tool_metadata(self) -> list[dict]:
+        """Compact MCP metadata for discovery, including annotations and titles."""
+        with self._state_lock:
+            return [dict(item) for item in self._tool_metadata]
 
     @property
     def tool_map(self) -> dict[str, tuple[str, str]]:

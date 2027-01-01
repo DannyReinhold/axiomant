@@ -276,6 +276,7 @@ def test_render_messages_for_summary_includes_previous_summary():
 def test_agent_compact_if_needed(tmp_path):
     from axiomant.agent import Agent
     cfg = AppConfig()
+    cfg.tool_discovery.mode = "full"
     cfg.shell.confirm = False  # unit tests execute fake tools without prompts
     cfg.compaction.context_tokens = 2000
     cfg.compaction.reserve_tokens = 500
@@ -724,6 +725,7 @@ def test_short_uncompactable_chat_reports_fixed_overhead_not_false_compaction(tm
     from axiomant.agent import Agent
 
     cfg = AppConfig()
+    cfg.tool_discovery.mode = "full"
     cfg.compaction.context_tokens = 1000
     cfg.compaction.reserve_tokens = 100
     cfg.compaction.min_messages = 20

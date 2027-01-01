@@ -330,6 +330,9 @@ def test_mcp_live_registry_and_agent(workspace, monkeypatch):
             yield 'done', 'stop'
 
     workspace.store.db.set_web_tool_policy('shell', '', 'auto')
+    # This legacy integration test exercises direct MCP calls; use the explicit
+    # full profile. Deferred discovery has its own end-to-end test.
+    workspace.cfg.tool_discovery.mode = 'full'
     workspace.client = ToolModel()
     monkeypatch.setattr(MCPManager, '_make_client', lambda self, cfg: Client())
     monkeypatch.setenv('AXIOMANT_MCP_TEST', 'private-token')

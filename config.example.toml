@@ -92,6 +92,27 @@ min_messages = 8                 # never compact shorter chats
 # never, first (after the first message) or every N messages (N >= 2).
 mode = "first"
 
+[tool_discovery]
+# Deferred tool loading keeps full schemas out of most model requests.
+# auto follows the model profile; compact always uses discovery;
+# full is the explicit escape hatch for all schemas.
+mode = "auto"                    # auto | compact | full
+enabled = true
+max_loaded_tools = 12            # optional schemas per request
+max_schema_tokens = 4096         # estimated optional-schema token budget
+search_limit = 8                 # compact metadata results by default
+max_search_results = 50
+# server_filter = "github"       # optional MCP server allowlist, comma-separated
+
+# Optional small-model reranking. It receives compact metadata only and returns
+# tool IDs; it never executes tools or grants permissions.
+# router_enabled = false
+# router_model = ""
+# router_base_url = ""            # empty = current LLM endpoint
+# router_api_key_env = ""         # empty = current endpoint key resolution
+# router_timeout = 30
+# router_max_tokens = 256
+
 [reminders]
 enabled = true
 poll_interval = 20               # seconds between scheduler ticks
