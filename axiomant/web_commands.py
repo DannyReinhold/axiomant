@@ -85,7 +85,7 @@ def command(ws, body):
         raise HTTPException(409, 'Wait for the current turn to finish')
     if cmd == '/tools':
         cfg = ws.turn_config(chat) if chat else cfg
-        tools = Agent(cfg, store, ws.client, mcp=ws.mcp, reminder_store=ws.dispatcher.store).tools()
+        tools = Agent(cfg, store, ws.client, mcp=ws.mcp, reminder_store=ws.dispatcher.store).tools(include_hidden=True)
         return dict(text='\n'.join(t['function']['name'] for t in tools) or 'No tools')
     if cmd == '/chats':
         return dict(chats=[dict(id=r['id'], title=r['title'], project=r['project']) for r in

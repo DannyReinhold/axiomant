@@ -193,6 +193,25 @@ class MCPServerConfig:
 
 
 @dataclass
+class ToolDiscoveryConfig:
+    """Deferred tool loading and optional small-model retrieval routing."""
+
+    mode: str = "auto"          # auto, compact, full
+    enabled: bool = True
+    max_loaded_tools: int = 12
+    max_schema_tokens: int = 4096
+    search_limit: int = 8
+    max_search_results: int = 50
+    server_filter: str = ""
+    router_enabled: bool = False
+    router_model: str = ""
+    router_base_url: str = ""
+    router_api_key_env: str = ""
+    router_timeout: float = 30.0
+    router_max_tokens: int = 256
+
+
+@dataclass
 class AppConfig:
     llm: LLMConfig = field(default_factory=LLMConfig)
     shell: ShellConfig = field(default_factory=ShellConfig)
@@ -207,6 +226,7 @@ class AppConfig:
     queue: QueueConfig = field(default_factory=QueueConfig)
     titles: TitlesConfig = field(default_factory=TitlesConfig)
     project_auto: ProjectAutoConfig = field(default_factory=ProjectAutoConfig)
+    tool_discovery: ToolDiscoveryConfig = field(default_factory=ToolDiscoveryConfig)
     store_thinking: bool = True
     chat_dir: Path = field(default_factory=lambda: config_dir() / "chats")
     reminders_dir: Path = field(default_factory=lambda: config_dir() / "reminders")
@@ -507,6 +527,41 @@ def load_config(args: Any = None) -> AppConfig:
     opts = data.get("options") or {}
     store_thinking = bool(opts.get("store_thinking", True))
 
+    # --- deferred tool discovery ----------------------------------------------------
+    discovery_raw = data.get("tool_discovery") or {}
+    if not isinstance(discovery_raw, dict):
+        raise ValueError("tool_discovery must be a table")
+    mode = str(discovery_raw.get("mode", "auto")).strip().lower()
+    if mode not in {"auto", "compact", "full"}:
+        raise ValueError("tool_discovery.mode must be auto, compact or full")
+    tool_discovery = ToolDiscoveryConfig(
+        mode=mode,
+        enabled=bool(discovery_raw.get("enabled", True)),
+        max_loaded_tools=int(discovery_raw.get("max_loaded_tools", 12)),
+        max_schema_tokens=int(discovery_raw.get("max_schema_tokens", 4096)),
+        search_limit=int(discovery_raw.get("search_limit", 8)),
+        max_search_results=int(discovery_raw.get("max_search_results", 50)),
+        server_filter=str(discovery_raw.get("server_filter", "")).strip(),
+        router_enabled=bool(discovery_raw.get("router_enabled", False)),
+        router_model=str(discovery_raw.get("router_model", "")).strip(),
+        router_base_url=str(discovery_raw.get("router_base_url", "")).strip(),
+        router_api_key_env=str(discovery_raw.get("router_api_key_env", "")).strip(),
+        router_timeout=float(discovery_raw.get("router_timeout", 30.0)),
+        router_max_tokens=int(discovery_raw.get("router_max_tokens", 256)),
+    )
+    if tool_discovery.max_loaded_tools < 1:
+        raise ValueError("tool_discovery.max_loaded_tools must be >= 1")
+    if tool_discovery.max_schema_tokens < 1:
+        raise ValueError("tool_discovery.max_schema_tokens must be >= 1")
+    if not 1 <= tool_discovery.search_limit <= tool_discovery.max_search_results <= 50:
+        raise ValueError("tool_discovery search limits must be between 1 and 50")
+    if tool_discovery.router_timeout <= 0 or tool_discovery.router_max_tokens < 1:
+        raise ValueError("tool_discovery.router_timeout and router_max_tokens must be positive")
+    if tool_discovery.router_base_url and not tool_discovery.router_base_url.startswith(("http://", "https://")):
+        raise ValueError("tool_discovery.router_base_url must start with http:// or https://")
+    if tool_discovery.router_enabled and not tool_discovery.router_model:
+        raise ValueError("tool_discovery.router_model is required when router_enabled=true")
+
     # --- MCP ------------------------------------------------------------------------
     servers: list[MCPServerConfig] = []
     mcp_connect_timeout = 45.0
@@ -577,6 +632,7 @@ def load_config(args: Any = None) -> AppConfig:
 
     return AppConfig(
         project_auto=project_auto,
+        tool_discovery=tool_discovery,
         llm=llm,
         catalog=catalog,
         selected=selected,
@@ -672,6 +728,27 @@ min_messages = 8                 # never compact shorter chats than this
 # chars_per_token = 4.0          # history size estimate (characters per token)
 # max_summary_chars = 4800       # cap for the generated summary
 # summarize_model = ""           # model used for summarization (empty = current)
+
+[tool_discovery]
+# Deferred tool loading keeps full schemas out of most model requests.
+# auto follows the model's tool_profile; compact always uses discovery;
+# full is the explicit escape hatch for all schemas.
+mode = "auto"                    # auto | compact | full
+enabled = true
+max_loaded_tools = 12            # optional schemas per request; 0 is invalid
+max_schema_tokens = 4096         # estimated budget for optional schemas
+search_limit = 8                 # compact metadata results by default
+max_search_results = 50
+# server_filter = "github"       # optional MCP server allowlist, comma-separated
+
+# Optional small-model reranking. It receives compact metadata only and returns
+# tool IDs; it never executes tools or grants permissions.
+# router_enabled = false
+# router_model = ""
+# router_base_url = ""            # empty = current LLM endpoint
+# router_api_key_env = ""         # empty = current endpoint key resolution
+# router_timeout = 30
+# router_max_tokens = 256
 
 [reminders]
 # Self-scheduled reminders: the model can ask Axiomant to wake itself up at

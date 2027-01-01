@@ -135,6 +135,32 @@ SETTINGS: tuple[SettingSpec, ...] = (
                 "seconds after which a stuck 'running' ticket returns to 'ready' (0 disables recovery)"),
     SettingSpec("mcp.call_timeout", "mcp", "call_timeout", "mcp_call_timeout",
                 "float", "seconds to wait for an MCP tool call"),
+    SettingSpec("tool_discovery.mode", "tool_discovery", "mode", "mode", "str",
+                "deferred tools: auto, compact or full"),
+    SettingSpec("tool_discovery.enabled", "tool_discovery", "enabled", "enabled", "bool",
+                "enable on-demand tool discovery"),
+    SettingSpec("tool_discovery.max_loaded_tools", "tool_discovery", "max_loaded_tools",
+                "max_loaded_tools", "int", "maximum optional schemas per request"),
+    SettingSpec("tool_discovery.max_schema_tokens", "tool_discovery", "max_schema_tokens",
+                "max_schema_tokens", "int", "estimated total schema token budget"),
+    SettingSpec("tool_discovery.search_limit", "tool_discovery", "search_limit",
+                "search_limit", "int", "default compact search result count"),
+    SettingSpec("tool_discovery.max_search_results", "tool_discovery", "max_search_results",
+                "max_search_results", "int", "maximum compact search candidates"),
+    SettingSpec("tool_discovery.server_filter", "tool_discovery", "server_filter",
+                "server_filter", "str", "comma-separated MCP server allowlist"),
+    SettingSpec("tool_discovery.router_enabled", "tool_discovery", "router_enabled",
+                "router_enabled", "bool", "enable optional small-model tool reranking"),
+    SettingSpec("tool_discovery.router_model", "tool_discovery", "router_model",
+                "router_model", "str", "small model used for tool reranking"),
+    SettingSpec("tool_discovery.router_base_url", "tool_discovery", "router_base_url",
+                "router_base_url", "str", "router endpoint (empty = current LLM endpoint)"),
+    SettingSpec("tool_discovery.router_api_key_env", "tool_discovery", "router_api_key_env",
+                "router_api_key_env", "str", "environment variable for router credentials"),
+    SettingSpec("tool_discovery.router_timeout", "tool_discovery", "router_timeout",
+                "router_timeout", "float", "seconds for the optional router request"),
+    SettingSpec("tool_discovery.router_max_tokens", "tool_discovery", "router_max_tokens",
+                "router_max_tokens", "int", "maximum router output tokens"),
 )
 
 _BY_KEY = {s.key: s for s in SETTINGS}
@@ -245,6 +271,20 @@ def _validate(spec: SettingSpec, value: Any, cfg: AppConfig | None = None) -> No
         v = str(value).strip().lower()
         if v not in ("never", "suggest", "auto"):
             raise ValueError("project_auto.mode must be never, suggest or auto")
+    if spec.key == "tool_discovery.mode" and str(value).strip().lower() not in {"auto", "compact", "full"}:
+        raise ValueError("tool_discovery.mode must be auto, compact or full")
+    if spec.key == "tool_discovery.max_loaded_tools" and int(value) < 1:
+        raise ValueError("tool_discovery.max_loaded_tools must be >= 1")
+    if spec.key == "tool_discovery.max_schema_tokens" and int(value) < 1:
+        raise ValueError("tool_discovery.max_schema_tokens must be >= 1")
+    if spec.key in {"tool_discovery.search_limit", "tool_discovery.max_search_results"} and not 1 <= int(value) <= 50:
+        raise ValueError(f"{spec.key} must be between 1 and 50")
+    if spec.key in {"tool_discovery.router_timeout"} and float(value) <= 0:
+        raise ValueError(f"{spec.key} must be > 0")
+    if spec.key == "tool_discovery.router_max_tokens" and int(value) < 1:
+        raise ValueError("tool_discovery.router_max_tokens must be >= 1")
+    if spec.key == "tool_discovery.router_base_url" and str(value).strip() and not str(value).strip().startswith(("http://", "https://")):
+        raise ValueError("tool_discovery.router_base_url must start with http:// or https://")
 
 
 def _target(cfg: AppConfig, section: str) -> Any:
@@ -264,6 +304,8 @@ def _target(cfg: AppConfig, section: str) -> Any:
         return cfg.reminders
     if section == "titles":
         return cfg.titles
+    if section == "tool_discovery":
+        return cfg.tool_discovery
     return cfg  # options.* and mcp.* live directly on AppConfig
 
 

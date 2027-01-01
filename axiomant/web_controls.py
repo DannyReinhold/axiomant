@@ -17,7 +17,7 @@ from .web_mcp import inventory, manage_mcp
 from .web_apps import app_actions
 
 
-EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'titles', 'queue') or s.key in {
+EDITABLE = {s.key: s for s in SETTINGS if s.section in ('compaction', 'context', 'titles', 'queue', 'tool_discovery') or s.key in {
     'llm.temperature', 'llm.max_tokens', 'llm.max_tool_rounds', 'llm.request_timeout',
     'llm.supports_vision', 'llm.system_prompt', 'shell.timeout', 'shell.max_output_chars',
     'ui.show_thinking', 'ui.fold_thinking', 'ui.fold_tools', 'ui.markdown', 'reminders.poll_interval',

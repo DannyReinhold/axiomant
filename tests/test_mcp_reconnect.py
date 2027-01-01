@@ -48,14 +48,26 @@ class FakeClient:
     async def __aexit__(self, *args):
         self.exits += 1
 
-    async def list_tools(self):
+    async def list_tools(self, *, cursor=None):
         self.list_calls += 1
         if self.fail_health:
             raise ConnectionError("health failed")
-        return SimpleNamespace(tools=[SimpleNamespace(
-            name=self.tool_name, description=self.name,
-            input_schema={"type": "object", "properties": {}},
-        )])
+        if cursor is None:
+            return SimpleNamespace(
+                tools=[SimpleNamespace(
+                    name=self.tool_name, description=self.name,
+                    input_schema={"type": "object", "properties": {}},
+                )],
+                next_cursor="page-2",
+            )
+        assert cursor == "page-2"
+        return SimpleNamespace(
+            tools=[SimpleNamespace(
+                name=self.tool_name + "_second", description=self.name,
+                input_schema={"type": "object", "properties": {}},
+            )],
+            next_cursor=None,
+        )
 
     async def call_tool(self, name, arguments, **kwargs):
         self.calls += 1
@@ -251,7 +263,7 @@ def test_zero_health_interval_disables_health_checks_but_not_invalidation(monkey
         manager.start(connect_timeout=0.2)
         first = manager.created[0]
         time.sleep(0.05)
-        assert first.list_calls == 1
+        assert first.list_calls == 2
         assert first.health_checks == 0
         manager._invalidate_call(manager._states["server"], 1, first, "call lost")
         assert wait_for(lambda: len(manager.created) >= 2)
@@ -545,3 +557,57 @@ def test_health_check_does_not_require_json_rpc_ping(monkeypatch):
         assert 'mcp_server_tool' in manager.tool_map
     finally:
         manager.stop()
+
+
+
+def test_paginated_tool_listing_rejects_repeated_cursor():
+    manager = MCPManager([])
+
+    class Client:
+        async def list_tools(self, *, cursor=None):
+            return SimpleNamespace(tools=[], next_cursor="same")
+
+    with pytest.raises(ValueError, match="repeated"):
+        asyncio.run(manager._list_all_tools(Client()))
+
+
+
+def test_paginated_listing_collects_all_pages():
+    manager = MCPManager([])
+
+    class Client:
+        def __init__(self):
+            self.cursors = []
+
+        async def list_tools(self, *, cursor=None):
+            self.cursors.append(cursor)
+            if cursor is None:
+                return SimpleNamespace(tools=[1], next_cursor="next")
+            assert cursor == "next"
+            return SimpleNamespace(tools=[2], next_cursor=None)
+
+    client = Client()
+    assert asyncio.run(manager._list_all_tools(client)) == [1, 2]
+    assert client.cursors == [None, "next"]
+
+
+def test_mcp_metadata_includes_title_annotations_and_output_schema():
+    manager = MCPManager([])
+    state = ServerState(
+        config=config(), status="connected", client=object(),
+        tools=[SimpleNamespace(
+            name="tool", title="A useful tool", description="description",
+            input_schema={"type": "object", "properties": {"x": {"type": "string"}}},
+            output_schema={"type": "object"},
+            annotations=SimpleNamespace(readOnlyHint=True, destructiveHint=False),
+        )],
+    )
+    manager._states["server"] = state
+    manager.refresh_tools()
+    metadata = manager.tool_metadata[0]
+    assert metadata["title"] == "A useful tool"
+    assert metadata["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
+    assert "annotations" not in manager.openai_tools[0]
+    assert "output_schema" not in manager.openai_tools[0]
+    manager._states.clear()
+    manager.refresh_tools()

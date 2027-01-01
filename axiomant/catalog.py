@@ -47,7 +47,9 @@ class ModelSpec:
     context: int = 0
     max_output: int = 0
     supports_tools: bool = True
-    tool_profile: str = "full"
+    # New catalog entries default to deferred discovery. An explicit full
+    # profile remains the opt-out for existing integrations.
+    tool_profile: str = "auto"
     supports_thinking: bool = False
     supports_vision: bool = False
     temperature: float | None = None
@@ -104,7 +106,7 @@ class ModelSpec:
             context=int(data.get("context") or 0),
             max_output=int(data.get("max_output") or 0),
             supports_tools=bool(data.get("supports_tools", data.get("output", "text") == "text")),
-            tool_profile=str(data.get("tool_profile", "full")).strip().lower(),
+            tool_profile=str(data.get("tool_profile", "auto")).strip().lower(),
             supports_thinking=bool(data.get("supports_thinking", False)),
             supports_vision=bool(data.get("supports_vision", any(
                 str(tag).lower() == "vision" for tag in (data.get("tags") or [])
@@ -306,12 +308,22 @@ def apply_spec(llm: Any, spec: ModelSpec) -> None:
 
 
 def active_tool_profile(cfg: Any) -> str:
-    """Resolve the selected catalog model profile; unknown models stay full."""
+    """Resolve the selected model's legacy tool profile.
+
+    ``compact`` remains a small-model alias for deferred discovery and reduced
+    context previews. ``full`` explicitly requests the complete registry.
+    Unknown or mismatched models use ``auto`` so custom endpoints also get
+    deferred discovery unless the global policy explicitly says otherwise.
+    """
     spec = getattr(cfg, "selected", None)
     model = (getattr(getattr(cfg, "llm", None), "model", "") or "").strip().lower()
     if spec is not None and spec.id.strip().lower() == model:
-        return spec.tool_profile if spec.tool_profile in {"full", "compact"} else "full"
-    return "full"
+        profile = spec.tool_profile.strip().lower() or "full"
+        if profile in {"auto", "compact", "full"}:
+            return profile
+    settings = getattr(cfg, "tool_discovery", None)
+    mode = getattr(settings, "mode", "auto") if settings is not None else "auto"
+    return mode if mode in {"auto", "compact", "full"} else "auto"
 
 
 def missing_key_warning(spec: ModelSpec) -> str:

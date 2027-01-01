@@ -100,7 +100,7 @@ def test_routes_and_persistence(cfg, monkeypatch, model, endpoint, expected):
     agent = Agent(cfg, store, None)
     agent.chat = store.draft()
     agent.chat.messages.append({'role':'user','content':'private'})
-    assert agent.tools() == []
+    assert agent.tools(include_hidden=True) == []
     agent.run('demo', Mock())
     saved = store.get(agent.chat.id)
     name = saved.messages[-1]['media']

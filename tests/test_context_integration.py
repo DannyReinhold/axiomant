@@ -37,6 +37,7 @@ class ToolClient:
 
 def cfg_for(tmp_path):
     cfg = AppConfig()
+    cfg.tool_discovery.mode = "full"
     cfg.chat_dir = tmp_path / "chats"
     cfg.reminders_dir = tmp_path / "reminders"
     cfg.shell.enabled = False
@@ -321,21 +322,26 @@ def test_compact_agent_loads_requested_mcp_schema_on_next_round(tmp_path):
 
 
 
-def test_compact_load_tool_lists_and_returns_full_schema(tmp_path):
+def test_compact_load_tool_browses_metadata_and_returns_compact_ack(tmp_path):
     cfg = _profile_config(tmp_path, 'compact')
     store = ChatStore(cfg.chat_dir)
     agent = Agent(cfg, store, None)
     agent._renderer = type('Renderer', (), {'tool_start': lambda *args: None})()
-    agent._loaded_tools = {tool['function']['name'] for tool in agent.tools()}
+    agent._loaded_tools = set()
     text, result, ok = agent._execute_tool('load_tool', '{}')
     assert ok
-    assert 'create_ticket' in text
-    assert 'story_list' in text
-    assert 'load_tool' not in text
+    payload = json.loads(text)
+    assert any(item['id'] == 'create_ticket' for item in payload['results'])
+    assert any(item['id'] == 'story_list' for item in payload['results'])
+    assert 'load_tool' not in {item['id'] for item in payload['results']}
+    assert all('parameters' not in item or isinstance(item['parameters'], list)
+               for item in payload['results'])
 
     text, result, ok = agent._execute_tool('load_tool', '{"name":"create_ticket"}')
     assert ok
-    assert json.loads(text)['function']['name'] == 'create_ticket'
+    payload = json.loads(text)
+    assert payload['loaded'] == ['create_ticket']
+    assert 'function' not in payload
     assert 'create_ticket' in {tool['function']['name'] for tool in agent.request_tools()}
 
 

@@ -686,7 +686,7 @@ def test_agent_tools_include_reminders_when_enabled(tmp_path):
     cfg = _agent_cfg(tmp_path)
     rstore = ReminderStore(cfg.reminders_dir)
     agent = Agent(cfg, None, None, reminder_store=rstore)
-    names = [t["function"]["name"] for t in agent.tools()]
+    names = [t["function"]["name"] for t in agent.tools(include_hidden=True)]
     for n in REMINDER_TOOL_NAMES:
         assert n in names
 
@@ -698,7 +698,7 @@ def test_agent_tools_exclude_reminders_when_disabled(tmp_path):
     cfg.reminders.enabled = False
     rstore = ReminderStore(cfg.reminders_dir)
     agent = Agent(cfg, None, None, reminder_store=rstore)
-    names = [t["function"]["name"] for t in agent.tools()]
+    names = [t["function"]["name"] for t in agent.tools(include_hidden=True)]
     for n in REMINDER_TOOL_NAMES:
         assert n not in names
 
@@ -708,7 +708,7 @@ def test_agent_tools_exclude_reminders_without_store(tmp_path):
 
     cfg = _agent_cfg(tmp_path)
     agent = Agent(cfg, None, None)          # reminder_store defaults to None
-    names = [t["function"]["name"] for t in agent.tools()]
+    names = [t["function"]["name"] for t in agent.tools(include_hidden=True)]
     for n in REMINDER_TOOL_NAMES:
         assert n not in names
 

@@ -1183,7 +1183,7 @@ def test_ticket_tools_do_not_depend_on_memory_setting(tmp_path):
     cfg = AppConfig(chat_dir=tmp_path, memory_enabled=False)
     db = Database(tmp_path)
     agent = Agent(cfg, type('Store', (), {'db': db})(), None)
-    names = {tool['function']['name'] for tool in agent.tools()}
+    names = {tool['function']['name'] for tool in agent.tools(include_hidden=True)}
     assert {'create_ticket', 'queue_next', 'finish_ticket'} <= names
 
 

@@ -318,8 +318,8 @@ def test_openrouter_selection_and_retired_defaults(clean_home, monkeypatch):
 # ------------------------------------------------------------- tool profiles
 
 
-def test_tool_profile_defaults_to_full_and_parses_compact():
-    assert ModelSpec(id="large").tool_profile == "full"
+def test_tool_profile_defaults_to_auto_and_parses_compact():
+    assert ModelSpec(id="large").tool_profile == "auto"
     assert ModelSpec.from_dict({"id": "small", "tool_profile": " COMPACT "}).tool_profile == "compact"
 
 
@@ -331,8 +331,10 @@ def test_active_tool_profile_requires_matching_selected_catalog_model():
     cfg.selected = ModelSpec(id="small", tool_profile="compact")
     assert active_tool_profile(cfg) == "compact"
     cfg.selected = None
-    assert active_tool_profile(cfg) == "full"
+    assert active_tool_profile(cfg) == "auto"
     cfg.selected = ModelSpec(id="small", tool_profile="full")
     assert active_tool_profile(cfg) == "full"
     cfg.selected = ModelSpec(id="other", tool_profile="compact")
-    assert active_tool_profile(cfg) == "full"
+    assert active_tool_profile(cfg) == "auto"
+    cfg.selected = ModelSpec(id="small", tool_profile="auto")
+    assert active_tool_profile(cfg) == "auto"
