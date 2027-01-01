@@ -1233,7 +1233,7 @@ class Agent:
                     return self._argument_error(name, ValueError("offset must be between 0 and 5000"))
                 candidates = tool_discovery.search_catalog(
                     entries, query, limit=1000
-                ) if query else entries
+                )
                 warning = ""
                 if query and len(candidates) > 1:
                     candidates, warning = tool_discovery.rank_with_router(self.cfg, query, candidates)

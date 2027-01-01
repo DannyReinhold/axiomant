@@ -77,6 +77,35 @@ def test_search_returns_compact_ranked_metadata_and_server_filter(tmp_path):
     assert all(key in payload["results"][0] for key in ("id", "description", "annotations"))
 
 
+def test_browse_and_router_fallback_never_expose_internal_schema_fields(tmp_path, monkeypatch):
+    cfg, store, agent = make_agent(tmp_path)
+    text, _, ok = agent._execute_tool("search_tools", "{}")
+    assert ok
+    assert all(not any(key.startswith("_") for key in item)
+               for item in json.loads(text)["results"])
+
+    cfg.tool_discovery.router_enabled = True
+    cfg.tool_discovery.router_model = "tiny-router"
+
+    class BrokenClient:
+        def __init__(self, cfg):
+            pass
+
+        def stream_chat(self, messages, tools=None):
+            raise RuntimeError("router unavailable")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(tool_discovery, "LLMClient", BrokenClient)
+    text, _, ok = agent._execute_tool("search_tools", '{"query":"create pull request"}')
+    assert ok
+    payload = json.loads(text)
+    assert payload["warning"]
+    assert all(not any(key.startswith("_") for key in item)
+               for item in payload["results"])
+
+
 def test_load_tools_ack_does_not_repeat_full_schema_and_unload_works(tmp_path):
     cfg, store, agent = make_agent(tmp_path)
     text, _, ok = agent._execute_tool(
@@ -178,7 +207,8 @@ def test_router_failure_falls_back_to_lexical_order(monkeypatch, tmp_path):
 
     monkeypatch.setattr(tool_discovery, "LLMClient", BrokenClient)
     ranked, warning = tool_discovery.rank_with_router(cfg, "pull request", candidates)
-    assert ranked == candidates
+    assert [item["id"] for item in ranked] == [item["id"] for item in candidates]
+    assert all(not any(key.startswith("_") for key in item) for item in ranked)
     assert "lexical ranking" in warning
 
 

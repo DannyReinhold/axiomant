@@ -401,7 +401,7 @@ def rank_with_router(
     except Exception:
         # A router is an optimization, never a dependency for discovery. Do not
         # expose endpoint details or credentials in the model-facing result.
-        return candidates, "optional tool router unavailable; using lexical ranking"
+        return [public_catalog_entry(entry) for entry in candidates], "optional tool router unavailable; using lexical ranking"
     finally:
         if client is not None:
             client.close()
