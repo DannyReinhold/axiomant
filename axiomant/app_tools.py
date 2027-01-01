@@ -40,7 +40,7 @@ def build_app_tool_schemas() -> list[dict]:
     return [
         _schema("list_apps", "List built-in embedded applications and their entity types.", {}),
         _schema("novel_list", "List all novels in the active project, including title and status.", {}),
-        _schema("novel_get", "Get one novel and its chapters.", {"novel_id": novel_id}, []),
+        _schema("novel_get", "Get one novel and its chapters.", {"novel_id": novel_id}, ["novel_id"]),
         _schema("novel_create", "Create a new independent novel in the active project.", {
             "data": _obj({"title": {"type": "string"}, "author": {"type": "string"}, "genre": {"type": "string"},
                           "synopsis": {"type": "string"}, "theme": {"type": "string"}, "tone": {"type": "string"},
@@ -49,70 +49,72 @@ def build_app_tool_schemas() -> list[dict]:
         }, ["data"]),
         _schema("novel_update", "Update novel metadata with optimistic revision checking.", {
             "novel_id": novel_id, "data": _obj(), "expected_revision": {"type": "integer"},
-        }, ["data"]),
+        }, ["novel_id", "data"]),
         _schema("novel_delete", "Move a novel and its contents to the recoverable trash. Ask for confirmation first.", {
             "novel_id": novel_id,
-        }, []),
-        _schema("chapter_list", "List chapters in a novel in reading order.", {"novel_id": novel_id}, []),
+        }, ["novel_id"]),
+        _schema("chapter_list", "List chapters in a novel in reading order.", {"novel_id": novel_id}, ["novel_id"]),
         _schema("chapter_create", "Create a chapter in a novel.", {
             "novel_id": novel_id, "data": _obj({"title": {"type": "string"}, "order": {"type": "number"},
                                                 "act": {"type": "string"}, "summary": {"type": "string"},
                                                 "status": {"type": "string"}}),
-        }, ["data"]),
+        }, ["novel_id", "data"]),
         _schema("chapter_update", "Update a chapter and optionally its reading order.", {
-            "chapter_id": {"type": "string"}, "data": _obj(), "expected_revision": {"type": "integer"},
-        }, ["chapter_id", "data"]),
+            "novel_id": novel_id, "chapter_id": {"type": "string"}, "data": _obj(), "expected_revision": {"type": "integer"},
+        }, ["novel_id", "chapter_id", "data"]),
         _schema("manuscript_get", "Assemble the complete ordered manuscript for one novel. Does not send text to a model.", {
             "novel_id": novel_id,
-        }, []),
-        _schema("story_export", "Export one novel as a complete restorable JSON backup.", {"novel_id": novel_id}, []),
+        }, ["novel_id"]),
+        _schema("story_export", "Export one novel as a complete restorable JSON backup.", {"novel_id": novel_id}, ["novel_id"]),
         _schema("story_list", "List, filter or search story entities in one novel.", {
             "novel_id": novel_id, "entity_type": {"type": "string", "enum": ["world", "character", "location", "scene"]},
             "query": {"type": "string"},
         }),
         _schema("story_get", "Get one story entity and its relationships in the same novel.", {
             "id": {"type": "string"}, "novel_id": novel_id, "include_links": {"type": "boolean"},
-        }, ["id"]),
+        }, ["id", "novel_id"]),
         _schema("story_create", "Create a world, character, location or scene in a specific novel.", {
             "novel_id": novel_id, "chapter_id": {"type": "string", "description": "Required for scenes; must belong to the novel."},
             "entity_type": {"type": "string", "enum": ["world", "character", "location", "scene"]},
             "data": data, "relations": {"type": "array", "items": _obj({
                 "type": {"type": "string"}, "target_id": {"type": "string"}, "data": relation_data,
             })},
-        }, ["entity_type", "data"]),
+        }, ["novel_id", "entity_type", "data"]),
         _schema("story_update", "Update entity fields, including scene manuscript text or chapter assignment.", {
             "id": {"type": "string"}, "novel_id": novel_id, "data": data, "expected_revision": {"type": "integer"},
-        }, ["id", "data"]),
+        }, ["id", "novel_id", "data"]),
         _schema("story_delete", "Move a story entity to the recoverable trash. Ask for confirmation first.", {
             "id": {"type": "string"}, "novel_id": novel_id,
-        }, ["id"]),
+        }, ["id", "novel_id"]),
         _schema("story_link", "Create a typed relationship between two entities in the same novel.", {
             "novel_id": novel_id, "type": {"type": "string"}, "source_id": {"type": "string"},
             "target_id": {"type": "string"}, "data": relation_data,
-        }, ["type", "source_id", "target_id"]),
-        _schema("story_unlink", "Delete one story relationship. Ask for confirmation first.", {"id": {"type": "string"}}, ["id"]),
+        }, ["novel_id", "type", "source_id", "target_id"]),
+        _schema("story_unlink", "Delete one story relationship. Ask for confirmation first.", {
+            "id": {"type": "string"}, "novel_id": novel_id,
+        }, ["id", "novel_id"]),
         _schema("story_list_links", "List relationships in a novel, optionally for one entity.", {
             "novel_id": novel_id, "entity_id": {"type": "string"},
-        }, []),
+        }, ["novel_id"]),
         _schema("story_create_character", "Create a character in a specific novel and optionally link its world and relationships.", {
             "novel_id": novel_id, "data": data, "world_id": {"type": "string"},
             "relationships": {"type": "array", "items": _obj({
                 "target_id": {"type": "string"}, "kind": {"type": "string"}, "description": {"type": "string"},
             })},
-        }, ["data"]),
+        }, ["novel_id", "data"]),
         _schema("story_create_scene", "Create a scene with manuscript text in a specific chapter and novel.", {
             "novel_id": novel_id, "chapter_id": {"type": "string"}, "data": data,
             "world_id": {"type": "string"}, "location_id": {"type": "string"},
             "character_ids": {"type": "array", "items": {"type": "string"}},
             "precedes_id": {"type": "string"},
-        }, ["data"]),
-        _schema("story_check_consistency", "Check structural story hints for one novel. Read-only.", {"novel_id": novel_id}, []),
+        }, ["novel_id", "chapter_id", "data"]),
+        _schema("story_check_consistency", "Check structural story hints for one novel. Read-only.", {"novel_id": novel_id}, ["novel_id"]),
         _schema("story_versions", "List recent recoverable versions of a novel's entities, chapters and metadata.", {
             "novel_id": novel_id, "owner_id": {"type": "string"},
-        }, []),
+        }, ["novel_id"]),
         _schema("story_restore_version", "Restore a previous version. Ask for confirmation first; current state is saved first.", {
-            "version_id": {"type": "string"},
-        }, ["version_id"]),
+            "novel_id": novel_id, "version_id": {"type": "string"},
+        }, ["novel_id", "version_id"]),
     ]
 
 
@@ -219,9 +221,10 @@ def execute_app_tool(name: str, raw_args: str, service: AppService, project: str
             chapter = service.create_chapter(project, novel["id"], _data(args))
             return "Created chapter " + _format(chapter), True, {"app": STORY.id, "chapter": chapter}
         if name == "chapter_update":
-            chapter = service.get_chapter(project, _string(args, "chapter_id"))
+            novel = _novel(service, project, args)
+            chapter = service.get_chapter(project, _string(args, "chapter_id"), novel["id"])
             if chapter is None:
-                raise AppError("Chapter not found.")
+                raise AppError("Chapter not found in this novel.")
             updated = service.update_chapter(project, chapter["id"], _data(args), expected_revision=args.get("expected_revision"))
             return "Updated chapter " + _format(updated), True, {"app": STORY.id, "chapter": updated}
         if name == "manuscript_get":
@@ -269,8 +272,12 @@ def execute_app_tool(name: str, raw_args: str, service: AppService, project: str
             return "Created " + _format(relation), True, {"app": STORY.id, "relation": relation}
         if name == "story_unlink":
             relation_id = _string(args, "id")
-            if not any(r["id"] == relation_id for r in service.list_relations(project)):
-                raise AppError("Story relationship not found in this project.")
+            novel_id = args.get("novel_id", "")
+            if not isinstance(novel_id, str):
+                raise AppError("novel_id must be text.")
+            relations = service.list_relations(project, novel_id=novel_id) if novel_id else service.list_relations(project)
+            if not any(r["id"] == relation_id for r in relations):
+                raise AppError("Story relationship not found in this project or novel.")
             if confirmed is None or not confirmed("app_delete", f"Permanently delete story relationship {relation_id}?"):
                 return "User declined this tool call. Do not retry without asking the user.", False, None
             service.delete_relation(project, relation_id)
@@ -318,7 +325,11 @@ def execute_app_tool(name: str, raw_args: str, service: AppService, project: str
             versions = service.list_versions(project, novel["id"], owner_id=owner_id)
             return _format({"count": len(versions), "versions": versions}), True, None
         if name == "story_restore_version":
+            novel = _novel(service, project, args)
             version_id = _string(args, "version_id")
+            rows = service.db.read("SELECT novel_id FROM app_versions WHERE id=? AND project=?", (version_id, project))
+            if not rows or rows[0]["novel_id"] != novel["id"]:
+                raise AppError("Version not found in this novel.")
             if confirmed is None or not confirmed("app_delete", f"Restore story version {version_id}? Current state will be saved first."):
                 return "User declined this tool call. Do not retry without asking the user.", False, None
             restored = service.restore_version(project, version_id)
