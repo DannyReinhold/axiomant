@@ -185,10 +185,10 @@ function drawEntityBrowser(data) {
   heading.append(element('h3', 'Welt, Figuren, Orte und Szenen'), appButton('+ Eintrag', () => storyCreateForm()));
   storyFields.append(heading);
   const search = appField('Suche', {name:'query',label:'Suche',type:'text'}, storyView.query);
-  search.control.type='search';
+  search.control.type='search'; search.control.id='storySearch';
   const kind = appField('Zeigen', {name:'kind',label:'Zeigen',type:'choice',options:['',...Object.keys(storyEntityLabels)]}, storyView.kind);
   kind.control.replaceChildren(); for (const [v,l] of [['','Alle'],...Object.entries(storyEntityLabels)]) kind.control.add(new Option(l,v));
-  const apply=()=>{storyView={...storyView,query:search.control.value,kind:kind.control.value};drawStoryOverview(data);};
+  const apply=()=>{const refocus=document.activeElement===search.control,caret=search.control.selectionStart;storyView={...storyView,query:search.control.value,kind:kind.control.value};drawStoryOverview(data);if(refocus){const next=storyFields.querySelector('#storySearch');if(next){next.focus();next.setSelectionRange(caret,caret);}}};
   search.control.oninput=apply; kind.control.onchange=apply;
   storyFields.append(search.wrap,kind.wrap);
   const needle=storyView.query.trim().toLocaleLowerCase();

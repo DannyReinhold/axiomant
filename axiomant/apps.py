@@ -397,6 +397,8 @@ class AppService:
         if novel is None:
             raise AppError("Choose an existing novel.")
         novel_id = novel["id"]
+        if chapter_id and entity_type != "scene":
+            raise AppError("Only scenes can be assigned to a chapter.")
         if chapter_id:
             chapter = self.get_chapter(project, chapter_id, novel_id)
             if chapter is None:
@@ -461,6 +463,8 @@ class AppService:
             requested = transport_chapter
             if not isinstance(requested, str):
                 raise AppError("chapter_id must be text.")
+            if requested and current["entity_type"] != "scene":
+                raise AppError("Only scenes can be assigned to a chapter.")
             if requested:
                 if self.get_chapter(project, requested, current["novel_id"]) is None:
                     raise AppError("Chapter not found in this novel.")
@@ -492,6 +496,10 @@ class AppService:
         now = _now()
         with self.db.transaction() as tx:
             if restore:
+                event = tx.execute("SELECT id FROM app_trash WHERE project=? AND owner_type='entity' AND owner_id=? AND restored_at='' LIMIT 1",
+                                   (project, entity_id)).fetchone()
+                if event is None:
+                    raise AppError("Entity is not in the trash.")
                 tx.execute("UPDATE app_trash SET restored_at=? WHERE project=? AND owner_type='entity' AND owner_id=? AND restored_at=''",
                            (_now(), project, entity_id))
             else:
@@ -610,8 +618,12 @@ class AppService:
         return self._novel_row(rows[0]) if rows else None
 
     def default_novel(self, project: str) -> dict | None:
+        # Legacy tools predate novel_id. Keep their original project novel
+        # stable instead of silently switching to the most recently edited one.
         novels = self.list_novels(project)
-        return novels[0] if novels else None
+        legacy_id = "legacy-" + project
+        return next((n for n in novels if n["id"] == legacy_id),
+                    min(novels, key=lambda n: (n["created_at"], n["id"])) if novels else None)
 
     def ensure_novel(self, project: str) -> dict:
         project = self.require_project(project)
@@ -638,6 +650,8 @@ class AppService:
         if "target_words" in values:
             values = dict(values)
             values["target_words"] = _number_value(values["target_words"], "Target word count")
+            if not isinstance(values["target_words"], int):
+                raise AppError("Target word count must be an integer.")
         for key, value in values.items():
             if key == "title":
                 continue
@@ -669,6 +683,8 @@ class AppService:
 
     def update_novel(self, project: str, novel_id: str, values: dict[str, Any], *,
                      expected_revision: int | None = None, note: str = "") -> dict:
+        if not isinstance(values, dict):
+            raise AppError("Novel data must be an object.")
         current = self.get_novel(project, novel_id)
         if current is None:
             raise AppError("Novel not found.")
@@ -817,7 +833,8 @@ class AppService:
         return self.create_chapter(project, novel_id, {"title": "Kapitel 1", "order": 1})
 
     def create_chapter(self, project: str, novel_id: str, values: dict[str, Any]) -> dict:
-        self.get_novel(project, novel_id)
+        if self.get_novel(project, novel_id) is None:
+            raise AppError("Novel not found.")
         if not isinstance(values, dict):
             raise AppError("Chapter data must be an object.")
         title = values.get("title", "")
@@ -1020,6 +1037,7 @@ class AppService:
                 raise AppError("Invalid or duplicate novel in backup.")
             if title.strip().casefold() in existing_titles:
                 raise AppError("A novel with this title already exists. Import into an empty project or rename it.")
+            existing_titles.add(title.strip().casefold())
             data = dict(NOVEL_DEFAULTS)
             raw = n.get("data", {})
             if not isinstance(raw, dict):
@@ -1080,7 +1098,8 @@ class AppService:
 
     # ----- AI draft proposals: generation never applies changes -------------
     def save_ai_draft(self, project: str, novel_id: str, kind: str, payload: dict) -> dict:
-        self.get_novel(project, novel_id)
+        if self.get_novel(project, novel_id) is None:
+            raise AppError("Novel not found.")
         if kind not in ("briefing", "worldbuilding", "outline", "scene", "revise", "continuity"):
             raise AppError("Unknown AI draft kind.")
         _object(payload, "AI draft")
@@ -1113,12 +1132,13 @@ class AppService:
         if self.get_novel(project, nid) is None:
             raise AppError("The novel for this draft no longer exists.")
         if kind == "briefing":
-            allowed = {"title", *NOVEL_DEFAULTS}
+            allowed = {"title", "questions", *NOVEL_DEFAULTS}
             unknown = set(payload) - allowed
             if unknown:
                 raise AppError("Briefing contains unknown fields: " + ", ".join(sorted(unknown)))
             # A briefing is a proposal for the existing novel, never a second novel.
             candidate = dict(payload)
+            candidate.pop("questions", None)  # review questions are not novel metadata
             title = candidate.pop("title", self.get_novel(project, nid)["title"])
             if not isinstance(title, str) or not title.strip():
                 raise AppError("Briefing title is required.")
@@ -1257,6 +1277,8 @@ class AppService:
 
 def story_consistency(service: AppService, project: str, novel_id: str = "") -> dict:
     """Read-only structural checks; these are hints, not literary judgments."""
+    if novel_id and service.get_novel(project, novel_id) is None:
+        raise AppError("Novel not found.")
     novels = [service.get_novel(project, novel_id)] if novel_id else service.list_novels(project)
     issues = []
     total_entities = total_relations = 0

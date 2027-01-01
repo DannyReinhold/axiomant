@@ -75,13 +75,11 @@ def _generate(ws, system: str, user: str, max_tokens: int = 3500) -> str:
 
 
 def _json_object(text: str) -> dict:
-    # Models occasionally wrap JSON in a code fence.  Accept only one complete
-    # object; never execute or interpret other content.
-    match = re.search(r"\{[\s\S]*\}", text)
-    if not match:
+    start = text.find("{")
+    if start < 0:
         raise AppError("The AI draft did not contain a JSON object.")
     try:
-        value = json.loads(match.group(0))
+        value, _ = json.JSONDecoder().raw_decode(text[start:])
     except (ValueError, RecursionError) as exc:
         raise AppError("The AI draft contains invalid JSON. Please retry.") from exc
     if not isinstance(value, dict):
@@ -186,23 +184,26 @@ def app_actions(ws, body: dict) -> dict:
         novel = _novel(service, project, body)
         return {"chapter": service.create_chapter(project, novel["id"], _data(body))}
     if action == "chapter_update":
-        chapter = service.get_chapter(project, _text(body, "chapter_id"))
+        novel = _novel(service, project, body)
+        chapter = service.get_chapter(project, _text(body, "chapter_id"), novel["id"])
         if chapter is None:
-            raise AppError("Chapter not found.")
+            raise AppError("Chapter not found in this novel.")
         return {"chapter": service.update_chapter(project, chapter["id"], _data(body),
                                                   expected_revision=body.get("expected_revision"),
                                                   note=_text(body, "note"))}
     if action == "chapter_delete":
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to delete a chapter.")
-        chapter = service.get_chapter(project, _text(body, "chapter_id"), include_deleted=True)
+        novel = _novel(service, project, body)
+        chapter = service.get_chapter(project, _text(body, "chapter_id"), novel["id"], include_deleted=True)
         if chapter is None:
             raise AppError("Chapter not found.")
         return {"chapter": service.delete_chapter(project, chapter["id"])}
     if action == "chapter_restore":
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to restore a chapter.")
-        chapter = service.get_chapter(project, _text(body, "chapter_id"), include_deleted=True)
+        novel = _novel(service, project, body)
+        chapter = service.get_chapter(project, _text(body, "chapter_id"), novel["id"], include_deleted=True)
         if chapter is None:
             raise AppError("Chapter not found.")
         return {"chapter": service.delete_chapter(project, chapter["id"], restore=True)}
@@ -262,9 +263,10 @@ def app_actions(ws, body: dict) -> dict:
     if action == "restore":
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to restore.")
-        entity = service.get_entity(project, _text(body, "entity_id"), app_id, include_deleted=True)
+        novel = _novel(service, project, body)
+        entity = service.get_entity(project, _text(body, "entity_id"), app_id, novel["id"], include_deleted=True)
         if entity is None:
-            raise AppError("Entity not found.")
+            raise AppError("Entity not found in this novel.")
         return {"entity": service.delete_entity(project, entity["id"], app_id, entity["novel_id"], restore=True)}
     if action == "link":
         novel = _novel(service, project, body)
@@ -274,7 +276,11 @@ def app_actions(ws, body: dict) -> dict:
     if action == "unlink":
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to delete a relationship.")
-        service.delete_relation(project, _text(body, "relation_id"), app_id)
+        novel = _novel(service, project, body)
+        relation_id = _text(body, "relation_id")
+        if not any(r["id"] == relation_id for r in service.list_relations(project, novel_id=novel["id"])):
+            raise AppError("Relationship not found in this novel.")
+        service.delete_relation(project, relation_id, app_id)
         return {"ok": True}
     if action == "versions":
         novel = _novel(service, project, body)
@@ -283,7 +289,12 @@ def app_actions(ws, body: dict) -> dict:
     if action == "restore_version":
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to restore a version.")
-        return {"entity": service.restore_version(project, _text(body, "version_id"))}
+        novel = _novel(service, project, body)
+        version_id = _text(body, "version_id")
+        rows = service.db.read("SELECT novel_id FROM app_versions WHERE id=? AND project=?", (version_id, project))
+        if not rows or rows[0]["novel_id"] != novel["id"]:
+            raise AppError("Version not found in this novel.")
+        return {"entity": service.restore_version(project, version_id)}
     if action == "consistency":
         novel = _novel(service, project, body)
         return {"consistency": story_consistency(service, project, novel["id"])}

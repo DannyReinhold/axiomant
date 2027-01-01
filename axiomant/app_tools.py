@@ -40,7 +40,7 @@ def build_app_tool_schemas() -> list[dict]:
     return [
         _schema("list_apps", "List built-in embedded applications and their entity types.", {}),
         _schema("novel_list", "List all novels in the active project, including title and status.", {}),
-        _schema("novel_get", "Get one novel and its chapters.", {"novel_id": novel_id}, ["novel_id"]),
+        _schema("novel_get", "Get one novel and its chapters.", {"novel_id": novel_id}, []),
         _schema("novel_create", "Create a new independent novel in the active project.", {
             "data": _obj({"title": {"type": "string"}, "author": {"type": "string"}, "genre": {"type": "string"},
                           "synopsis": {"type": "string"}, "theme": {"type": "string"}, "tone": {"type": "string"},
@@ -49,67 +49,67 @@ def build_app_tool_schemas() -> list[dict]:
         }, ["data"]),
         _schema("novel_update", "Update novel metadata with optimistic revision checking.", {
             "novel_id": novel_id, "data": _obj(), "expected_revision": {"type": "integer"},
-        }, ["novel_id", "data"]),
+        }, ["data"]),
         _schema("novel_delete", "Move a novel and its contents to the recoverable trash. Ask for confirmation first.", {
             "novel_id": novel_id,
-        }, ["novel_id"]),
-        _schema("chapter_list", "List chapters in a novel in reading order.", {"novel_id": novel_id}, ["novel_id"]),
+        }, []),
+        _schema("chapter_list", "List chapters in a novel in reading order.", {"novel_id": novel_id}, []),
         _schema("chapter_create", "Create a chapter in a novel.", {
             "novel_id": novel_id, "data": _obj({"title": {"type": "string"}, "order": {"type": "number"},
                                                 "act": {"type": "string"}, "summary": {"type": "string"},
                                                 "status": {"type": "string"}}),
-        }, ["novel_id", "data"]),
+        }, ["data"]),
         _schema("chapter_update", "Update a chapter and optionally its reading order.", {
             "chapter_id": {"type": "string"}, "data": _obj(), "expected_revision": {"type": "integer"},
         }, ["chapter_id", "data"]),
         _schema("manuscript_get", "Assemble the complete ordered manuscript for one novel. Does not send text to a model.", {
             "novel_id": novel_id,
-        }, ["novel_id"]),
-        _schema("story_export", "Export one novel as a complete restorable JSON backup.", {"novel_id": novel_id}, ["novel_id"]),
+        }, []),
+        _schema("story_export", "Export one novel as a complete restorable JSON backup.", {"novel_id": novel_id}, []),
         _schema("story_list", "List, filter or search story entities in one novel.", {
             "novel_id": novel_id, "entity_type": {"type": "string", "enum": ["world", "character", "location", "scene"]},
             "query": {"type": "string"},
         }),
         _schema("story_get", "Get one story entity and its relationships in the same novel.", {
             "id": {"type": "string"}, "novel_id": novel_id, "include_links": {"type": "boolean"},
-        }, ["id", "novel_id"]),
+        }, ["id"]),
         _schema("story_create", "Create a world, character, location or scene in a specific novel.", {
             "novel_id": novel_id, "chapter_id": {"type": "string", "description": "Required for scenes; must belong to the novel."},
             "entity_type": {"type": "string", "enum": ["world", "character", "location", "scene"]},
             "data": data, "relations": {"type": "array", "items": _obj({
                 "type": {"type": "string"}, "target_id": {"type": "string"}, "data": relation_data,
             })},
-        }, ["novel_id", "entity_type", "data"]),
+        }, ["entity_type", "data"]),
         _schema("story_update", "Update entity fields, including scene manuscript text or chapter assignment.", {
             "id": {"type": "string"}, "novel_id": novel_id, "data": data, "expected_revision": {"type": "integer"},
-        }, ["id", "novel_id", "data"]),
+        }, ["id", "data"]),
         _schema("story_delete", "Move a story entity to the recoverable trash. Ask for confirmation first.", {
             "id": {"type": "string"}, "novel_id": novel_id,
-        }, ["id", "novel_id"]),
+        }, ["id"]),
         _schema("story_link", "Create a typed relationship between two entities in the same novel.", {
             "novel_id": novel_id, "type": {"type": "string"}, "source_id": {"type": "string"},
             "target_id": {"type": "string"}, "data": relation_data,
-        }, ["novel_id", "type", "source_id", "target_id"]),
+        }, ["type", "source_id", "target_id"]),
         _schema("story_unlink", "Delete one story relationship. Ask for confirmation first.", {"id": {"type": "string"}}, ["id"]),
         _schema("story_list_links", "List relationships in a novel, optionally for one entity.", {
             "novel_id": novel_id, "entity_id": {"type": "string"},
-        }, ["novel_id"]),
+        }, []),
         _schema("story_create_character", "Create a character in a specific novel and optionally link its world and relationships.", {
             "novel_id": novel_id, "data": data, "world_id": {"type": "string"},
             "relationships": {"type": "array", "items": _obj({
                 "target_id": {"type": "string"}, "kind": {"type": "string"}, "description": {"type": "string"},
             })},
-        }, ["novel_id", "data"]),
+        }, ["data"]),
         _schema("story_create_scene", "Create a scene with manuscript text in a specific chapter and novel.", {
             "novel_id": novel_id, "chapter_id": {"type": "string"}, "data": data,
             "world_id": {"type": "string"}, "location_id": {"type": "string"},
             "character_ids": {"type": "array", "items": {"type": "string"}},
             "precedes_id": {"type": "string"},
-        }, ["novel_id", "chapter_id", "data"]),
-        _schema("story_check_consistency", "Check structural story hints for one novel. Read-only.", {"novel_id": novel_id}, ["novel_id"]),
+        }, ["data"]),
+        _schema("story_check_consistency", "Check structural story hints for one novel. Read-only.", {"novel_id": novel_id}, []),
         _schema("story_versions", "List recent recoverable versions of a novel's entities, chapters and metadata.", {
             "novel_id": novel_id, "owner_id": {"type": "string"},
-        }, ["novel_id"]),
+        }, []),
         _schema("story_restore_version", "Restore a previous version. Ask for confirmation first; current state is saved first.", {
             "version_id": {"type": "string"},
         }, ["version_id"]),
