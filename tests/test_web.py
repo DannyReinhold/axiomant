@@ -86,7 +86,7 @@ def test_entry_and_auth(workspace):
         assert browser.post('/api', json={'prompt': 'test'}).status_code == 401
         assert browser.get('/api', headers=AUTH).json()['chats'] == []
         assert browser.post('/api', json=[], headers=AUTH).status_code == 400
-        assert browser.post('/api', headers=AUTH, content=b'x'*140000).status_code == 413
+        assert browser.post('/api', headers=AUTH, content=b'x'*(2 * 1024 * 1024 + 100000)).status_code == 413
         assert browser.get('/api?id=no', headers=AUTH).status_code == 404
 
 

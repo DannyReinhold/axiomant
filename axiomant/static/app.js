@@ -46,7 +46,7 @@ async function api(path, body) {
     method: body ? 'POST' : 'GET',
     headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
     body: JSON.stringify(body), redirect: 'error', cache: 'no-store',
-    signal: AbortSignal.timeout(body?.op === 'maintenance' ? 180000 : preview ? 65000 : body?.op === 'command' ? 620000 : 15000)
+    signal: AbortSignal.timeout(body?.op === 'maintenance' || body?.op === 'app' && body?.action === 'ai_generate' ? 180000 : preview ? 65000 : body?.op === 'command' ? 620000 : 15000)
   });
   return preview ? response.blob() : response.json();
 }

@@ -113,13 +113,81 @@ def embedded_apps(db):
                        WHERE relation_type='{relation_type}'""")
 
 
+def novel_workshop(db):
+    """Add multi-novel workspaces without discarding legacy story entities."""
+    db.execute("""CREATE TABLE IF NOT EXISTS novels (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT NOT NULL,
+  data TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT ''
+)""")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_novels_project ON novels(project,deleted_at,updated_at)')
+    db.execute("""CREATE TABLE IF NOT EXISTS chapters (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, novel_id TEXT NOT NULL,
+  title TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT ''
+)""")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_chapters_novel ON chapters(project,novel_id,deleted_at,updated_at)')
+    entity_columns = {r[1] for r in db.execute('PRAGMA table_info(app_entities)')}
+    if 'novel_id' not in entity_columns:
+        db.execute("ALTER TABLE app_entities ADD COLUMN novel_id TEXT NOT NULL DEFAULT ''")
+    if 'chapter_id' not in entity_columns:
+        db.execute("ALTER TABLE app_entities ADD COLUMN chapter_id TEXT NOT NULL DEFAULT ''")
+    if 'deleted_at' not in entity_columns:
+        db.execute("ALTER TABLE app_entities ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_app_entities_novel ON app_entities(project,novel_id,deleted_at,entity_type)')
+    db.execute("""CREATE TABLE IF NOT EXISTS app_versions (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, novel_id TEXT NOT NULL,
+  owner_type TEXT NOT NULL, owner_id TEXT NOT NULL, entity_type TEXT NOT NULL DEFAULT '',
+  revision INTEGER NOT NULL, data TEXT NOT NULL, meta TEXT NOT NULL DEFAULT '{}',
+  note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+)""")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_app_versions_owner ON app_versions(project,novel_id,owner_type,owner_id,revision)')
+    db.execute("""CREATE TABLE IF NOT EXISTS app_ai_drafts (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, novel_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT ''
+)""")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_app_ai_drafts_scope ON app_ai_drafts(project,novel_id,status,created_at)')
+    db.execute("""CREATE TABLE IF NOT EXISTS app_trash (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, novel_id TEXT NOT NULL DEFAULT '',
+  owner_type TEXT NOT NULL, owner_id TEXT NOT NULL, deleted_at TEXT NOT NULL,
+  restored_at TEXT NOT NULL DEFAULT ''
+)""")
+    db.execute('CREATE INDEX IF NOT EXISTS idx_app_trash_scope ON app_trash(project,novel_id,deleted_at,restored_at)')
+    # A deterministic id and INSERT OR IGNORE keep this step idempotent.
+    now = db.execute('SELECT CURRENT_TIMESTAMP').fetchone()[0]
+    for row in db.execute('SELECT name AS project FROM projects').fetchall():
+        project = row[0]
+        existing = db.execute("SELECT id FROM novels WHERE project=? AND deleted_at='' LIMIT 1", (project,)).fetchone()
+        legacy_entities = db.execute("SELECT id FROM app_entities WHERE project=? AND app_id='story-engineering' AND novel_id='' LIMIT 1", (project,)).fetchone()
+        if existing:
+            novel_id = existing[0]
+        elif legacy_entities:
+            novel_id = 'legacy-' + project
+            db.execute('''INSERT OR IGNORE INTO novels
+              (id,project,title,data,revision,created_at,updated_at,deleted_at)
+              VALUES (?,?,?,?,1,?,?,?)''',
+              (novel_id, project, 'Standardroman', '{}', now, now, ''))
+        else:
+            continue
+        db.execute("UPDATE app_entities SET novel_id=? WHERE project=? AND app_id='story-engineering' AND novel_id=''",
+                   (novel_id, project))
+        chapter_id = 'legacy-chapter-' + project
+        db.execute('''INSERT OR IGNORE INTO chapters
+          (id,project,novel_id,title,data,revision,created_at,updated_at,deleted_at)
+          VALUES (?,?,?,?, '{}',1,?,?,?)''',
+          (chapter_id, project, novel_id, 'Bestandsszenen', now, now, ''))
+        db.execute("UPDATE app_entities SET chapter_id=? WHERE project=? AND app_id='story-engineering' AND entity_type='scene' AND chapter_id=''",
+                   (chapter_id, project))
+
+
 def profiles(db):
     db.execute('CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT, kind TEXT, revision INTEGER)')
     db.execute('''CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY,
                profile TEXT REFERENCES profiles(id) ON DELETE CASCADE, image BLOB, thumb BLOB)''')
 
 
-STEPS = {'workspace': (initial, projects, chat_titles, project_ignores, tickets, embedded_apps), 'references': (profiles,)}
+STEPS = {'workspace': (initial, projects, chat_titles, project_ignores, tickets, embedded_apps, novel_workshop), 'references': (profiles,)}
 
 
 def paths(cfg):

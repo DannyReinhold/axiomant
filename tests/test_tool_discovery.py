@@ -11,7 +11,7 @@ from axiomant.agent import Agent
 from axiomant.catalog import ModelSpec
 from axiomant.config import AppConfig
 from axiomant.storage import ChatStore
-from axiomant import tool_discovery
+from axiomant import shell_tool, tool_discovery
 
 
 class Renderer:
@@ -140,7 +140,7 @@ def test_count_budget_evicts_oldest_optional_schema(tmp_path):
     assert "list_tickets" in names
     assert "create_ticket" not in names
     assert "search_tools" in names
-    assert "bash" in names
+    assert shell_tool.tool_name(cfg.shell.shell) in names
 
 
 def test_server_allowlist_rejects_hidden_mcp_tool(tmp_path):

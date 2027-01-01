@@ -1411,7 +1411,7 @@ def create_app(workspace, token):
             else:
                 buf = bytearray()
                 async for chunk in request.stream():
-                    if len(buf) + len(chunk) > 128 * 1024:
+                    if len(buf) + len(chunk) > 2 * 1024 * 1024 + 64 * 1024:
                         raise HTTPException(413)
                     buf.extend(chunk)
                 try:

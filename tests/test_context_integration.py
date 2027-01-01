@@ -7,6 +7,7 @@ import json
 from rich.console import Console
 
 from axiomant.agent import Agent, build_system_prompt
+from axiomant import shell_tool
 from axiomant.config import AppConfig
 from axiomant.context_tools import execute_memory_tool, execute_topic_tool
 from axiomant.database import Database, Topic
@@ -233,7 +234,7 @@ def test_compact_profile_filters_initial_tools_and_activates_hidden_tool(tmp_pat
     store = ChatStore(cfg.chat_dir)
     agent = Agent(cfg, store, None, mcp=MCP())
     initial = {tool['function']['name'] for tool in agent.tools()}
-    assert 'bash' in initial
+    assert shell_tool.tool_name(cfg.shell.shell) in initial
     assert 'list_memory' in initial
     assert 'create_ticket' not in initial
     assert 'story_list' not in initial
