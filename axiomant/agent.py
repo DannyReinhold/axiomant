@@ -1121,11 +1121,16 @@ class Agent:
 
         # -- built-in embedded applications ----------------------------------
         if name in app_tools.APP_TOOL_NAMES and self.db is not None:
-            renderer.tool_start(f"app: {name}")
             project = self.chat.project if self.chat else ""
             service = AppService(self.db)
             if project:
                 service.ensure_novel(project)
+            # Read-only app tools never require approval. Every write must go
+            # through the same interactive policy path as other write tools.
+            if name in app_tools.WRITE_TOOL_NAMES and not self._approve_tool(
+                    f"app: {name} {raw_args}", kind="app_delete"):
+                return self._declined_tool(name, raw_args)
+            renderer.tool_start(f"app: {name}")
 
             def app_confirmed(kind: str, label: str) -> bool:
                 if kind == 'app_delete':

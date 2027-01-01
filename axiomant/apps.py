@@ -326,14 +326,8 @@ class AppService:
         if not include_deleted:
             sql += " AND deleted_at=''"
         if not novel_id:
-            novels = self.list_novels(project)
-            if novels:
-                ids = [n["id"] for n in novels]
-                marks = ",".join("?" for _ in ids)
-                sql += f" AND novel_id IN ({marks})"
-                args.extend(ids)
-            else:
-                sql += " AND novel_id=''"
+            sql += " AND novel_id IN (SELECT id FROM novels WHERE project=? AND deleted_at='')"
+            args.append(project)
         if novel_id:
             sql += " AND novel_id=?"
             args.append(novel_id)
@@ -548,6 +542,8 @@ class AppService:
             target = self.get_entity(project, target_id, app_id)
         if source is None or target is None:
             raise AppError("Both entities must exist in this novel.")
+        if novel_id and (source["novel_id"] != novel_id or target["novel_id"] != novel_id):
+            raise AppError("Relationships must stay within the selected novel.")
         if source["novel_id"] != target["novel_id"]:
             raise AppError("Relationships must stay within one novel.")
         relation, data = self._relation_definition(spec, relation_type, source["entity_type"], target, values)
@@ -924,7 +920,7 @@ class AppService:
           (id,project,novel_id,owner_type,owner_id,entity_type,revision,data,meta,note,created_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
           (_id("version"), project, novel_id, owner_type, owner_id, entity_type,
-           current["revision"], _dump(current["data"]), _dump({"title": current.get("title", "")}),
+           current["revision"], _dump(current["data"]), _dump({"title": current.get("title", ""), "chapter_id": current.get("chapter_id", "")}),
            note, _now()))
 
     def list_versions(self, project: str, novel_id: str, owner_type: str = "", owner_id: str = "") -> list[dict]:
@@ -947,12 +943,22 @@ class AppService:
         version = self._row(rows[0])
         owner_type, owner_id = version["owner_type"], version["owner_id"]
         if owner_type == "entity":
-            return self.update_entity(project, owner_id, version["data"], novel_id=version["novel_id"],
+            values = dict(version["data"])
+            chapter_id = version.get("meta", {}).get("chapter_id")
+            if chapter_id:
+                values["chapter_id"] = chapter_id
+            return self.update_entity(project, owner_id, values, novel_id=version["novel_id"],
                                       note=f"Restored version {version_id}")
         if owner_type == "novel":
-            return self.update_novel(project, owner_id, version["data"], note=f"Restored version {version_id}")
+            values = dict(version["data"])
+            if version.get("meta", {}).get("title"):
+                values["title"] = version["meta"]["title"]
+            return self.update_novel(project, owner_id, values, note=f"Restored version {version_id}")
         if owner_type == "chapter":
-            return self.update_chapter(project, owner_id, version["data"], note=f"Restored version {version_id}")
+            values = dict(version["data"])
+            if version.get("meta", {}).get("title"):
+                values["title"] = version["meta"]["title"]
+            return self.update_chapter(project, owner_id, values, note=f"Restored version {version_id}")
         raise AppError("Unknown version owner.")
 
     # ----- manuscript, export and trash -------------------------------------

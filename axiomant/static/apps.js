@@ -40,7 +40,7 @@ function appTitle(title) {
   if (!storyPanel.open) storyPanel.showModal();
 }
 async function appApi(body) {
-  return api('', {op:'app', app:'story-engineering', project:storyProject, ...body});
+  return api('', {op:'app', app:'story-engineering', project:storyProject, ...(storyNovel && !body.novel_id ? {novel_id:storyNovel.id} : {}), ...body});
 }
 async function appRequest(body, success='Gespeichert', timeout = false) {
   if (storyNovel && !body.novel_id && !['novel_create','restore','novel_restore','restore_version','ai_apply','ai_discard','import'].includes(body.action)) body.novel_id = storyNovel.id;
@@ -381,7 +381,7 @@ function drawAiDrafts(drafts) {
   storyFields.append(controls);
   storyFields.append(element('p','Die KI erstellt nur einen prüfbaren Entwurf. Übernehmen oder Verwerfen erfolgt ausdrücklich durch dich.'));
   for(const draft of drafts){const card=element('article','','story-card');card.append(element('h4',`${draft.kind} · ${draft.status}`),element('pre',JSON.stringify(draft.payload,null,2)));
-    if(draft.status==='pending'){const actions=element('div','');actions.append(appButton('Entwurf übernehmen',async()=>{if(!confirm('Diesen KI-Entwurf jetzt in den Roman übernehmen?'))return;try{await appRequest({action:'ai_apply',draft_id:draft.id,confirm:true},'Entwurf übernommen');await storyOverview();}catch{}},'accent'),appButton('Verwerfen',async()=>{await appRequest({action:'ai_discard',draft_id:draft.id},'Entwurf verworfen');await storyOverview();},'danger'));card.append(actions);}
+    if(draft.status==='pending'){const actions=element('div','');actions.append(appButton('Entwurf übernehmen',async()=>{if(!confirm('Diesen KI-Entwurf jetzt in den Roman übernehmen?'))return;try{await appRequest({action:'ai_apply',novel_id:storyNovel.id,draft_id:draft.id,confirm:true},'Entwurf übernommen');await storyOverview();}catch{}},'accent'),appButton('Verwerfen',async()=>{await appRequest({action:'ai_discard',novel_id:storyNovel.id,draft_id:draft.id},'Entwurf verworfen');await storyOverview();},'danger'));card.append(actions);}
     storyFields.append(card);
   }
 }

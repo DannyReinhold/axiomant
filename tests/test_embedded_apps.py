@@ -248,3 +248,19 @@ def test_web_app_delete_is_one_time_only(tmp_path):
     assert turn.pending is not None and turn.answer is None
     turn.decide('approval', True)
     assert turn.answer == 'yes'
+
+
+def test_app_write_tools_require_approval_and_read_tools_do_not(tmp_path):
+    from axiomant.agent import Agent
+    from axiomant.storage import ChatStore
+    db = make_db(tmp_path)
+    store = ChatStore(db.dir, db)
+    chat = store.draft(); chat.project = 'novel'; store.save(chat)
+    agent = Agent(AppConfig(), store, None, confirm_fn=lambda label: 'no')
+    agent.chat = chat
+    agent._renderer = type('Renderer', (), {'tool_start': lambda self, label: None})()
+    text, result, ok = agent._execute_tool('novel_create', '{"data":{"title":"Neu"}}')
+    assert not ok and 'declined' in text
+    assert all(n['title'] != 'Neu' for n in AppService(db).list_novels('novel'))
+    text, result, ok = agent._execute_tool('novel_list', '{}')
+    assert ok

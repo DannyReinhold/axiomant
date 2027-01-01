@@ -322,8 +322,16 @@ def app_actions(ws, body: dict) -> dict:
     if action == "ai_apply":
         if body.get("confirm") is not True:
             raise AppError("Explicit confirmation is required to apply an AI draft.")
+        novel = _novel(service, project, body)
+        rows = service.db.read("SELECT novel_id FROM app_ai_drafts WHERE id=? AND project=?", (_text(body, "draft_id"), project))
+        if not rows or rows[0]["novel_id"] != novel["id"]:
+            raise AppError("AI draft not found in this novel.")
         return service.apply_ai_draft(project, _text(body, "draft_id"), confirmed=True)
     if action == "ai_discard":
+        novel = _novel(service, project, body)
+        rows = service.db.read("SELECT novel_id FROM app_ai_drafts WHERE id=? AND project=?", (_text(body, "draft_id"), project))
+        if not rows or rows[0]["novel_id"] != novel["id"]:
+            raise AppError("AI draft not found in this novel.")
         service.discard_ai_draft(project, _text(body, "draft_id"))
         return {"ok": True}
     raise AppError("Unknown app action.")

@@ -159,14 +159,17 @@ def novel_workshop(db):
     for row in db.execute('SELECT name AS project FROM projects').fetchall():
         project = row[0]
         existing = db.execute("SELECT id FROM novels WHERE project=? AND deleted_at='' LIMIT 1", (project,)).fetchone()
+        legacy_entities = db.execute("SELECT id FROM app_entities WHERE project=? AND app_id='story-engineering' AND novel_id='' LIMIT 1", (project,)).fetchone()
         if existing:
             novel_id = existing[0]
-        else:
+        elif legacy_entities:
             novel_id = 'legacy-' + project
             db.execute('''INSERT OR IGNORE INTO novels
               (id,project,title,data,revision,created_at,updated_at,deleted_at)
               VALUES (?,?,?,?,1,?,?,?)''',
               (novel_id, project, 'Standardroman', '{}', now, now, ''))
+        else:
+            continue
         db.execute("UPDATE app_entities SET novel_id=? WHERE project=? AND app_id='story-engineering' AND novel_id=''",
                    (novel_id, project))
         chapter_id = 'legacy-chapter-' + project

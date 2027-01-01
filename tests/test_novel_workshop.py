@@ -341,3 +341,39 @@ def test_reorder_detects_stale_revision_and_saves_versions(tmp_path):
     chapters = s.reorder_chapters('novel', novel['id'], [c2['id'], c1['id']])
     assert [c['data']['order'] for c in chapters] == [1, 2]
     assert s.list_versions('novel', novel['id'], owner_type='chapter')
+
+
+def test_version_restore_keeps_titles_and_chapter_assignment(tmp_path):
+    s = service(tmp_path)
+    novel = s.create_novel('novel', {'title': 'Alt'})
+    c1 = s.create_chapter('novel', novel['id'], {'title': 'Eins', 'order': 1})
+    c2 = s.create_chapter('novel', novel['id'], {'title': 'Zwei', 'order': 2})
+    scene = s.create_entity('novel', STORY.id, 'scene', {'name': 'Szene', 'text': 'Alt'}, novel_id=novel['id'], chapter_id=c1['id'])
+    s.update_entity('novel', scene['id'], {'chapter_id': c2['id']}, novel_id=novel['id'])
+    s.update_chapter('novel', c1['id'], {'title': 'Neu'})
+    s.update_novel('novel', novel['id'], {'title': 'Neu Roman'})
+    versions = s.list_versions('novel', novel['id'])
+    by_owner = {(v['owner_type'], v['owner_id']): v for v in versions}
+    s.restore_version('novel', by_owner[('entity', scene['id'])]['id'])
+    assert s.get_entity('novel', scene['id'], novel_id=novel['id'])['chapter_id'] == c1['id']
+    s.restore_version('novel', by_owner[('chapter', c1['id'])]['id'])
+    assert s.get_chapter('novel', c1['id'])['title'] == 'Eins'
+    s.restore_version('novel', by_owner[('novel', novel['id'])]['id'])
+    assert s.get_novel('novel', novel['id'])['title'] == 'Alt'
+
+
+def test_migration_does_not_create_empty_novel_for_project_without_story_data(tmp_path):
+    from axiomant.migrations import STEPS, upgrade
+    path = tmp_path / 'empty.sqlite3'
+    db = sqlite3.connect(path)
+    for number, step in enumerate(STEPS['workspace'][:-1], 1):
+        step(db)
+        db.execute('CREATE TABLE IF NOT EXISTS ax_migrations(version INTEGER PRIMARY KEY, kind TEXT, step TEXT, software TEXT, applied TEXT DEFAULT CURRENT_TIMESTAMP)')
+        db.execute('INSERT INTO ax_migrations(version,kind,step,software) VALUES(?,?,?,?)', (number, 'workspace', step.__name__, 'old'))
+        db.execute(f'PRAGMA user_version={number}')
+    db.execute("INSERT INTO projects VALUES('novel','/tmp/novel')")
+    db.commit(); db.close()
+    upgraded = sqlite3.connect(path)
+    upgrade(upgraded, path, 'workspace')
+    assert upgraded.execute('SELECT count(*) FROM novels').fetchone()[0] == 0
+    upgraded.close()
