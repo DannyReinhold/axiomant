@@ -962,6 +962,8 @@ class AppService:
         if owner_type == "entity":
             values = dict(version["data"])
             chapter_id = version.get("meta", {}).get("chapter_id")
+            if chapter_id and self.get_chapter(project, chapter_id, version["novel_id"]) is None:
+                raise AppError("The chapter from this version no longer exists.")
             if chapter_id:
                 values["chapter_id"] = chapter_id
             return self.update_entity(project, owner_id, values, novel_id=version["novel_id"],
@@ -1201,7 +1203,7 @@ class AppService:
                 else:
                     validate_values(STORY, et, data)
                     cid = item.get("chapter_id", "")
-                    if et == "scene" and (not isinstance(cid, str) or self.get_chapter(project, cid, nid) is None):
+                    if et == "scene" and cid and (not isinstance(cid, str) or self.get_chapter(project, cid, nid) is None):
                         raise AppError("Every drafted scene needs a valid existing chapter.")
                     items.append((et, cid, data))
         else:
@@ -1220,6 +1222,15 @@ class AppService:
                       VALUES (?,?,?,?,?,1,?,?,?)""", (entity_id, project, nid, title, _dump(cdata), now, now, ""))
                 else:
                     entity_id = _id("entity")
+                    if et == "scene" and not cid:
+                        chapter = tx.execute("SELECT id FROM chapters WHERE project=? AND novel_id=? AND deleted_at='' ORDER BY json_extract(data,'$.order'),id LIMIT 1",
+                                             (project, nid)).fetchone()
+                        if chapter is None:
+                            cid = _id("chapter")
+                            tx.execute("""INSERT INTO chapters(id,project,novel_id,title,data,revision,created_at,updated_at,deleted_at)
+                              VALUES (?,?,?,'Kapitel 1','{"order":1}',1,?,?,?)""", (cid, project, nid, now, now, ""))
+                        else:
+                            cid = chapter["id"]
                     tx.execute("""INSERT INTO app_entities
                       (id,project,app_id,entity_type,data,revision,created_at,updated_at,novel_id,chapter_id,deleted_at)
                       VALUES (?,?,?,?,?,1,?,?,?,?,?)""",

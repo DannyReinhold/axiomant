@@ -377,3 +377,22 @@ def test_migration_does_not_create_empty_novel_for_project_without_story_data(tm
     upgrade(upgraded, path, 'workspace')
     assert upgraded.execute('SELECT count(*) FROM novels').fetchone()[0] == 0
     upgraded.close()
+
+
+def test_ai_outline_assigns_default_chapter_and_restore_rejects_missing_chapter(tmp_path):
+    s = service(tmp_path)
+    novel = s.create_novel('novel', {'title': 'KI Outline'})
+    draft = s.save_ai_draft('novel', novel['id'], 'outline', {'items': [
+        {'entity_type': 'scene', 'data': {'name': 'Ohne Kapitel', 'text': 'Text'}},
+    ]})
+    result = s.apply_ai_draft('novel', draft['id'], confirmed=True)
+    scenes = s.list_entities('novel', novel_id=novel['id'], entity_type='scene')
+    assert len(scenes) == 1 and scenes[0]['chapter_id']
+    chapters = s.list_chapters('novel', novel['id'])
+    scene = scenes[0]
+    s.update_entity('novel', scene['id'], {'chapter_id': chapters[0]['id']}, novel_id=novel['id'])
+    s.delete_chapter('novel', chapters[0]['id'])
+    version = next(v for v in s.list_versions('novel', novel['id'], owner_id=scene['id'])
+                   if v['meta'].get('chapter_id'))
+    with pytest.raises(AppError, match='no longer exists'):
+        s.restore_version('novel', version['id'])
