@@ -406,3 +406,88 @@ def test_system_prompt_does_not_include_full_topic_catalog(tmp_path):
     assert "Current chat topic:" in prompt and "development" in prompt
     assert "TOPIC CATALOG MUST NOT BE SENT" not in prompt
     assert "Use list_topics/get_topic" in prompt
+
+
+def test_model_project_and_chat_write_tools(tmp_path):
+    from axiomant.context_tools import (
+        build_chat_context_tool_schemas, execute_chat_context_tool,
+    )
+
+    cfg = cfg_for(tmp_path)
+    cfg.projects_dir = tmp_path / "projects"
+    store = ChatStore(cfg.chat_dir)
+    chat = store.create(title="Deployment notes")
+    chat.messages = [{"role": "user", "content": "Keep this conversation"}]
+    store.save(chat)
+
+    names = {tool["function"]["name"] for tool in build_chat_context_tool_schemas()}
+    assert {"create_project", "move_chat"} <= names
+
+    text, ok = execute_chat_context_tool(
+        "create_project", {"name": "Operations"}, store.db, projects_dir=cfg.projects_dir)
+    assert ok and "operations" in text
+    assert store.db.project_directory("operations") == str((cfg.projects_dir / "operations").resolve())
+    assert store.get(chat.id).project == ""
+
+    text, ok = execute_chat_context_tool(
+        "move_chat", {"chat_id": chat.id, "project": "operations"}, store.db)
+    assert ok and chat.id in text and "Messages were preserved" in text
+    moved = store.get(chat.id)
+    assert moved.project == "operations"
+    assert moved.messages == chat.messages
+    assert moved.revision == chat.revision + 1
+
+    # Unknown projects, missing chats and ambiguous titles never change state.
+    text, ok = execute_chat_context_tool(
+        "move_chat", {"chat_id": chat.id, "project": "missing"}, store.db)
+    assert not ok and "unknown project" in text
+    assert store.get(chat.id).project == "operations"
+    text, ok = execute_chat_context_tool(
+        "move_chat", {"chat_id": "not-a-chat", "project": "operations"}, store.db)
+    assert not ok and "expected one chat, found 0" in text
+
+    other = store.create(title="Deployment notes")
+    store.save(other)
+    text, ok = execute_chat_context_tool(
+        "move_chat", {"chat_id": "Deployment notes", "project": "operations"}, store.db)
+    assert not ok and "expected one chat, found 2" in text
+    assert store.get(other.id).project == ""
+
+    text, ok = execute_chat_context_tool(
+        "create_project", {"name": "../escape"}, store.db, projects_dir=cfg.projects_dir)
+    assert not ok and not (tmp_path / "escape").exists()
+
+
+def test_agent_project_writes_require_separate_approval_and_sync_current_chat(tmp_path):
+    cfg = cfg_for(tmp_path)
+    cfg.projects_dir = tmp_path / "projects"
+    cfg.shell.confirm = True
+    store = ChatStore(cfg.chat_dir)
+    agent = Agent(cfg, store, None, confirm_fn=lambda _: "no")
+    agent.chat = store.create(title="current")
+    agent._renderer = Renderer()
+
+    text, _, ok = agent._execute_tool("create_project", '{"name":"operations"}')
+    assert not ok and "declined" in text
+    assert store.db.projects() == {}
+
+    decisions = []
+    agent.confirm_fn = lambda label: decisions.append(label) or "yes"
+    text, _, ok = agent._execute_tool("create_project", '{"name":"Operations"}')
+    assert ok and "operations" in text
+    assert decisions[-1].startswith("create_project:")
+
+    text, _, ok = agent._execute_tool(
+        "move_chat", json.dumps({"chat_id": agent.chat.id, "project": "operations"}))
+    assert ok and decisions[-1].startswith("move_chat:")
+    assert store.get(agent.chat.id).project == "operations"
+    assert agent.chat.project == "operations"
+    assert agent.chat.revision == store.get(agent.chat.id).revision
+
+    # Saving the active turn after the move preserves both the assignment and
+    # the messages appended by the rest of that turn.
+    agent.chat.messages.append({"role": "assistant", "content": "done"})
+    store.save(agent.chat)
+    saved = store.get(agent.chat.id)
+    assert saved.project == "operations"
+    assert saved.messages[-1]["content"] == "done"

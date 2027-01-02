@@ -18,8 +18,10 @@ from .migrations import upgrade, version
 
 
 WEB_POLICIES = ('shell', 'mcp', 'test_screenshot', 'schedule_reminder', 'list_reminders',
-                'cancel_reminder', 'remember', 'forget_memory', 'share_file', 'app_delete')
-FUTURE_PERMISSIONS = ('shell', 'mcp', 'test_screenshot', 'remember', 'forget_memory', 'share_file')
+                'cancel_reminder', 'remember', 'forget_memory', 'share_file', 'app_delete',
+                'create_project', 'move_chat')
+FUTURE_PERMISSIONS = ('shell', 'mcp', 'test_screenshot', 'remember', 'forget_memory', 'share_file',
+                      'create_project', 'move_chat')
 
 
 def utc_now() -> str:
@@ -421,6 +423,30 @@ class Database:
     def list_chats(self) -> list[Chat]:
         return [self._chat_from_row(row) for row in self.read(
             "SELECT * FROM chats ORDER BY updated_at DESC, id")]
+
+    def move_chat(self, chat_id: str, project: str, expected_revision: int | None = None) -> Chat | None:
+        """Assign a saved chat to a registered project without replacing its messages."""
+        project = project.strip().lower()
+        if not project or project not in self.projects():
+            raise ValueError(f"Unknown project: {project or '(empty)'}")
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
+            if row is None:
+                return None
+            if expected_revision is not None and row["revision"] != expected_revision:
+                raise RuntimeError(f"chat {chat_id} changed on disk")
+            chat = self._chat_from_row(row)
+            chat.project = project
+            chat.project_ignored = {}
+            chat.revision += 1
+            chat.updated_at = time.time()
+            db.execute(
+                """UPDATE chats SET project=?,project_ignored=?,revision=?,updated_at=?
+                   WHERE id=? AND revision=?""",
+                (project, json.dumps(chat.project_ignored), chat.revision, chat.updated_at,
+                 chat_id, row["revision"]),
+            )
+            return chat
 
     def save_chat(self, chat: Chat, expected_revision: int | None = None) -> int:
         expected = chat.revision if expected_revision is None else expected_revision
