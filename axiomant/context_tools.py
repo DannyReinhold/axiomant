@@ -1,4 +1,4 @@
-"""Tool schemas and execution for durable memory and chat topics."""
+"""Tool schemas and execution for memory, topics, chats and projects."""
 from __future__ import annotations
 
 import json

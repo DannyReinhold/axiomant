@@ -123,7 +123,7 @@ def build_system_prompt(
                 preview = store.db.project_memory_preview(project)
                 if preview:
                     sections.append("Recent project memory (preview):\n" + preview)
-            sections.append("Use list_memory/get_memory to retrieve durable facts when relevant. They default to this project; use project='*' or all_projects=true only for an explicit cross-project read. Do not save memories without user approval. Use list_chats/get_chat/search_chats and list_projects/get_project for read-only access to other chats and project information; never use SQLite directly.")
+            sections.append("Use list_memory/get_memory to retrieve durable facts when relevant. They default to this project; use project='*' or all_projects=true only for an explicit cross-project read. Do not save memories without user approval. Use list_chats/get_chat/search_chats and list_projects/get_project for read-only access to other chats and project information; use create_project/move_chat for explicit project changes (both require user approval); never use SQLite directly.")
     return "\n\n".join(sections)
 
 
