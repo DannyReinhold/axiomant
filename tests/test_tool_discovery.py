@@ -314,3 +314,15 @@ def test_rich_mcp_metadata_is_used_for_discovery(tmp_path):
     assert result["title"] == "Open a pull request"
     assert result["annotations"]["readOnlyHint"] is False
     assert result["parameters"][0]["required"] is True
+
+
+def test_project_and_chat_write_tools_are_core_in_compact_profile(tmp_path):
+    cfg, store, agent = make_agent(tmp_path)
+    names = {item["function"]["name"] for item in agent.request_tools()}
+    assert {"create_project", "move_chat"} <= names
+
+    # Loading another optional tool must not evict these write capabilities.
+    cfg.tool_discovery.max_loaded_tools = 1
+    agent.activate_tool("create_ticket")
+    names = {item["function"]["name"] for item in agent.request_tools()}
+    assert {"create_project", "move_chat"} <= names

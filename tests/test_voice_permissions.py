@@ -208,3 +208,17 @@ def test_macos_advisory_does_not_gate_deployment():
     assert macos_status(required)['status']=='failure'
     assert macos_status(required+[{'name':'macos','conclusion':'success'}])['status']=='success'
     assert macos_status([])['status']=='pending'
+
+
+def test_project_and_chat_write_policies_are_independent(make):
+    ws = make(Model())
+    db = ws.store.db
+    db.set_web_tool_policy('create_project', '', 'auto')
+    policies = ws.policies()
+    assert policies['create_project']['automatic']
+    assert not policies['move_chat']['automatic']
+    assert not policies['shell']['automatic']
+
+    db.set_web_tool_policy('move_chat', '', 'auto')
+    assert ws.policy('move_chat')['automatic']
+    assert ws.policy('create_project')['automatic']

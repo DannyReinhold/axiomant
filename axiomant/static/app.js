@@ -1161,7 +1161,8 @@ panel.onclose = () => {
 };
 const otherPolicies = {test_screenshot:'test screenshots', schedule_reminder:'creating reminders', list_reminders:'listing reminders',
   cancel_reminder:'cancelling reminders', remember:'saving memories', forget_memory:'forgetting memories',
-  share_file:'sharing files for download'};
+  share_file:'sharing files for download', create_project:'creating projects',
+  move_chat:'moving chats between projects'};
 function confirmAuto(kind, scope) {
   if (otherPolicies[kind]) return true;  // Narrow, clearly labelled actions.
   const warning = kind === 'mcp'

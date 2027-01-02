@@ -267,7 +267,7 @@ class Agent:
         names = {
             shell_tool.tool_name(self.cfg.shell.shell), screenshot_tool.TOOL_NAME,
             "list_chats", "search_chats", "list_projects", "list_memory",
-            "get_memory", "remember",
+            "get_memory", "remember", "create_project", "move_chat",
         }
         self._core_tool_names = {name for name in names if any(
             self._tool_name(tool) == name for tool in self.all_tools()
@@ -1089,7 +1089,7 @@ class Agent:
                 approved_permissions=approved)
             return text, ToolResult(name, text, f"{name} {raw_args}", kind="reminder"), ok
 
-        # -- read-only access to other chats and registered projects -----------
+        # -- saved chats and registered projects ------------------------------
         if name in context_tools.CHAT_CONTEXT_TOOL_NAMES and self.db is not None:
             try:
                 args = json.loads(raw_args) if raw_args.strip() else {}
@@ -1097,9 +1097,23 @@ class Agent:
                     raise ValueError("arguments must be a JSON object")
             except (json.JSONDecodeError, ValueError) as exc:
                 return self._argument_error(name, exc)
+            if name in context_tools.CHAT_CONTEXT_WRITE_TOOL_NAMES and not self._approve_tool(
+                    f"{name}: {raw_args}", kind=name):
+                return self._declined_tool(name, raw_args)
             renderer.tool_start(f"context: {name}")
             text, ok = context_tools.execute_chat_context_tool(
-                name, args, self.db, current_project=self.chat.project if self.chat else "")
+                name, args, self.db, current_project=self.chat.project if self.chat else "",
+                projects_dir=self.cfg.projects_dir)
+            if name == "move_chat" and ok and self.chat is not None:
+                # A turn holds this chat's turn lock while tools run. Refresh its
+                # metadata after a successful move so the final save cannot restore
+                # the old project assignment or overwrite the new revision.
+                latest = self.store.get(self.chat.id)
+                if latest is not None:
+                    self.chat.project = latest.project
+                    self.chat.project_ignored = latest.project_ignored
+                    self.chat.revision = latest.revision
+                    self.chat.updated_at = latest.updated_at
             return text, ToolResult(name, text), ok
 
         # -- durable memory and automatic topic classification -----------------

@@ -1,7 +1,8 @@
-﻿"""Tool schemas and execution for durable memory and chat topics."""
+"""Tool schemas and execution for durable memory and chat topics."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from .database import Database, MemoryEntry, Topic
@@ -123,12 +124,13 @@ def execute_memory_tool(name: str, args: dict[str, Any], db: Database,
 
 CHAT_CONTEXT_TOOL_NAMES = {
     "list_chats", "get_chat", "search_chats", "list_projects", "get_project",
-    "list_topics", "get_topic",
+    "create_project", "move_chat", "list_topics", "get_topic",
 }
+CHAT_CONTEXT_WRITE_TOOL_NAMES = {"create_project", "move_chat"}
 
 
 def build_chat_context_tool_schemas() -> list[dict]:
-    """Read-only access to saved chats and registered projects."""
+    """Access to saved chats and registered projects."""
     return [
         _schema("list_chats", "List saved chats with id, title, project and timestamps. Use query to filter title or message content.", {
             "query": {"type": "string", "description": "Optional title/message text filter."},
@@ -151,6 +153,13 @@ def build_chat_context_tool_schemas() -> list[dict]:
         _schema("get_project", "Get one registered project's directory, chat count and durable-memory preview.", {
             "project": {"type": "string"},
         }, ["project"]),
+        _schema("create_project", "Create and register a new Axiomant project in the configured projects directory. Requires user approval; does not assign a chat.", {
+            "name": {"type": "string", "description": "Project name: 1-64 lowercase letters, digits, dots, underscores or hyphens; must start with a letter or digit."},
+        }, ["name"]),
+        _schema("move_chat", "Assign a saved chat to an existing registered Axiomant project without changing its messages. Requires user approval. Use an exact chat id or resolve an ambiguous reference with list_chats first.", {
+            "chat_id": {"type": "string", "description": "Exact saved chat id; unique id prefix or exact title is accepted."},
+            "project": {"type": "string", "description": "Existing registered project name; must name an existing project."},
+        }, ["chat_id", "project"]),
         _schema("list_topics", "List available chat topics with names and descriptions on demand.", {}),
         _schema("get_topic", "Read one chat topic, including purpose and instructions.", {
             "name": {"type": "string", "description": "Exact topic name."},
@@ -180,9 +189,39 @@ def _message_excerpt(message: dict, cap: int = 1200) -> str:
 
 
 def execute_chat_context_tool(name: str, args: dict[str, Any], db: Database,
-                              current_project: str = "") -> tuple[str, bool]:
-    """Execute read-only chat/project tools through the Database API."""
+                              current_project: str = "", *, projects_dir: Path | None = None) -> tuple[str, bool]:
+    """Execute chat/project tools through the Database API."""
     try:
+        if name == "create_project":
+            project_name = str(args.get("name") or "").strip().lower()
+            if not project_name:
+                return "ERROR: name required", False
+            if project_name in db.projects():
+                return f"ERROR: project already exists: {project_name}", False
+            db.add_project(project_name, create_under=projects_dir)
+            return f"Created project '{project_name}' at {db.project_directory(project_name)}.", True
+        if name == "move_chat":
+            ref = str(args.get("chat_id") or "").strip()
+            if not ref:
+                return "ERROR: chat_id required", False
+            project = str(args.get("project") or "").strip().lower()
+            if not project or project not in db.projects():
+                return f"ERROR: unknown project: {project or '(empty)'}", False
+            chats = db.list_chats()
+            matches = [chat for chat in chats if chat.id == ref]
+            if not matches:
+                matches = [chat for chat in chats
+                           if chat.id.startswith(ref) or chat.title.lower() == ref.lower()]
+            if not matches:
+                matches = [chat for chat in chats if chat.title.lower().startswith(ref.lower())]
+            if len(matches) != 1:
+                return (f"ERROR: expected one chat, found {len(matches)}; "
+                        "use an exact id from list_chats/search_chats"), False
+            chat = db.move_chat(matches[0].id, project, expected_revision=matches[0].revision)
+            if chat is None:
+                return "ERROR: chat not found", False
+            return (f"Moved chat {chat.id} ({chat.title!r}) to project '{project}'. "
+                    "Messages were preserved."), True
         if name == "list_topics":
             topics = db.list_topics()
             if not topics:
